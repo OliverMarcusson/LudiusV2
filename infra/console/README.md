@@ -7,7 +7,7 @@ browser --https--> Cloudflare DNS -> homelab Caddy  monitor.ludius.se
                                        import claustra_forward   (Claustra login, forward_auth)
                                        -> 127.0.0.1:18452  (loopback hop, rewrites Host to 127.0.0.1:7452)
                                        -> <box tailnet ip>:8452   (tailnet)
-                    box: tailscale serve --http=8452  ->  127.0.0.1:7452  (host agent, monitor endpoint)
+                    box: tailscale serve --http=8452  ->  127.0.0.1:7452  (ludius-console; or :7453 via local Host-fixing Caddy)
 
 browser --https--> Cloudflare DNS -> homelab Caddy  pve.ludius.se
                                        import claustra_forward http://<box tailnet ip>:8453   (Claustra login, then tailnet)
@@ -19,7 +19,7 @@ browser --https--> Cloudflare DNS -> homelab Caddy  pve.ludius.se
 - **Enterprise apt sources are switched off.** Installing `proxmox-ve` adds `pve-enterprise.sources` (and a Ceph enterprise source if Ceph is installed) pointing at `enterprise.proxmox.com`, which answers 401 without a subscription and breaks every later `apt` run. `tasks/pve-repos.yml` renames any apt source mentioning that host to `*.disabled` right after the install (kept for a later subscription; the no-subscription repository stays).
 - **What else listens after a PVE install, and what was chosen.** pveproxy 8006 and pvedaemon 85 (loopback by default) are covered above; postfix 25 is already "Local only" in the role; sshd 22 stays; chrony and dnsmasq (`port=0`) have no TCP listener. spiceproxy 3128 is **masked** (SPICE is not used; noVNC and xterm.js go through pveproxy; masking does not depend on spiceproxy honouring `LISTEN_IP`, which is unconfirmed). rpcbind 111 (service and socket; with it rpc.statd) is **masked**: it comes with nfs-common and no NFS storage is used. **No host firewall was added:** the box has no console, a firewall mistake locks the operator out, and it would sit beside the range bridges' iptables FORWARD rules. Instead `check.sh` fails on any TCP listener on a public address other than 22 (`PUBLIC_TCP_ALLOW`), so a listener this list missed shows up on box day, and each public address is probed on the Proxmox ports too.
 - Persona VMs stay on `vmbr1` (no uplink, no forwarding). Tailscale runs on the host only and advertises no routes or exit node.
-- Why the extra Caddy hop: the agent answers only `Host: 127.0.0.1:7452` (`RequireHost("*:7452")` and `AllowedHosts`), and `claustra_forward` takes only an upstream argument, so `header_up` cannot go inside it. The first block keeps the real `Host` for Claustra; the second rewrites it for the agent. `Origin` is untouched, so the agent's WebSocket origin check needs `Monitor__AllowedOrigins=https://monitor.ludius.se` (`d56d297`; exact origins, `;`-separated, set outside `appsettings.json`; `host/agent` is not edited here).
+- Why the extra Caddy hop: `ludius-console` answers only hosts in `CONSOLE_ALLOWED_HOSTS` (default `127.0.0.1;localhost`), and `claustra_forward` takes only an upstream argument, so `header_up` cannot go inside it. The first block keeps the real `Host` for Claustra; the second rewrites it for the console. `Origin` is untouched, so the console's WebSocket origin check needs `CONSOLE_ALLOWED_ORIGINS=https://monitor.ludius.se` (exact origins, `;`- or `,`-separated).
 
 ## Inputs (box day)
 
@@ -29,7 +29,7 @@ browser --https--> Cloudflare DNS -> homelab Caddy  pve.ludius.se
 | Tailnet policy (applied, see below) | Tailscale admin console |
 | Proxmox admin account in the PVE realm and its password, **typed by the owner on the box, never stored in the repo or passed on a command line** (below) | `pveum` on the box |
 | The box's tailnet IP after bring-up (`tailscale ip -4` on the box) | `BOX_IP` for the homelab steps |
-| Agent environment: `Monitor__Root=<checkout>/web/console/dist` and `Monitor__AllowedOrigins=https://monitor.ludius.se` | the agent's service unit (printed by `bring-up.sh`) |
+| Console environment: `CONSOLE_ROOT` (in container `/srv/console`) and `CONSOLE_ALLOWED_ORIGINS=https://monitor.ludius.se` | `/etc/ludius/compose.env` (`ludius-console` service) |
 | Homelab: Caddy container name, the Cloudflare token that covers `ludius.se` | owner / orchestrator |
 
 Optional overrides: `TS_HOSTNAME` (default `ludius-box`), `TS_PORT` (`8452`), `PVE_TS_PORT` (`8453`), `PVE_TARGET` (`https+insecure://127.0.0.1:8006`), `BUN_VERSION` (`1.3.14`).

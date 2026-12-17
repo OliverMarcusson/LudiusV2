@@ -16,9 +16,9 @@ Running a multi-day warp on the live range (sync, snapshot, launch, watch, roll 
       clone sources); clones are created into it. Check: `ludius vm state` on a VM outside the pool is refused
       (PERMISSION_DENIED) and nothing in `/var/log/pve/tasks` names it.
 - [ ] `ss -ltnp` shows only the gRPC and monitor ports; `/run/ludius-agent` is created 0700 (screendump scratch).
-- [ ] Monitor at `https://monitor.ludius.se`: Tailscale on the box, `tailscale serve` to 127.0.0.1:7452, homelab Caddy
-      with Claustra login. Follow `infra/console/README.md` (bring-up, homelab steps, verification, teardown). Agent
-      environment: `Monitor__AllowedOrigins=https://monitor.ludius.se` and `Monitor__Root`. Check: `infra/console/check.sh`
+- [ ] Monitor at `https://monitor.ludius.se`: Tailscale on the box, `tailscale serve` to 127.0.0.1:7452 (or `:7453` behind the local Host-fixing Caddy), homelab Caddy
+      with Claustra login. Follow `infra/console/README.md` (bring-up, homelab steps, verification, teardown). Console
+      environment: `CONSOLE_ALLOWED_ORIGINS=https://monitor.ludius.se` and `CONSOLE_ROOT`. Check: `infra/console/check.sh`
       passes, and the monitor streams after the Claustra login.
 
 ## 2. VM config (template)
@@ -59,11 +59,10 @@ Running a multi-day warp on the live range (sync, snapshot, launch, watch, roll 
       reconnects; a second `checkpoint clean` is refused.
 - [ ] `ludius vm delete --confirm <name>` on a throwaway clone only.
 
-## 6. Contract test, both backends
+## 6. Contract test
 
-- [ ] Proxmox: `ludius contract` PASS on two VMs. Hyper-V: `ludius contract --read-only` PASS (full run when the
-      owner allows input on the test VM).
-- [ ] Mail checks: `LUDIUS_SRV_HOST=<srv01 address>` in `.env` (the Hyper-V Default Switch lookup does not apply).
+- [ ] Proxmox: `ludius contract` PASS on two VMs.
+- [ ] Mail checks: `LUDIUS_SRV_HOST=<srv01 address>` (or `LUDIUS_EWS_URL` / `LUDIUS_IMAP_HOST`) in `.env`.
 
 ## 7. Multi-persona run (8 personas, `ludius range`)
 
@@ -86,10 +85,7 @@ Running a multi-day warp on the live range (sync, snapshot, launch, watch, roll 
 - [ ] Check a manual schedule trigger carries `TemporalScheduledStartTime` (ScheduledDay refuses without it): the
       `--today` days must start, not fail at `load_scheduled_day`.
 
-## Not on Proxmox yet
+## Proxmox notes
 
-- Time-jump clock mode (`set-clock.ps1`, clock sweep) is Hyper-V only; the agent's clock sweep is off on Proxmox,
-  and the controller refuses `--clock time-jump` unless the agent reports Hyper-V on the controller's own machine.
-  Use compressed or realtime clocks for the 7-day test. Check: `ludius day --clock time-jump` fails at once with
-  "time-jump refused".
-- Guest files never fall back to PowerShell Direct there: an old observer (UNIMPLEMENTED) reads as unknown.
+- Single-day `ludius day --clock time-jump` is rejected (`--clock: realtime or compressed`). Multi-day simulated clock jumps run through `ludius range warp` (with `ludius-clock-sweep.timer` keeping guest clocks aligned); see [range-operations.md](range-operations.md).
+- Guest files never fall back to PowerShell Direct on Proxmox: an old observer (`UNIMPLEMENTED`) reads as unknown.

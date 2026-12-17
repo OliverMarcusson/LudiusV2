@@ -109,5 +109,5 @@ command -v bun >/dev/null || run install_bun
 run build_console
 
 echo "monitor UI built: $repo/web/console/dist"
-echo "agent needs: Monitor__Root=$repo/web/console/dist  Monitor__AllowedOrigins=https://monitor.ludius.se"
+echo "console needs: CONSOLE_ROOT=$repo/web/console/dist  CONSOLE_ALLOWED_ORIGINS=https://monitor.ludius.se"
 [[ -n $DRY_RUN ]] || TS_PORT=$TS_PORT AGENT_CONSOLE=$AGENT_CONSOLE PVE_TS_PORT=$PVE_TS_PORT PVE_TARGET=$PVE_TARGET "$repo/infra/console/check.sh"

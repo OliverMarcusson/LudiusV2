@@ -1,6 +1,6 @@
 # infra
 
-- `hyperv/`: the desktop Hyper-V test range (`new-vm.ps1`, `provision*.ps1`, `new-srv.ps1`, `set-clock.ps1`). In use; unchanged by the automation below.
+- `hyperv/`: archived local Hyper-V test range scripts (`new-vm.ps1`, `provision*.ps1`, `new-srv.ps1`, `set-clock.ps1`); kept for reference, dropped in favor of Proxmox.
 - `packer/`: the golden Windows 10 image. On Proxmox in two stages: `base` (`proxmox-iso`: install and updates, `ansible/base.yml`) makes the template `ludius-win10-base` (8999); `golden` (`proxmox-clone` of the base: `ansible/golden.yml` and sysprep) makes `ludius-win10-golden` (9000). Hyper-V (`hyperv-iso`) runs both playbooks in one stage.
 - `ansible/`: the roles (spec section 7) and the playbooks: `proxmox-host.yml` (bare Debian 13 to Proxmox VE 9), `base.yml` and `golden.yml` (applied by Packer, stage 1 and 2), `range-up.yml` (srv01 and the persona clones).
 - `compose/`: Temporal and Postgres.
@@ -83,7 +83,7 @@ LUDIUS_SHARE_HOST=dc01                                   # team shares (narrativ
 
 ### Controller settings (IMAP backend)
 
-For a range without Exchange (Postfix + Dovecot; build the controller with `--features mail-imap`). Mail only: invites and responses read as unknown and `calendar.*` templates fail plan load. Reads log in to Dovecot as a master user (`<address>*<master>`), deliveries go to Postfix on port 25, which delivers only to the range domain (everything else bounces; `range-srv01.yml` proves it with a probe to `probe@example.com`). Personas log in with their range password (IMAPS 993, submission 587 with STARTTLS); colleagues have mailboxes but no log-in.
+For a range without Exchange (Postfix + Dovecot; the `mail-imap` feature is enabled by default in `crates/ludius/Cargo.toml`). Mail only: invites and responses read as unknown and `calendar.*` templates fail plan load. Reads log in to Dovecot as a master user (`<address>*<master>`), deliveries go to Postfix on port 25, which delivers only to the range domain (everything else bounces; `range-srv01.yml` proves it with a probe to `probe@example.com`). Personas log in with their range password (IMAPS 993, submission 587 with STARTTLS); colleagues have mailboxes but no log-in.
 
 ```sh
 LUDIUS_MAIL_BACKEND=imap

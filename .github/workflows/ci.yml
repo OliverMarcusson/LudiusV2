@@ -11,16 +11,16 @@ jobs:
       CARGO_INCREMENTAL: 0
     steps:
       - uses: actions/checkout@v4
-      - run: cargo test -p ludius -p ludius-intranet
+      - run: cargo test --workspace
 
-  dotnet:
+  observer:
     runs-on: windows-latest
+    env:
+      CARGO_INCREMENTAL: 0
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-dotnet@v4
-        with:
-          dotnet-version: 10.0.x
-      - run: dotnet build Ludius.sln -c Release
+      - run: cargo test -p ludius-observer
+      - run: cargo build -p ludius-observer --features uiaccess
 
   console:
     runs-on: ubuntu-latest
@@ -33,3 +33,9 @@ jobs:
       - run: bun install --frozen-lockfile
       - run: bun run lint
       - run: bun run build
+
+  console-scripts:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash infra/console/test.sh

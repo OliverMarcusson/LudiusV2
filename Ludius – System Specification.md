@@ -25,7 +25,7 @@ Four layers with one owner each. Code in the guest observes the screen and acts 
 
 &#91;embedded content: architecture · guest, host, decision and planning layers\]
 
-The guest observer is Rust, the host agent C#; the controller and planner are one Rust binary (`ludius`). The observer reads but never acts: all input flows back through the host agent's virtual keyboard and mouse, so artifacts match a human at the console.
+The guest observer, host agent, console, controller, and planner are Rust (`ludius-observer`, `ludius-host-agent`, `ludius-console`, `ludius`). The observer reads but never acts: all input flows back through the host agent's virtual keyboard and mouse, so artifacts match a human at the console.
 
 ## 3. Guest observer (Windows)
 
@@ -374,16 +374,17 @@ Every step is logged with host time and guest time, persona, window, element, ac
 
 ## 9. Tech stack, repository and CI
 
-Rust for the guest observer, controller and planner; C# for the host agent; Python only for offline analysis.
+Rust for the guest observer, host agent, console, controller, and planner; React/TypeScript for the operator console UI; Python only for offline analysis.
 
 ### Stack
 
 | Component | Choice |
 | --- | --- |
-| Guest observer | C# / .NET 9, FlaUI (UIA3) or CsWin32 COM interop; single self-contained exe |
-| Settle detection | DXGI Desktop Duplication via Vortice.Windows |
-| Host agent | C# / .NET 9 on Linux (Proxmox) and Windows (Hyper-V) |
-| Wire protocol | gRPC + protobuf, bidirectional streams |
+| Guest observer | Rust (`crates/ludius-observer`, `uiprobe.exe`), Win32 COM UIA3 via `windows-rs`; static CRT single binary |
+| Settle detection | UIA events + DXGI Desktop Duplication via `windows-rs` |
+| Host agent | Rust (`crates/ludius-host-agent`) on Linux (Proxmox): QMP input, RFB console frames, vsock relay, lifecycle |
+| Operator console | Rust (`crates/ludius-console`, Axum) serving `web/console` (React, shadcn/ui, Vite) |
+| Wire protocol | gRPC + protobuf (`tonic` / `prost`) |
 | Controller, planner | Rust (one `ludius` binary) |
 | Orchestration | Temporal (Rust SDK): durable persona-day workflows, timers, retries |
 | State, traces | PostgreSQL; screenshots in S3-compatible storage (MinIO) |
@@ -391,25 +392,27 @@ Rust for the guest observer, controller and planner; C# for the host agent; Pyth
 | Analysis | Plaso → DuckDB + Polars; LightGBM |
 | Image build | Packer + Ansible |
 
-Check early whether FlaUI works under NativeAOT. If not, use CsWin32 with source-generated `ComWrappers`, or a self-contained single-file build.
-
 ### Repository layout
 
 ```
-proto/            gRPC schemas (observation, actions, agent control)
-crates/ludius-observer/  Rust – UIA snapshot, settle, vsock/hvsocket server (replaces the C# guest/observer/)
-crates/ludius-host-agent/  Rust – Proxmox (QMP) backend, vsock channel relay, lifecycle
-crates/ludius/    Rust – step loop, options, policy, failure ladder, clock adapters, planner (narrative, day plans, content), range supervisor
-analysis/         Python – Plaso ingest, coverage, survival, filterability
-infra/            Packer, Ansible, Temporal + Postgres deployment
-fixtures/         recorded observations for offline tests
+proto/                     gRPC schemas (observation, actions, agent control)
+crates/ludius-observer/    Rust – UIA snapshot, settle, vsock/hvsocket server (`uiprobe.exe`)
+crates/ludius-host-agent/  Rust – Proxmox (QMP/RFB) backend, vsock channel relay, lifecycle
+crates/ludius-console/     Rust – operator console API and static server
+crates/ludius/             Rust – step loop, options, policy, failure ladder, clock adapters, planner, range supervisor, setup
+crates/ludius-{mail,chat,intranet,share,proto}/  Rust – range service clients and protobuf bindings
+web/console/               React/TypeScript – operator console UI
+analysis/                  Python – Plaso ingest, coverage, survival, filterability (planned)
+infra/                     Packer, Ansible, Temporal + Postgres deployment, console exposure
+fixtures/                  recorded observations for offline tests
 ```
 
 ### CI
 
-- Rust: `cargo test -p ludius` including fixture replay.
-- C#: build and test on every commit; NativeAOT publish only for release builds.
-- Contract tests against both hypervisors on merges to main; range test runs nightly in compressed mode.
+- Rust (Linux): `cargo test --workspace` including fixture replay.
+- Observer (Windows): `cargo test -p ludius-observer` and `cargo build -p ludius-observer --features uiaccess`.
+- Console: `bun run lint` and `bun run build` in `web/console`, plus `infra/console/test.sh`.
+- Contract tests against the hypervisor on merges to main; range test runs nightly in compressed mode.
 
 ### Open questions and risks
 

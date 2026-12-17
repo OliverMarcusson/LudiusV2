@@ -9,92 +9,85 @@ Built on Proxmox. An LLM planner (via OpenRouter) writes a company narrative and
 | Path | What |
 | --- | --- |
 | `proto/` | gRPC schemas: observation (guest channel) and host agent API |
-| `crates/ludius-observer/` | Rust observer (`uiprobe.exe`), replacing the C# `guest/observer/`: UIA3 snapshots, element table, hints, stable ids, cap, settle (UIA events + DXGI dirty rects), Hyper-V socket or vsock server. Read-only; writes nothing to disk |
-| `crates/ludius-host-agent/` | Rust host agent (Proxmox): gRPC on `127.0.0.1:7451`, QMP keyboard/mouse, vsock observer relay, lifecycle, console frames; runs as the compose service `host-agent` (`infra/box/`) |
+| `crates/ludius-observer/` | Rust observer (`uiprobe.exe`): UIA3 snapshots, element table, hints, stable ids, cap, settle (UIA events + DXGI dirty rects), vsock or Hyper-V socket server. Read-only; writes nothing to disk |
+| `crates/ludius-host-agent/` | Rust host agent (Proxmox): gRPC on `127.0.0.1:7451`, QMP keyboard/mouse, RFB/VNC console frames, vsock observer relay, VM lifecycle; runs as the compose service `host-agent` (`infra/box/`) |
 | `crates/ludius-console/` | Operator console: serves `web/console/dist` and the read-only console API on `127.0.0.1:7452` |
-| `crates/ludius/` | Rust `ludius` binary: planner (narrative, day plans, content, near-duplicate check), day runner (clock modes, breaks, interruptions), Decisions client, options, policy, completion checks, step loop, session hygiene, unlock, failure ladder, ground truth and instructor timeline, range supervisor, CLI |
-| `data/` | Templates (Notepad, Explorer, Edge), personas, hand-written task instances |
-| `web/console/` | Operator monitor: view-only desktop feeds of the range VMs (React, shadcn/ui), served by the host agent |
-| `fixtures/` | Recorded snapshots + console frames + expected choices, used for offline replay |
-| `infra/hyperv/` | Unattended Win10 test VM, provisioning, screenshot helper |
+| `crates/ludius/` | Rust `ludius` binary: planner (narrative, day plans, content, near-duplicate check, manager requests, weekly revision), day runner & durable Temporal workflows, Decisions client, options, policy, completion checks, step loop, session hygiene, unlock, failure ladder, ground truth and instructor timeline, range supervisor & warp, `ludius setup` (new and existing ranges), metrics, store, CLI |
+| `crates/ludius-mail/`, `ludius-chat/`, `ludius-intranet/`, `ludius-share/`, `ludius-proto/` | Exchange (EWS) and IMAP/SMTP mail backends, Mattermost chat client, intranet checker, SMB share client, shared protobuf bindings |
+| `data/` | Templates (Outlook, Word, Excel, PowerPoint, Notepad, WordPad, Explorer, Edge, Mattermost chat, PowerShell), personas, intranet pages and downloads, capabilities, hand-written task instances |
+| `web/console/` | Operator console UI (React, shadcn/ui, Vite), served by `ludius-console` |
+| `fixtures/` | Recorded snapshots + console frames + expected choices for offline replay |
+| `infra/` | Packer + Ansible provisioning for Proxmox (`packer/`, `ansible/`), compose stack (`compose/`, `box/`), Tailscale/Caddy console exposure (`console/`), and archived local Hyper-V scripts (`hyperv/`) |
+| `guest/` | Test fixture apps (`drawnapp/`, `javaapp/`) |
 
 ## Setup
 
-The range runs on a Proxmox box: [docs/proxmox-bringup.md](docs/proxmox-bringup.md) and [docs/range-operations.md](docs/range-operations.md). Add `OPENROUTER_API_KEY=...` to `.env`. (The local Hyper-V setup and its C# host agent were dropped.)
+The range runs on a Proxmox box: [docs/proxmox-bringup.md](docs/proxmox-bringup.md), [docs/range-operations.md](docs/range-operations.md), and [infra/README.md](infra/README.md). Add `OPENROUTER_API_KEY=...` (or `OPENROUTER_KEY_FILE`) to `.env`. (The local Hyper-V setup and the C# host agent and observer were dropped.)
 
 ## Run
 
-```powershell
-cargo build --release -p ludius --bin ludius    # -> target\release\ludius.exe (put it on PATH); it reads .env and data\ from the checkout
+```bash
+cargo build --release -p ludius --bin ludius      # reads .env and data/ from the checkout
 ludius observe                                     # print the current element table
-ludius run data\instances\q3-call-notes.yaml --restore clean [--variant N] [--clock realtime]
+ludius run data/instances/q3-call-notes.yaml --restore clean [--variant N] [--clock realtime]
 ludius canary [APP...]                             # one task per app as a smoke test
 
 ludius plan narrative --date 2026-10-26            # once per range -> runs/world/narrative.yaml
 ludius plan day --persona aberg --date 2026-10-27  # per persona and day -> runs/plans/<date>-<user>.yaml
-ludius day runs\plans\2026-10-27-aberg.yaml [--clock realtime|compressed]
-ludius timeline runs\days\*.jsonl --out runs\timeline.csv
+ludius day runs/plans/2026-10-27-aberg.yaml [--clock realtime|compressed]
+ludius range warp --start 2026-11-02 --days 2      # multi-day simulated range run
+ludius setup plan infra/range.example.toml         # inspect a new or existing range setup plan
+ludius timeline runs/days/*.jsonl --out runs/timeline.csv
 ```
 
-`ludius` with no arguments prints every command (range supervisor, warp, schedules, metrics, store).
+`ludius` with no arguments prints every command (range supervisor, warp, schedules, setup, mail/chat/intranet checks, metrics, store).
 
 Each run writes a ground-truth JSONL file to `runs/` (gitignored); days go to `runs/days/`, and the planner reads them back as world state.
 
-## Operator monitor
+## Operator console
 
-A view-only web page with a 12 fps video feed of every range VM's desktop; a tile opens a larger view. Frames come from Hyper-V's console thumbnail on the host (nothing runs in the guest for this): about 22 ms per frame at 640 px and 100 ms at 1280 px, so the agent captures up to three frames in parallel and serves each VM and size from one shared capture loop over a WebSocket. Measured: 12 fps at 640 and 960 px, about 11.5 at 1280 px (the focus view), and three viewers of one VM at 11.8 fps each. Full 1080p frames take 350 ms, so the feed is capped at 1280 px.
+A view-only web UI with live desktop feeds (up to 15 fps) of every range VM; a tile opens a larger focus view. Frames are captured on the Proxmox host via `ludius-host-agent`'s RFB (VNC) client over a QMP-added Unix socket (nothing runs in the guest for this), scaled and JPEG-encoded per requested width, and fanned out by `ludius-console` over WebSockets with one shared capture loop per `(VM, width)`.
 
-```powershell
-cd web\console; bun install; bun run build   # the host agent serves web/console/dist
-cargo run -p ludius-console                  # then open http://127.0.0.1:7452
-bun run dev                                    # development, proxies /api to the agent
+```bash
+cd web/console && bun install --frozen-lockfile && bun run build   # ludius-console serves web/console/dist
+CONSOLE_ROOT=web/console/dist LUDIUS_RUNS=runs LUDIUS_DATA=data cargo run -p ludius-console   # http://127.0.0.1:7452
+cd web/console && bun run dev                                       # dev server, proxies /api to 127.0.0.1:7452
 ```
 
-The monitor runs on its own HTTP/1.1 endpoint (`Kestrel:Endpoints:Monitor`, default `127.0.0.1:7452`) with read-only access to the range: it cannot send input or change VM state. The only write route generates console portrait assets. Only VMs whose names match `Monitor:Include` (default `^ludius-`) are listed or served. The stream rejects WebSocket connections from other origins, and the agent only answers to the host names in `AllowedHosts` (DNS rebinding); to reach it by another name, set the `AllowedHosts` environment variable on that machine (for example `127.0.0.1;localhost;myhost`) rather than editing `appsettings.json`. It has no authentication, so keep it on localhost, or bind it to an operator network only behind a reverse proxy with auth.
+`ludius-console` listens on `CONSOLE_LISTEN` (default `127.0.0.1:7452`) with read-only access to the range: it cannot send input or change VM state. Only VMs whose names match `CONSOLE_INCLUDE` (default `^ludius-`) are listed or served. WebSocket streams and write routes check `Origin` against `CONSOLE_ALLOWED_ORIGINS` (semicolon- or comma-separated exact origins), and every request checks `Host` against `CONSOLE_ALLOWED_HOSTS` (default `127.0.0.1;localhost`) against DNS rebinding. It has no built-in authentication, so keep it on loopback or behind an authenticated reverse proxy ([infra/console/README.md](infra/console/README.md)).
 
-The console includes **Overview** (desktop feeds, offline personas, interaction popups and latest recorded day), **Company** (narrative, projects, calendar and reporting relationships), **People** (persona styles, hours and pacing), and **Daybook** (planned items beside recorded outcomes, abandonment reasons and controller checks). Date/person links are shareable. Daybook uses the latest run in an append-only day log; the full record retains earlier attempts. Verified connections come from the existing recent interaction feed, not from planned handoffs.
+The console includes **Overview** (desktop feeds, offline personas, interaction popups and latest recorded day), **Status** (warp/ops progress and persona state), **Company** (narrative, projects, calendar and reporting relationships), **People** (persona styles, hours and pacing), and **Daybook** (planned items beside recorded outcomes, abandonment reasons and controller checks). Date/person links are shareable. Daybook uses the latest run in an append-only day log; the full record retains earlier attempts. Verified connections come from the recent interaction feed, not from planned handoffs.
 
-`Monitor:Runs` selects the controller's runs directory, defaulting to the directory containing `Monitor:Calls`. `Monitor:Personas` selects the persona YAML directory (default `../../data/personas`, relative to the agent content root). Set both to absolute paths for a published agent outside the checkout. The new GET routes `/api/console` and `/api/daybook/{YYYY-MM-DD}/{user}` read bounded files and expose selected display fields only; they make no model calls and cannot act on the range. Missing or unreadable records stay unavailable. Files over 16 MiB are refused rather than presenting partial history as complete.
+`LUDIUS_RUNS` (default `/var/lib/ludius/runs`) selects the controller's runs directory; `LUDIUS_DATA` (default `/etc/ludius/data`) selects templates and personas (`LUDIUS_PERSONAS` overrides `<LUDIUS_DATA>/personas`). The GET routes `/api/console`, `/api/run`, `/api/templates`, and `/api/daybook/{YYYY-MM-DD}/{user}` read bounded files (files over 16 MiB are refused) and expose selected display fields only; missing or unreadable records stay unavailable rather than appearing empty.
 
-Portraits are stored outside the UI bundle in `Monitor:Portraits` (default `<Monitor:Runs>/portraits`). Configure `OPENROUTER_API_KEY` in the agent environment, or `Monitor:OpenRouterKeyFile` with the absolute path of an existing .env file containing that key. The key stays server-side. `GET /api/portraits` lists saved images; `POST /api/portraits/{user}` generates a missing portrait with `qwen/qwen-image-2.1-turbo`; `?replace=true` explicitly regenerates one. Only accounts in the persona/company data are accepted, one generation runs at a time, and failed generation keeps the existing image. POST requires JSON and a trusted Origin; keep the existing authenticated reverse proxy in front of the console. Portraits never enter the guest VMs and are separate from controller request counters. The appearance toggle remembers light/dark mode in the browser.
+Portraits and the company logo are stored outside the UI bundle in `CONSOLE_PORTRAITS` (default `<LUDIUS_RUNS>/portraits`). Configure `OPENROUTER_API_KEY` or `OPENROUTER_KEY_FILE` in the console environment (the key stays server-side). `GET /api/portraits` lists saved images and logo; `POST /api/portraits/{user}` generates a portrait (`qwen/qwen-image-2.1-turbo`) and `POST /api/logo` generates a company logo (`openai/gpt-image-1-mini`); `?replace=true` explicitly regenerates one. Only accounts in the persona/company data are accepted, one generation runs at a time, and failed generation keeps the existing image. POST requires JSON and an allowed `Origin`. Portraits never enter the guest VMs and are separate from controller request counters. The appearance toggle remembers light/dark mode in the browser.
 
-The header also shows two OpenRouter counters, **Decision calls** (Decisions API) and **LLM calls** (chat completions). Each counts one HTTP request sent to OpenRouter, so a retry or validation re-ask that sends another request counts again. Every controller process adds to the same totals in `runs/openrouter-calls.json` (`Monitor:Calls`). The totals survive restarts and keep growing until you delete that file; the page polls them every 2 s. A missing or unreadable counter file shows unavailable.
+The header also shows two OpenRouter counters, **Decision calls** (Decisions API) and **LLM calls** (chat completions), read from `<LUDIUS_RUNS>/openrouter-calls.json`. Each counts one HTTP request sent to OpenRouter, so a retry or validation re-ask counts again. Every controller process adds to the same totals, which survive restarts until the file is reset; the page polls them every 2 s. A missing or unreadable counter file shows unavailable.
 
 ## Checks
 
-```powershell
-$env:CARGO_INCREMENTAL=0; cargo test -p ludius
-dotnet build Ludius.sln
-cd web\console; bun run lint; bun run build
+```bash
+CARGO_INCREMENTAL=0 cargo test --workspace
+cd web/console && bun install --frozen-lockfile && bun run lint && bun run build
+bash infra/console/test.sh
 ```
 
-## Verified (2026-10-26, Win10 22H2 guest, 1920×1080)
+On Windows (to verify the guest observer's Win32/UIA3/DXGI code):
 
-- Contract: the pointer lands within 1 px. Hyper-V's absolute pointer rounds low coordinates down by one, and an absolute (0,0) is ignored. Typed ASCII, symbols included, read back exactly via UIA.
-- All 4 Notepad variants (Start search or Run dialog, Ctrl+S or File menu) completed from the clean checkpoint in 9–12 Jev steps. The saved file's content is byte-exact. One Jev call costs about $0.0001.
-- The observer runs with `uiAccess` and DXGI settle. A settled snapshot takes about 0.3–0.5 s.
-- Explorer (4 variants) and Edge (2 variants) templates complete live. Lock/unlock, sign-out/sign-in and normalize (closing unsaved Notepads and Explorer windows) all work.
-- Planner: narrative and a day plan for 2026-10-27 cost about $0.05 (Claude Sonnet 5.5). The day (8 items: 3 notes, 2 web lookups, a folder, 2 breaks, one interruption) ran 8/8 in compressed mode on the VM; the interrupted Notepad task resumed and finished. Breaks lock the screen and unlock again.
-
-## Deviations from the spec
-
-- .NET 10 instead of 9: only the 10 SDK is installed, and .NET 9 support ends in November 2026.
-- The guest observer listens and the host agent connects. Overlapped `ConnectAsync` fails on AF_HYPERV, so the connect is a blocking call on a worker thread.
-- `uiAccess` binaries can't start through Task Scheduler's CreateProcess (error 740), so the logon task launches the observer via `explorer.exe`. A new instance replaces the running one, which is how the daily restart works.
-- Keys use virtual-key codes (the Hyper-V WMI API), not scancodes.
-- Completion checks are structured YAML (`window`, `foreground`, `element`, `typed`), not free-form strings.
+```powershell
+$env:CARGO_INCREMENTAL=0; cargo test -p ludius-observer; cargo build -p ludius-observer --features uiaccess
+```
 
 ## Status
 
-The Verified section above is a dated snapshot from 2026-10-26.
+Built and live-tested on Proxmox ranges:
+- Rust guest observer (`uiprobe.exe` with `uiAccess`, DXGI settle, vsock), Rust Proxmox host agent (QMP input, RFB console frames, vsock relay, lifecycle), Rust controller & planner, and Rust + React operator console (`ludius-console` + `web/console`).
+- Durable execution via Temporal + PostgreSQL (`infra/compose/`, `ludius range up` / `range warp`), range-wide clock control (`rangeclock`), and `ludius setup` for both fresh builds (`mode = "build"`) and adopting existing ranges (`mode = "existing"`).
+- Mail backends: Exchange (EWS), Postfix/Dovecot (IMAP/SMTP), and adopted existing Exchange or IMAP servers. Chat backend: Mattermost (built or adopted). Intranet pages/downloads and SMB team shares.
+- 35 templates across Outlook, Word, Excel, PowerPoint, Notepad, WordPad, Explorer, Edge, Mattermost chat, and PowerShell, plus cross-persona reactions, manager requests, and weekly narrative revision.
+- Ground-truth JSONL logging, instructor timeline export, PostgreSQL/S3 mirror (`ludius store`), and offline metrics over ground-truth logs (`ludius metrics`).
 
-Built, with partial verification:
-- Hyper-V guest, host and controller layers; visual fallback (PP-OCR and OmniParser) when a window has no UI tree; template growth with code admission; `ludius day --temporal` runs, on demand; a PostgreSQL mirror of ground truth.
-- Partial: cross-persona handoffs (mistake admission pending), clone lifecycle (guarded delete tested, no real deletion), pixels-only mode, and filterability (provenance and a held-out split only).
-
-Not built, or not verified:
-- Outlook/Office and mail templates; Proxmox backend and vsock (both deferred by the owner).
-- The deployed Temporal, PostgreSQL and MinIO stack is not running. The compose file is config only. The S3 content-hash test passed once against the stock MinIO binary; no official container tag is claimed.
-- The pixels-only close task still fails.
-- Human baseline (deferred); Plaso, DuckDB, Polars and LightGBM analysis.
+Not built, or still partial:
+- Offline forensic analysis pipeline (`analysis/`: Plaso -> DuckDB + Polars + LightGBM) and a recorded human baseline.
+- Pixels-only mode and host-side visual fallback (fixtures exist; not wired into the Rust controller's live loop).
 - Non-ASCII typing (the planner rejects it).
