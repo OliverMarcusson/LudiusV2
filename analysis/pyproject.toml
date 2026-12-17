@@ -1,0 +1,40 @@
+[build-system]
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
+
+[project]
+name = "ludius-analysis"
+version = "0.1.0"
+description = "Offline DFIR analysis pipeline for Ludius: Plaso -> DuckDB + Polars + LightGBM"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "duckdb>=1.2.0",
+    "lightgbm>=4.6.0",
+    "numpy>=2.0.0",
+    "polars>=1.20.0",
+    "scikit-learn>=1.6.0",
+]
+
+[project.scripts]
+ludius-analysis = "ludius_analysis.cli:main"
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3.0",
+    "ruff>=0.11.0",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/ludius_analysis"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]

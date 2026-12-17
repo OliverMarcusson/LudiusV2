@@ -402,7 +402,7 @@ crates/ludius-console/     Rust – operator console API and static server
 crates/ludius/             Rust – step loop, options, policy, failure ladder, clock adapters, planner, range supervisor, setup
 crates/ludius-{mail,chat,intranet,share,proto}/  Rust – range service clients and protobuf bindings
 web/console/               React/TypeScript – operator console UI
-analysis/                  Python – Plaso ingest, coverage, survival, filterability (planned)
+analysis/                  Python – Plaso ingest (DuckDB + Polars), coverage, survival, LightGBM filterability
 infra/                     Packer, Ansible, Temporal + Postgres deployment, console exposure
 fixtures/                  recorded observations for offline tests
 ```
