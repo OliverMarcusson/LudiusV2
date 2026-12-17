@@ -1,44 +1,36 @@
 ---
 - name: Virtio-win (Proxmox only)
   when: hypervisor == 'proxmox'
-  block:
-    - name: Find the virtio-win ISO
-      ansible.windows.win_powershell:
-        script: |
-          $Ansible.Changed = $false
-          (Get-PSDrive -PSProvider FileSystem | Where-Object { Test-Path "$($_.Root)viosock\w10\amd64\viosock.inf" } |
-            Select-Object -First 1).Root
-      register: virtio
+  ansible.windows.win_powershell:
+    script: |
+      param([bool]$installWsp)
+      $ErrorActionPreference = 'Stop'
+      $Ansible.Changed = $false
 
-    - name: Virtio-win ISO present
-      ansible.builtin.assert:
-        that: virtio.output | length == 1 and (virtio.output[0] | default('', true) | length > 0)
-        fail_msg: no virtio-win ISO with viosock\w10\amd64 attached to the build VM
+      $root = (Get-PSDrive -PSProvider FileSystem | Where-Object { Test-Path "$($_.Root)viosock\w10\amd64\viosock.inf" } | Select-Object -First 1).Root
+      if (-not $root) { throw 'no virtio-win ISO with viosock\w10\amd64 attached to the build VM' }
+      $src = "${root}viosock\w10\amd64"
 
-    - name: QEMU guest agent running
-      ansible.windows.win_service:
-        name: QEMU-GA
-        start_mode: auto
-        state: started
+      $ga = Get-Service QEMU-GA -ErrorAction Stop
+      if ($ga.StartType -ne 'Automatic') { Set-Service QEMU-GA -StartupType Automatic; $Ansible.Changed = $true }
+      if ($ga.Status -ne 'Running') { Start-Service QEMU-GA; $Ansible.Changed = $true }
 
-    - name: Stage the viosock driver
-      ansible.windows.win_command: pnputil /add-driver "{{ virtio.output[0] }}viosock\w10\amd64\viosock.inf" /install
-      register: pnp
-      changed_when: "'Published Name' in pnp.stdout"
-      failed_when: pnp.rc not in [0, 259, 3010]
+      $pnpOut = & pnputil /add-driver "$src\viosock.inf" /install 2>&1 | Out-String
+      if ($LASTEXITCODE -notin 0, 259, 3010) { throw "pnputil failed ($LASTEXITCODE): $pnpOut" }
+      if ($pnpOut -match 'Published Name') { $Ansible.Changed = $true }
 
-    - name: Viosock Winsock provider
-      when: viosock_install_wsp | bool
-      ansible.windows.win_powershell:
-        script: |
-          param($src)
-          $ErrorActionPreference = 'Stop'
-          $name = @('viosocklib_x64.dll', 'viosocklib.dll') | Where-Object { Test-Path "$src\$_" } | Select-Object -First 1
-          if (-not $name) { throw "no viosocklib in $src" }
-          Copy-Item "$src\$name" "$env:WINDIR\System32\$name" -Force
-          if (-not (netsh winsock show catalog | Select-String -Quiet -Pattern 'vsock|virtio' )) {
-            & rundll32.exe "$env:WINDIR\System32\$name,InstallProtocol"
-            $Ansible.Changed = $true
-          } else { $Ansible.Changed = $false }
-        parameters:
-          src: "{{ virtio.output[0] }}viosock\\w10\\amd64"
+      if ($installWsp) {
+        $name = @('viosocklib_x64.dll', 'viosocklib.dll') | Where-Object { Test-Path "$src\$_" } | Select-Object -First 1
+        if (-not $name) { throw "no viosocklib in $src" }
+        $dst = "$env:WINDIR\System32\$name"
+        if (-not (Test-Path $dst) -or (Get-FileHash "$src\$name").Hash -ne (Get-FileHash $dst).Hash) {
+          Copy-Item "$src\$name" $dst -Force
+          $Ansible.Changed = $true
+        }
+        if (-not (netsh winsock show catalog | Select-String -Quiet -Pattern 'vsock|virtio')) {
+          & rundll32.exe "$dst,InstallProtocol"
+          $Ansible.Changed = $true
+        }
+      }
+    parameters:
+      installWsp: "{{ viosock_install_wsp | bool }}"

@@ -22,6 +22,7 @@
   ansible.builtin.apt:
     name: [postfix, dovecot-imapd, dovecot-lmtpd]
     update_cache: true
+    cache_valid_time: 3600
 
 - name: Range CA and server certificate
   ansible.builtin.shell: |

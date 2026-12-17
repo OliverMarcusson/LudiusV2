@@ -1,5 +1,12 @@
 ---
-- name: Join corp.ludius.test as EX01
+- name: Keep the machine password through range clock warps
+  ansible.windows.win_regedit:
+    path: HKLM:\SYSTEM\CurrentControlSet\Services\Netlogon\Parameters
+    name: DisablePasswordChange
+    data: 1
+    type: dword
+
+- name: Join corp.ludius.test as EX01 (also completes any pending prerequisite reboot)
   microsoft.ad.membership:
     dns_domain_name: "{{ domain }}"
     hostname: EX01
@@ -7,14 +14,8 @@
     domain_admin_password: "{{ dc_admin_password }}"
     state: domain
     reboot: true
+  register: ex01_join
   no_log: true
-
-- name: Keep the machine password through range clock warps
-  ansible.windows.win_regedit:
-    path: HKLM:\SYSTEM\CurrentControlSet\Services\Netlogon\Parameters
-    name: DisablePasswordChange
-    data: 1
-    type: dword
 
 - name: From here as the domain's Administrator
   tags: [always]
@@ -30,44 +31,28 @@
   tags: [always]
   ansible.builtin.meta: reset_connection
 
-- name: Windows features for the Mailbox role (Exchange SE prerequisites, Desktop Experience)
-  ansible.windows.win_feature:
-    name: [Server-Media-Foundation, NET-Framework-45-Core, NET-Framework-45-ASPNET, NET-WCF-HTTP-Activation45,
-           NET-WCF-Pipe-Activation45, NET-WCF-TCP-Activation45, NET-WCF-TCP-PortSharing45, RPC-over-HTTP-proxy,
-           RSAT-Clustering, RSAT-Clustering-CmdInterface, RSAT-Clustering-Mgmt, RSAT-Clustering-PowerShell,
-           WAS-Process-Model, Web-Asp-Net45, Web-Basic-Auth, Web-Client-Auth, Web-Digest-Auth, Web-Dir-Browsing,
-           Web-Dyn-Compression, Web-Http-Errors, Web-Http-Logging, Web-Http-Redirect, Web-Http-Tracing, Web-ISAPI-Ext,
-           Web-ISAPI-Filter, Web-Metabase, Web-Mgmt-Console, Web-Mgmt-Service, Web-Net-Ext45, Web-Request-Monitor,
-           Web-Server, Web-Stat-Compression, Web-Static-Content, Web-Windows-Auth, Web-WMI, Windows-Identity-Foundation,
-           RSAT-ADDS]
-  register: features
+- name: Ensure Exchange features are installed (when not already run in the parallel prep play)
+  when: not (ex_features_done | default(false))
+  block:
+    - name: Exchange features
+      ansible.builtin.include_tasks: features.yml
 
-- name: Restart after the features
+    - name: Restart after the features
+      ansible.windows.win_reboot:
+        reboot_timeout: 1200
+      when: ex_features_reboot | default(false)
+
+- name: Ensure Exchange prerequisites are installed (when not already run in the parallel prep play)
+  when: not (ex_prereqs_done | default(false))
+  ansible.builtin.include_tasks: prereqs.yml
+
+- name: Restart after prerequisites (only if domain join did not already reboot)
   ansible.windows.win_reboot:
     reboot_timeout: 1200
-  when: features.reboot_required
+  when: not (ex01_join is changed) and (ex_prereqs_reboot | default(false))
 
-- name: Prerequisite installers to the server
-  ansible.windows.win_copy:
-    src: "{{ exchange_media_dir }}/{{ item }}"
-    dest: C:\Windows\Temp\ludius-exchange\
-  loop: [vcredist2012_x64.exe, vcredist2013_x64.exe, rewrite_amd64_en-US.msi]
-
-- name: Visual C++ 2012 and 2013 runtimes, IIS URL Rewrite
-  ansible.windows.win_package:
-    path: C:\Windows\Temp\ludius-exchange\{{ item.file }}
-    product_id: "{{ item.id | default(omit) }}"
-    arguments: "{{ item.args | default(omit) }}"
-    creates_path: "{{ item.creates | default(omit) }}"
-  loop:
-    - { file: vcredist2012_x64.exe, args: /install /quiet /norestart, creates: C:\Windows\System32\msvcr110.dll }
-    - { file: vcredist2013_x64.exe, args: /install /quiet /norestart, creates: C:\Windows\System32\msvcr120.dll }
-    - { file: rewrite_amd64_en-US.msi, creates: C:\Windows\System32\inetsrv\rewrite.dll }
-  loop_control:
-    label: "{{ item.file }}"
-  register: prereqs
-
-- name: Exchange media drive (the CD holding Setup.exe and UCMARedist)
+- name: Exchange media drive (when not already discovered during prereqs)
+  when: not (exsetup.stat.exists | default(false)) and (ex_media_drive | default('') | length == 0)
   ansible.windows.win_powershell:
     script: |
       $Ansible.Changed = $false
@@ -75,52 +60,22 @@
         (Test-Path "$($_.DriveLetter):\UCMARedist\Setup.exe") } | Select-Object -First 1
       if (-not $d) { throw 'Exchange ISO not attached' }
       $Ansible.Result = "$($d.DriveLetter):"
-  register: media
-
-- name: UCMA 4.0 runtime (from the Exchange media)
-  ansible.windows.win_package:
-    path: '{{ media.result }}\UCMARedist\Setup.exe'
-    arguments: /quiet /norestart
-    creates_path: C:\Program Files\Microsoft UCMA 4.0\Runtime\Uninstaller\Setup.exe
-  register: ucma
-
-- name: Restart after the prerequisites
-  ansible.windows.win_reboot:
-    reboot_timeout: 1200
-  when: prereqs.results | selectattr('reboot_required', 'defined') | selectattr('reboot_required') | list or ucma.reboot_required | default(false)
-
-- name: Defender exclusions for Exchange (setup media, install folder, setup processes)
-  ansible.windows.win_powershell:
-    script: |
-      param($media)
-      $Ansible.Changed = $false
-      if ((Get-Service WinDefend -ErrorAction SilentlyContinue).Status -ne 'Running') { return } # Defender off
-      $p = Get-MpPreference
-      $paths = 'C:\Program Files\Microsoft\Exchange Server', 'C:\ExchangeSetupLogs', "$env:SystemRoot\Temp", "$media\"
-      $procs = 'ExSetup.exe', 'msiexec.exe', 'setup.exe'
-      $Ansible.Changed = [bool]($paths | Where-Object { $_ -notin $p.ExclusionPath }) -or [bool]($procs | Where-Object { $_ -notin $p.ExclusionProcess })
-      if ($Ansible.Changed) { Add-MpPreference -ExclusionPath $paths -ExclusionProcess $procs }
-    parameters:
-      media: "{{ media.result }}"
-
-- name: Exchange installed?
-  ansible.windows.win_stat:
-    path: C:\Program Files\Microsoft\Exchange Server\V15\Bin\ExSetup.exe
-  register: exsetup
+  register: media_lookup
 
 - name: Exchange SE Mailbox role, unattended, trial (no product key)
   ansible.windows.win_command: >-
-    {{ media.result }}\Setup.exe /Mode:Install /Roles:Mailbox /OrganizationName:"{{ exchange_org }}"
+    {{ ex_media_drive if (ex_media_drive | default('') | length > 0) else media_lookup.result }}\Setup.exe
+    /Mode:Install /Roles:Mailbox /OrganizationName:"{{ exchange_org }}"
     /IAcceptExchangeServerLicenseTerms_DiagnosticDataOFF
   become: true
   async: 10800
-  poll: 60
-  when: not exsetup.stat.exists
+  poll: 15
+  when: not (exsetup.stat.exists | default(false))
 
 - name: Restart after Setup
   ansible.windows.win_reboot:
     reboot_timeout: 1800
-  when: not exsetup.stat.exists
+  when: not (exsetup.stat.exists | default(false))
 
 - name: Range certificate, client URLs, EWS access, mailboxes, range-only transport
   tags: [mailboxes, mail-boundary]
@@ -156,12 +111,20 @@
       $ews = Get-WebServicesVirtualDirectory -Server $srv
       if (-not $ews.BasicAuthentication) { $Ansible.Changed = $true; $iis = $true }
       $ews | Set-WebServicesVirtualDirectory -InternalUrl "https://$mail/EWS/Exchange.asmx" -BasicAuthentication $true
+      $existingMbx = @{}
+      foreach ($m in @(Get-Mailbox -ResultSize Unlimited)) { $existingMbx[$m.SamAccountName.ToLower()] = $m }
       foreach ($u in $people) {
-        if (-not (Get-Mailbox $u -ErrorAction SilentlyContinue)) { Enable-Mailbox $u | Out-Null; $Ansible.Changed = $true }
-        if ((Get-Mailbox $u).CustomAttribute1 -ne $marker) { Set-Mailbox $u -CustomAttribute1 $marker; $Ansible.Changed = $true }
+        $ul = $u.ToLower()
+        $m = $existingMbx[$ul]
+        if (-not $m) { $m = Enable-Mailbox $u; $Ansible.Changed = $true }
+        if ($m.CustomAttribute1 -ne $marker) { Set-Mailbox $u -CustomAttribute1 $marker; $Ansible.Changed = $true }
       }
-      Get-Mailbox -ResultSize Unlimited -Filter "CustomAttribute1 -eq '$marker'" | Where-Object SamAccountName -notin $people |
-        ForEach-Object { Set-Mailbox $_.Identity -CustomAttribute1 $null; $Ansible.Changed = $true }
+      $peopleLower = @($people | ForEach-Object { $_.ToLower() })
+      foreach ($m in $existingMbx.Values) {
+        if ($m.CustomAttribute1 -eq $marker -and $m.SamAccountName.ToLower() -notin $peopleLower) {
+          Set-Mailbox $m.Identity -CustomAttribute1 $null; $Ansible.Changed = $true
+        }
+      }
       $scope = 'Ludius noise mailboxes'
       $filter = "CustomAttribute1 -eq '$marker'"
       $sc = Get-ManagementScope $scope -ErrorAction SilentlyContinue
@@ -169,10 +132,10 @@
       elseif ($sc.RecipientFilter -ne $filter -or $sc.RecipientRoot) {
         Set-ManagementScope $scope -RecipientRestrictionFilter $filter -RecipientRoot $null; $Ansible.Changed = $true
       }
-      Get-ManagementRoleAssignment -RoleAssignee $svc -Role ApplicationImpersonation -ErrorAction SilentlyContinue |
-        Where-Object CustomRecipientWriteScope -ne $scope |
+      $assignments = @(Get-ManagementRoleAssignment -RoleAssignee $svc -Role ApplicationImpersonation -ErrorAction SilentlyContinue)
+      $assignments | Where-Object CustomRecipientWriteScope -ne $scope |
         ForEach-Object { Remove-ManagementRoleAssignment $_.Identity -Confirm:$false; $Ansible.Changed = $true }
-      if (-not (Get-ManagementRoleAssignment -RoleAssignee $svc -Role ApplicationImpersonation -ErrorAction SilentlyContinue)) {
+      if (-not ($assignments | Where-Object CustomRecipientWriteScope -eq $scope)) {
         New-ManagementRoleAssignment -Name 'Ludius EWS impersonation' -Role ApplicationImpersonation -User $svc `
           -CustomRecipientWriteScope $scope | Out-Null
         $Ansible.Changed = $true

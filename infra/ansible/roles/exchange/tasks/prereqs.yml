@@ -1,0 +1,42 @@
+---
+# Runs after the Defender+features reboot and BEFORE domain join, overlapping completely with dc01's AD build.
+- name: Prerequisite installers to the server
+  when: not (exsetup.stat.exists | default(false))
+  ansible.windows.win_copy:
+    src: "{{ exchange_media_dir }}/"
+    dest: C:\Windows\Temp\ludius-exchange\
+
+- name: Visual C++ 2012 and 2013 runtimes, IIS URL Rewrite, and UCMA 4.0 (from Exchange media)
+  when: not (exsetup.stat.exists | default(false))
+  ansible.windows.win_powershell:
+    script: |
+      $ErrorActionPreference = 'Stop'
+      $Ansible.Changed = $false
+      $reboot = $false
+
+      $d = Get-Volume | Where-Object { $_.DriveLetter -and (Test-Path "$($_.DriveLetter):\Setup.exe") -and
+        (Test-Path "$($_.DriveLetter):\UCMARedist\Setup.exe") } | Select-Object -First 1
+      if (-not $d) { throw 'Exchange ISO not attached' }
+      $media = "$($d.DriveLetter):"
+
+      $steps = @(
+        @{ name = 'vcredist2012'; creates = 'C:\Windows\System32\msvcr110.dll'; exe = 'C:\Windows\Temp\ludius-exchange\vcredist2012_x64.exe'; args = '/install /quiet /norestart' },
+        @{ name = 'vcredist2013'; creates = 'C:\Windows\System32\msvcr120.dll'; exe = 'C:\Windows\Temp\ludius-exchange\vcredist2013_x64.exe'; args = '/install /quiet /norestart' },
+        @{ name = 'rewrite';      creates = 'C:\Windows\System32\inetsrv\rewrite.dll'; exe = 'msiexec.exe'; args = '/i C:\Windows\Temp\ludius-exchange\rewrite_amd64_en-US.msi /qn /norestart' },
+        @{ name = 'ucma';         creates = 'C:\Program Files\Microsoft UCMA 4.0\Runtime\Uninstaller\Setup.exe'; exe = "$media\UCMARedist\Setup.exe"; args = '/quiet /norestart' }
+      )
+      foreach ($s in $steps) {
+        if (Test-Path $s.creates) { continue }
+        $p = Start-Process -FilePath $s.exe -ArgumentList $s.args -Wait -PassThru -NoNewWindow
+        if ($p.ExitCode -eq 3010) { $reboot = $true }
+        elseif ($p.ExitCode -ne 0) { throw "$($s.name) exited with $($p.ExitCode)" }
+        $Ansible.Changed = $true
+      }
+      $Ansible.Result = @{ media = $media; reboot_required = $reboot }
+  register: ex_prereqs
+
+- name: Record Exchange prerequisites state
+  ansible.builtin.set_fact:
+    ex_prereqs_done: true
+    ex_prereqs_reboot: "{{ ex_prereqs.result.reboot_required | default(false) }}"
+    ex_media_drive: "{{ ex_prereqs.result.media | default('') }}"

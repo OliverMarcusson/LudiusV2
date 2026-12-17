@@ -189,15 +189,22 @@
       -addext basicConstraints=critical,CA:true -addext keyUsage=critical,keyCertSign,cRLSign; rm -f server.crt clients/*; echo changed; }
     [ -f server.crt ] || { openssl req -newkey rsa:2048 -nodes -keyout server.key -out server.csr -subj "/CN={{ chat_host }}"
       sign server subjectAltName=DNS:{{ chat_host }} extendedKeyUsage=serverAuth; echo changed; }
+    missing=()
     for u in {{ people | map(attribute='user') | join(' ') }}; do
-      [ -f "clients/$u.p12" ] && continue
-      openssl req -newkey rsa:2048 -nodes -keyout "clients/$u.key" -out "clients/$u.csr" -subj "/CN=$u"
-      sign "clients/$u" extendedKeyUsage=clientAuth
-      # 3DES and SHA1, so the PFX import of Windows 10 reads it
-      openssl pkcs12 -export -in "clients/$u.crt" -inkey "clients/$u.key" -out "clients/$u.p12" -passout pass: \
-        -certpbe PBE-SHA1-3DES -keypbe PBE-SHA1-3DES -macalg sha1
-      echo changed
+      [ -f "clients/$u.p12" ] || missing+=("$u")
     done
+    if [ -n "${missing[*]:-}" ]; then
+      printf '%s\n' "${missing[@]}" | xargs -P "$(nproc)" -I{} \
+        openssl req -newkey rsa:2048 -nodes -keyout "clients/{}.key" -out "clients/{}.csr" -subj "/CN={}"
+      for u in "${missing[@]}"; do
+        sign "clients/$u" extendedKeyUsage=clientAuth
+      done
+      # 3DES and SHA1, so the PFX import of Windows 10 reads it
+      printf '%s\n' "${missing[@]}" | xargs -P "$(nproc)" -I{} \
+        openssl pkcs12 -export -in "clients/{}.crt" -inkey "clients/{}.key" -out "clients/{}.p12" -passout pass: \
+          -certpbe PBE-SHA1-3DES -keypbe PBE-SHA1-3DES -macalg sha1
+      echo changed
+    fi
   args:
     executable: /bin/bash
   register: pki
@@ -249,7 +256,7 @@
   args:
     executable: /bin/bash
   register: chat_checks
-  retries: 20
-  delay: 15
+  retries: 100
+  delay: 3
   until: chat_checks is succeeded
   changed_when: false

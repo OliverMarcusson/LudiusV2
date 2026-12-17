@@ -40,11 +40,22 @@
     value: "{{ domain | upper }}"
     vtype: string
 
-- name: Samba AD DC, chrony and tools
+- name: Postfix installs unconfigured (when mail_backend is imap)
+  when: mail_backend == 'imap'
+  ansible.builtin.debconf:
+    name: postfix
+    question: postfix/main_mailer_type
+    value: No configuration
+    vtype: select
+
+- name: Samba AD DC, chrony, tools (and Postfix/Dovecot for imap in one apt transaction)
   ansible.builtin.apt:
-    name: [samba-ad-dc, samba-ad-provision, krb5-user, winbind, libnss-winbind, libpam-winbind, chrony, dnsutils,
-           ldb-tools, nftables, curl, gpg]
+    name: >-
+      {{ ['samba-ad-dc', 'samba-ad-provision', 'krb5-user', 'winbind', 'libnss-winbind', 'libpam-winbind',
+          'chrony', 'dnsutils', 'ldb-tools', 'nftables', 'curl', 'gpg']
+         + (['postfix', 'dovecot-imapd', 'dovecot-lmtpd'] if mail_backend == 'imap' else []) }}
     update_cache: true
+    cache_valid_time: 3600
 
 - name: Upstream resolver for Samba's forwarder (the uplink's DNS)
   ansible.builtin.shell: |
@@ -126,22 +137,27 @@
     state: restarted
   when: chrony is changed
 
-- name: AD user per narrative person
-  ansible.builtin.shell: |
-    if samba-tool user show "$U" >/dev/null 2>&1; then
-      samba-tool user setpassword "$U" --newpassword="$P" >/dev/null
-    else
-      samba-tool user create "$U" "$P" --given-name="$GIVEN" --surname="$SUR" --mail-address="$U@{{ domain }}" >/dev/null
-    fi
-    samba-tool user setexpiry "$U" --noexpiry >/dev/null
-  environment:
-    U: "{{ item.user }}"
-    P: "{{ item.user }}{{ user_password_suffix }}"
-    GIVEN: "{{ item.name.split(' ', 1)[0] }}"
-    SUR: "{{ item.name.split(' ', 1)[1] | default('') }}"
-  loop: "{{ people }}"
-  loop_control:
-    label: "{{ item.user }}"
+- name: AD users (all narrative people in one batch)
+  ansible.builtin.command:
+    argv:
+      - python3
+      - -c
+      - |
+        import json, subprocess, sys
+        data = json.load(sys.stdin)
+        domain, suffix = data['domain'], data['suffix']
+        existing = set(subprocess.check_output(['samba-tool', 'user', 'list'], text=True).splitlines())
+        for p in data['people']:
+            u = p['user']
+            pw = u + suffix
+            parts = p['name'].split(' ', 1)
+            given, sur = parts[0], (parts[1] if len(parts) > 1 else '')
+            if u in existing:
+                subprocess.run(['samba-tool', 'user', 'setpassword', u, f'--newpassword={pw}'], check=True, stdout=subprocess.DEVNULL)
+            else:
+                subprocess.run(['samba-tool', 'user', 'create', u, pw, f'--given-name={given}', f'--surname={sur}', f'--mail-address={u}@{domain}'], check=True, stdout=subprocess.DEVNULL)
+            subprocess.run(['samba-tool', 'user', 'setexpiry', u, '--noexpiry'], check=True, stdout=subprocess.DEVNULL)
+    stdin: "{{ {'domain': domain, 'suffix': user_password_suffix, 'people': people} | to_json }}"
   changed_when: false
   no_log: true
 

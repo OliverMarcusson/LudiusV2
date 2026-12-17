@@ -1,38 +1,35 @@
 ---
 # Windows Update can install Store apps (Copilot, 2026-11) for the build user only; sysprep /generalize then
-# refuses with 0x80073cf2. Remove every Store app that is installed but not provisioned for all users.
-- name: No per-user Store apps that sysprep would refuse
+# refuses with 0x80073cf2. Remove every Store app that is installed but not provisioned for all users,
+# and clear build-admin autologon + disable WinRM from next boot in one roundtrip.
+- name: Clean per-user Store apps, clear build autologon, and disable WinRM from next boot
   ansible.windows.win_powershell:
     script: |
       $ErrorActionPreference = 'Stop'
+      $Ansible.Changed = $false
       $provisioned = @(Get-AppxProvisionedPackage -Online | ForEach-Object DisplayName)
       $stray = @(Get-AppxPackage -AllUsers | Where-Object { $_.SignatureKind -eq 'Store' -and -not $_.NonRemovable -and -not $_.IsFramework -and $provisioned -notcontains $_.Name })
-      foreach ($p in $stray) { Remove-AppxPackage -Package $p.PackageFullName -AllUsers }
-      $Ansible.Changed = $stray.Count -gt 0
+      foreach ($p in $stray) { Remove-AppxPackage -Package $p.PackageFullName -AllUsers; $Ansible.Changed = $true }
+
+      $wl = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon'
+      foreach ($n in 'DefaultPassword', 'AutoLogonCount') {
+        if ($null -ne (Get-ItemProperty $wl -Name $n -ErrorAction SilentlyContinue).$n) {
+          Remove-ItemProperty $wl -Name $n -Force
+          $Ansible.Changed = $true
+        }
+      }
+      if ((Get-ItemProperty $wl -Name AutoAdminLogon -ErrorAction SilentlyContinue).AutoAdminLogon -ne '0') {
+        Set-ItemProperty $wl -Name AutoAdminLogon -Value '0' -Type String
+        $Ansible.Changed = $true
+      }
+      $winrm = 'HKLM:\SYSTEM\CurrentControlSet\Services\WinRM'
+      if ((Get-ItemProperty $winrm -Name Start -ErrorAction SilentlyContinue).Start -ne 4) {
+        Set-ItemProperty $winrm -Name Start -Value 4 -Type DWord
+        $Ansible.Changed = $true
+      }
       $stray | ForEach-Object Name
 
 - name: Clones' answer file
   ansible.windows.win_copy:
     src: unattend.xml
     dest: C:\Windows\System32\Sysprep\ludius-unattend.xml
-
-- name: No build admin autologon or stored password in the image
-  ansible.windows.win_regedit:
-    path: HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon
-    name: "{{ item }}"
-    state: absent
-  loop: [DefaultPassword, AutoLogonCount]
-
-- name: Autologon off
-  ansible.windows.win_regedit:
-    path: HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon
-    name: AutoAdminLogon
-    data: "0"
-    type: string
-
-- name: WinRM disabled from next boot
-  ansible.windows.win_regedit:
-    path: HKLM:\SYSTEM\CurrentControlSet\Services\WinRM
-    name: Start
-    data: 4
-    type: dword

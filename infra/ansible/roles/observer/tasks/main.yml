@@ -1,19 +1,35 @@
 ---
-- name: Observer folder
-  ansible.windows.win_file:
-    path: "{{ observer_dir }}"
-    state: directory
-
-- name: Range code-signing root
-  ansible.windows.win_copy:
+- name: Read range code-signing root on controller
+  ansible.builtin.slurp:
     src: "{{ observer_ca_cert }}"
-    dest: C:\Windows\Temp\range-root-ca.cer
+  delegate_to: localhost
+  register: observer_ca_slurp
 
-- name: Trust the range code-signing root
-  ansible.windows.win_certificate_store:
-    path: C:\Windows\Temp\range-root-ca.cer
-    store_location: LocalMachine
-    store_name: Root
+- name: Observer folder and trusted range code-signing root
+  ansible.windows.win_powershell:
+    script: |
+      param($dir, $certB64)
+      $ErrorActionPreference = 'Stop'
+      $Ansible.Changed = $false
+      if (-not (Test-Path $dir)) {
+        New-Item -ItemType Directory -Path $dir -Force | Out-Null
+        $Ansible.Changed = $true
+      }
+      $bytes = [Convert]::FromBase64String($certB64)
+      $cert = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2 (,$bytes)
+      $store = New-Object System.Security.Cryptography.X509Certificates.X509Store('Root', 'LocalMachine')
+      $store.Open('ReadWrite')
+      try {
+        if (-not ($store.Certificates | Where-Object Thumbprint -eq $cert.Thumbprint)) {
+          $store.Add($cert)
+          $Ansible.Changed = $true
+        }
+      } finally {
+        $store.Close()
+      }
+    parameters:
+      dir: "{{ observer_dir }}"
+      certB64: "{{ observer_ca_slurp.content }}"
 
 - name: Observer binary
   ansible.windows.win_copy:
@@ -29,8 +45,3 @@
       if ($s.Status -ne 'Valid') { throw "observer signature on the guest: $($s.Status) $($s.StatusMessage)" }
     parameters:
       exe: "{{ observer_dir }}\\uiprobe.exe"
-
-- name: Remove the copied root
-  ansible.windows.win_file:
-    path: C:\Windows\Temp\range-root-ca.cer
-    state: absent

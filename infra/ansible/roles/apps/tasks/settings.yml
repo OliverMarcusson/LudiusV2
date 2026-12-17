@@ -1,30 +1,49 @@
 ---
 # Office first-run settings; also run on desktops Ludius adopts (Office is already there).
-- name: No Office first-run EULA or privacy prompts
-  ansible.windows.win_regedit:
-    path: "{{ item.path }}"
-    name: "{{ item.name }}"
-    data: 1
-    type: dword
-  loop:
-    - { path: 'HKLM:\SOFTWARE\Microsoft\Office\16.0\Registration', name: AcceptAllEulas }
-    - { path: 'HKLM:\SOFTWARE\Policies\Microsoft\Office\16.0\Common\General', name: ShownFirstRunOptin }
+- name: No Office first-run EULA, privacy prompts or Outlook feature callouts
+  ansible.windows.win_powershell:
+    script: |
+      $ErrorActionPreference = 'Stop'
+      $Ansible.Changed = $false
 
-- name: New profiles have seen Office's privacy notice and Outlook's feature callouts
-  ansible.windows.win_regedit:
-    hive: C:\Users\Default\NTUSER.DAT
-    path: HKLM:\ANSIBLE\Software\Microsoft\Office\16.0\Common\{{ item.key }}
-    name: "{{ item.name }}"
-    data: 2
-    type: dword
-  loop:
-    - { key: 'Privacy\SettingsStore\Anonymous', name: OptionalConnectedExperiencesNoticeVersion }
-    - { key: TeachingCallouts, name: SLRToggleReplaceTeachingCalloutID }
-    - { key: TeachingCallouts, name: UseTighterSpacingTeachingCallout }
-    - { key: TeachingCallouts, name: MessageExtensionsTeachingCallout }
-    - { key: TeachingCallouts, name: HubBarTeachingCallout }
-    - { key: TeachingCallouts, name: RibbonOverflowTeachingCalloutID }
-    - { key: TeachingCallouts, name: Olk_SearchBoxTitleBar_SLR_Sequence }
-    - { key: TeachingCallouts, name: AccCheckerStatusBarTeachingCallout }
-    - { key: TeachingCallouts, name: RoamingSigTeachingCallout }
-    - { key: TeachingCallouts, name: PPT_RecordVideoPresentation_Callout }
+      function Set-RegDword($path, $name, [int]$val) {
+        if (-not (Test-Path $path)) { New-Item $path -Force | Out-Null }
+        $cur = (Get-ItemProperty -Path $path -Name $name -ErrorAction SilentlyContinue).$name
+        if ($null -eq $cur -or $cur -ne $val) {
+          Set-ItemProperty -Path $path -Name $name -Value $val -Type DWord
+          $Ansible.Changed = $true
+        }
+      }
+
+      Set-RegDword 'HKLM:\SOFTWARE\Microsoft\Office\16.0\Registration' 'AcceptAllEulas' 1
+      Set-RegDword 'HKLM:\SOFTWARE\Policies\Microsoft\Office\16.0\Common\General' 'ShownFirstRunOptin' 1
+
+      $hiveName = 'LudiusDefaultOffice'
+      & reg.exe load "HKU\$hiveName" 'C:\Users\Default\NTUSER.DAT' | Out-Null
+      if ($LASTEXITCODE -ne 0) { throw "reg load Default NTUSER.DAT failed ($LASTEXITCODE)" }
+      try {
+        $base = "Registry::HKEY_USERS\$hiveName\Software\Microsoft\Office\16.0\Common"
+        Set-RegDword "$base\Privacy\SettingsStore\Anonymous" 'OptionalConnectedExperiencesNoticeVersion' 2
+        foreach ($callout in @(
+          'SLRToggleReplaceTeachingCalloutID',
+          'UseTighterSpacingTeachingCallout',
+          'MessageExtensionsTeachingCallout',
+          'HubBarTeachingCallout',
+          'RibbonOverflowTeachingCalloutID',
+          'Olk_SearchBoxTitleBar_SLR_Sequence',
+          'AccCheckerStatusBarTeachingCallout',
+          'RoamingSigTeachingCallout',
+          'PPT_RecordVideoPresentation_Callout'
+        )) {
+          Set-RegDword "$base\TeachingCallouts" $callout 2
+        }
+      } finally {
+        for ($i = 0; $i -lt 5; $i++) {
+          [GC]::Collect()
+          [GC]::WaitForPendingFinalizers()
+          & reg.exe unload "HKU\$hiveName" 2>$null | Out-Null
+          if ($LASTEXITCODE -eq 0) { break }
+          Start-Sleep -Milliseconds 300
+        }
+        if ($LASTEXITCODE -ne 0) { throw "reg unload HKU\$hiveName failed ($LASTEXITCODE)" }
+      }

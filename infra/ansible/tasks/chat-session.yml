@@ -76,11 +76,11 @@
           "--user-data-dir=`"$env:LOCALAPPDATA\Ludius\Edge`"", '--profile-directory=Default', "$url/login"
         $null = $proc.Handle
         $page = $null
-        foreach ($i in 1..60) {
+        foreach ($i in 1..120) {
           # PowerShell 5.1 hands a JSON array on as one object: unrolled from a variable
           try { $list = Invoke-RestMethod "http://127.0.0.1:$port/json/list" -UseBasicParsing; $page = @($list | Where-Object { $_.type -eq 'page' -and $_.url -like "$url*" })[0] } catch {}
           if ($page -or $proc.HasExited) { break }
-          Start-Sleep 1
+          Start-Sleep -Milliseconds 500
         }
         if (-not $page) {
           $why = if ($proc.HasExited) { "it exited with 0x{0:X}" -f $proc.ExitCode } else { 'no DevTools page in 60 s' }
@@ -89,7 +89,7 @@
         }
         $ws = New-Object Net.WebSockets.ClientWebSocket
         $ws.ConnectAsync([Uri]$page.webSocketDebuggerUrl, $none).Wait()
-        foreach ($i in 1..60) { if ((Js $ws 'document.readyState') -eq 'complete') { break }; Start-Sleep 1 }
+        foreach ($i in 1..120) { if ((Js $ws 'document.readyState') -eq 'complete') { break }; Start-Sleep -Milliseconds 500 }
         @{ proc = $proc; ws = $ws }
       }
       function Close($e) {

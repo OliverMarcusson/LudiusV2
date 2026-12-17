@@ -54,7 +54,7 @@
 
 - name: Mark the server for close-down, {{ s.name }}
   ansible.builtin.set_fact:
-    winsrv_started: "{{ (winsrv_started | default([])) + [s.vmid | int] }}"
+    vm_started: true
 
 - name: Range address, vault password and WinRM through the guest agent, {{ s.name }}
   ansible.builtin.command:
@@ -63,8 +63,8 @@
     stdin: "{{ s.password }}"
   register: boot
   until: boot.rc == 0 and (boot.stdout | from_json).exitcode | default(1) == 0
-  retries: 120
-  delay: 20
+  retries: 480
+  delay: 5
   changed_when: true
   no_log: true
 
@@ -77,16 +77,6 @@
     executable: /bin/bash
   changed_when: false
 
-- name: Server in the inventory, {{ s.name }}
-  ansible.builtin.add_host:
-    name: "{{ s.host }}"
-    groups: winsrv
-    ansible_host: "{{ s.ip }}"
-    ansible_user: Administrator
-    ansible_password: "{{ s.password }}"
-    ansible_connection: winrm
-    ansible_winrm_transport: ntlm
-    ansible_port: 5985
-    ansible_winrm_operation_timeout_sec: 120
-    ansible_winrm_read_timeout_sec: 150
-  no_log: true
+- name: Mark bootstrap succeeded, {{ s.name }}
+  ansible.builtin.set_fact:
+    winsrv_boot_ok: true

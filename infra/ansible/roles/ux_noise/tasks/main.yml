@@ -1,37 +1,13 @@
 ---
-- name: Persona hive settings
-  ansible.windows.win_powershell:
-    script: |
-      param($account)
-      $ErrorActionPreference = 'Stop'
-      $sid = ([Security.Principal.NTAccount]$account).Translate([Security.Principal.SecurityIdentifier]).Value
-      $hive = "Registry::HKEY_USERS\$sid"
-      if (-not (Test-Path $hive)) { throw "$account's hive is not loaded (not logged on)" }
-      $adv = "$hive\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced"
-      $push = "$hive\Software\Microsoft\Windows\CurrentVersion\PushNotifications"
-      $cues = "$hive\Control Panel\Accessibility\Keyboard Preference"
-      foreach ($k in "$hive\Control Panel\Desktop\WindowMetrics", $adv, $push, $cues) { if (-not (Test-Path $k)) { New-Item $k | Out-Null } }
-      Set-ItemProperty "$hive\Control Panel\Desktop\WindowMetrics" MinAnimate '0'
-      Set-ItemProperty $adv TaskbarAnimations 0 -Type DWord
-      Set-ItemProperty "$hive\Control Panel\Desktop" LogPixels 96 -Type DWord
-      Set-ItemProperty "$hive\Control Panel\Desktop" Win8DpiScaling 1 -Type DWord
-      Set-ItemProperty $push ToastEnabled 0 -Type DWord
-      Set-ItemProperty $cues On '1'
-      $zc = "$hive\Software\Policies\Microsoft\Office\16.0\Outlook\AutoDiscover"
-      if (-not (Test-Path $zc)) { New-Item $zc -Force | Out-Null }
-      Set-ItemProperty $zc ZeroConfigExchange 1 -Type DWord
-      $home_ = (Get-CimInstance Win32_UserProfile | Where-Object SID -eq $sid).LocalPath
-      Set-Content "$home_\.accessibility.properties" "assistive_technologies=com.sun.java.accessibility.AccessBridge`r`nscreen_magnifier_present=true" -Encoding ASCII
-    parameters:
-      account: "{{ domain_netbios }}\\{{ persona }}"
-
 - name: Persona wallpaper folder
+  when: not (ux_preseed_copied | default(false))
   ansible.windows.win_file:
     path: C:\Windows\Web\Wallpaper\Ludius
     state: directory
   tags: [wallpaper]
 
 - name: Persona wallpaper file
+  when: not (ux_preseed_copied | default(false))
   ansible.windows.win_copy:
     src: "wallpapers/{{ (persona ~ '.jpg') if (role_path ~ '/files/wallpapers/' ~ persona ~ '.jpg') is file else (wallpaper_pool[(persona | hash('md5') | int(base=16)) % (wallpaper_pool | length)]) }}"
     dest: C:\Windows\Web\Wallpaper\Ludius\{{ persona }}.jpg
@@ -40,29 +16,58 @@
     wallpaper_pool: "{{ query('ansible.builtin.fileglob', role_path ~ '/files/wallpapers/*.jpg') | map('basename') | sort }}"
   tags: [wallpaper]
 
-- name: Persona wallpaper in the persona's hive
+- name: Persona hive settings and wallpaper in the persona's hive
   ansible.windows.win_powershell:
     script: |
       param($account, $path)
       $ErrorActionPreference = 'Stop'
       $Ansible.Changed = $false
+      $hiveChanged = $false
+
       $sid = ([Security.Principal.NTAccount]$account).Translate([Security.Principal.SecurityIdentifier]).Value
       $hive = "Registry::HKEY_USERS\$sid"
       if (-not (Test-Path $hive)) { throw "$account's hive is not loaded (not logged on)" }
+
       $want = @(
-        @("$hive\Control Panel\Desktop", 'Wallpaper', $path), @("$hive\Control Panel\Desktop", 'WallpaperStyle', '10'),
-        @("$hive\Control Panel\Desktop", 'TileWallpaper', '0'),
-        @("$hive\Software\Microsoft\Windows\CurrentVersion\Policies\System", 'Wallpaper', $path),
-        @("$hive\Software\Microsoft\Windows\CurrentVersion\Policies\System", 'WallpaperStyle', '4') # policy 4 = fill
+        @("$hive\Control Panel\Desktop\WindowMetrics", 'MinAnimate', '0', 'String'),
+        @("$hive\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced", 'TaskbarAnimations', 0, 'DWord'),
+        @("$hive\Control Panel\Desktop", 'LogPixels', 96, 'DWord'),
+        @("$hive\Control Panel\Desktop", 'Win8DpiScaling', 1, 'DWord'),
+        @("$hive\Software\Microsoft\Windows\CurrentVersion\PushNotifications", 'ToastEnabled', 0, 'DWord'),
+        @("$hive\Control Panel\Accessibility\Keyboard Preference", 'On', '1', 'String'),
+        @("$hive\Software\Policies\Microsoft\Office\16.0\Outlook\AutoDiscover", 'ZeroConfigExchange', 1, 'DWord'),
+        @("$hive\Control Panel\Desktop", 'Wallpaper', $path, 'String'),
+        @("$hive\Control Panel\Desktop", 'WallpaperStyle', '10', 'String'),
+        @("$hive\Control Panel\Desktop", 'TileWallpaper', '0', 'String'),
+        @("$hive\Software\Microsoft\Windows\CurrentVersion\Policies\System", 'Wallpaper', $path, 'String'),
+        @("$hive\Software\Microsoft\Windows\CurrentVersion\Policies\System", 'WallpaperStyle', '4', 'String') # policy 4 = fill
       )
       foreach ($w in $want) {
         if (-not (Test-Path $w[0])) { New-Item $w[0] -Force | Out-Null }
-        if ((Get-ItemProperty $w[0] -Name $w[1] -ErrorAction SilentlyContinue).($w[1]) -ne $w[2]) {
-          Set-ItemProperty $w[0] $w[1] $w[2] -Type String
+        $cur = (Get-ItemProperty $w[0] -Name $w[1] -ErrorAction SilentlyContinue).($w[1])
+        if ($null -eq $cur -or "$cur" -cne "$($w[2])") {
+          Set-ItemProperty $w[0] -Name $w[1] -Value $w[2] -Type $w[3]
           $Ansible.Changed = $true
+          $hiveChanged = $true
         }
       }
+
+      $home_ = (Get-CimInstance Win32_UserProfile | Where-Object SID -eq $sid).LocalPath
+      $accPath = "$home_\.accessibility.properties"
+      $accWant = "assistive_technologies=com.sun.java.accessibility.AccessBridge`r`nscreen_magnifier_present=true"
+      if (-not (Test-Path $accPath) -or (Get-Content $accPath -Raw) -cne "$accWant`r`n") {
+        Set-Content $accPath $accWant -Encoding ASCII
+        $Ansible.Changed = $true
+      }
+
+      $Ansible.Result = @{ hive_changed = $hiveChanged }
     parameters:
       account: "{{ domain_netbios }}\\{{ persona }}"
       path: C:\Windows\Web\Wallpaper\Ludius\{{ persona }}.jpg
+  register: ux_hive
+  tags: [wallpaper]
+
+- name: Record whether persona hive changed after logon
+  ansible.builtin.set_fact:
+    ux_noise_reboot: "{{ ux_hive.result.hive_changed | default(false) }}"
   tags: [wallpaper]

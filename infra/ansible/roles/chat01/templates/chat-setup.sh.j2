@@ -8,34 +8,88 @@ restart=
 
 [ -n "$(sql "select 1 from teams where name = '$team' and deleteat = 0")" ] ||
   { mm team create --name "$team" --display-name {{ chat.team.display_name | quote }}; echo changed; }
+
+# Fetch existing channels once
+declare -A have_ch=()
+while IFS= read -r ch; do [ -n "$ch" ] && have_ch["$ch"]=1; done < <(sql "select c.name from channels c join teams t on t.id = c.teamid where t.name = '$team'")
+
 {% for c in chat.channels %}
-[ -n "$(sql "select 1 from channels c join teams t on t.id = c.teamid where t.name = '$team' and c.name = '{{ c | lower | replace(' ', '-') }}'")" ] ||
-  { mm channel create --team "$team" --name {{ c | lower | replace(' ', '-') | quote }} --display-name {{ c | quote }}; echo changed; }
+ch={{ c | lower | replace(' ', '-') | quote }}
+if [ -z "${have_ch[$ch]:-}" ]; then
+  mm channel create --team "$team" --name "$ch" --display-name {{ c | quote }}
+  have_ch["$ch"]=1
+  echo changed
+fi
 {% endfor %}
 {% for c in team_channels %}
-[ -n "$(sql "select 1 from channels c join teams t on t.id = c.teamid where t.name = '$team' and c.name = '{{ c | lower | replace(' ', '-') }}'")" ] ||
-  { mm channel create --team "$team" --name {{ c | lower | replace(' ', '-') | quote }} --display-name {{ c | quote }} --private; echo changed; }
+ch={{ c | lower | replace(' ', '-') | quote }}
+if [ -z "${have_ch[$ch]:-}" ]; then
+  mm channel create --team "$team" --name "$ch" --display-name {{ c | quote }} --private
+  have_ch["$ch"]=1
+  echo changed
+fi
 {% endfor %}
 
+# Fetch existing users once
+declare -A have_user=()
+while IFS='|' read -r uname auth; do [ -n "$uname" ] && have_user["$uname"]="u:$auth"; done < <(sql "select username || '|' || authservice from users")
+
+sso_sql=""
 {% for p in people %}
 u={{ p.user | quote }}
-case "$(sql "select 'u:' || authservice from users where username = '$u'")" in
+case "${have_user[$u]:-}" in
   "") mm user create --email {{ (p.user ~ '@' ~ mail_domain) | quote }} --username "$u" --firstname {{ p.name.split(' ', 1)[0] | quote }} \
         --lastname {{ p.name.split(' ', 1)[1] | default('') | quote }} --password "$(openssl rand -base64 24)Aa1!"
       echo changed ;&
-  u:) sql "update users set authservice = 'gitlab', authdata = '{{ (p.user | hash('sha1'))[:12] | int(base=16) }}', password = '', emailverified = true where username = '$u'" >/dev/null
+  u:) sso_sql+="update users set authservice = 'gitlab', authdata = '{{ (p.user | hash('sha1'))[:12] | int(base=16) }}', password = '', emailverified = true where username = '$u';"$'\n'
       restart=1; echo changed ;;
 esac
-[ -n "$(sql "select 1 from teammembers m join users u on u.id = m.userid join teams t on t.id = m.teamid where u.username = '$u' and t.name = '$team' and m.deleteat = 0")" ] ||
-  { mm team users add "$team" "$u"; echo changed; }
+{% endfor %}
+if [ -n "$sso_sql" ]; then
+  printf '%s' "$sso_sql" | runuser -u postgres -- psql -d mattermost -v ON_ERROR_STOP=1 >/dev/null
+fi
+
+# Fetch existing team memberships once and batch mmctl team users add
+declare -A in_team=()
+while IFS= read -r uname; do [ -n "$uname" ] && in_team["$uname"]=1; done < <(sql "select u.username from teammembers m join users u on u.id = m.userid join teams t on t.id = m.teamid where t.name = '$team' and m.deleteat = 0")
+
+missing_team=()
+{% for p in people %}
+u={{ p.user | quote }}
+[ -n "${in_team[$u]:-}" ] || missing_team+=("$u")
+{% endfor %}
+if [ -n "${missing_team[*]:-}" ]; then
+  mm team users add "$team" "${missing_team[@]}"
+  echo changed
+fi
+
+# Fetch existing channel memberships once and batch mmctl channel users add per channel
+declare -A in_ch=()
+while IFS= read -r pair; do [ -n "$pair" ] && in_ch["$pair"]=1; done < <(sql "select c.name || '|' || u.username from channelmembers m join users u on u.id = m.userid join channels c on c.id = m.channelid join teams t on t.id = c.teamid where t.name = '$team'")
+
 {% for c in chat.channels %}
-[ -n "$(sql "select 1 from channelmembers m join users u on u.id = m.userid join channels c on c.id = m.channelid join teams t on t.id = c.teamid where u.username = '$u' and t.name = '$team' and c.name = '{{ c | lower | replace(' ', '-') }}'")" ] ||
-  { mm channel users add "$team:{{ c | lower | replace(' ', '-') }}" "$u"; echo changed; }
+ch={{ c | lower | replace(' ', '-') | quote }}
+missing_ch=()
+{% for p in people %}
+u={{ p.user | quote }}
+[ -n "${in_ch[$ch|$u]:-}" ] || missing_ch+=("$u")
 {% endfor %}
-{% for c, members in team_channels.items() if p.user in members %}
-[ -n "$(sql "select 1 from channelmembers m join users u on u.id = m.userid join channels c on c.id = m.channelid join teams t on t.id = c.teamid where u.username = '$u' and t.name = '$team' and c.name = '{{ c | lower | replace(' ', '-') }}'")" ] ||
-  { mm channel users add "$team:{{ c | lower | replace(' ', '-') }}" "$u"; echo changed; }
+if [ -n "${missing_ch[*]:-}" ]; then
+  mm channel users add "$team:$ch" "${missing_ch[@]}"
+  echo changed
+fi
 {% endfor %}
+{% for c, members in team_channels.items() %}
+ch={{ c | lower | replace(' ', '-') | quote }}
+missing_ch=()
+{% for p in people if p.user in members %}
+u={{ p.user | quote }}
+[ -n "${in_ch[$ch|$u]:-}" ] || missing_ch+=("$u")
+{% endfor %}
+if [ -n "${missing_ch[*]:-}" ]; then
+  mm channel users add "$team:$ch" "${missing_ch[@]}"
+  echo changed
+fi
 {% endfor %}
 
 [ -z "$restart" ] || systemctl restart mattermost

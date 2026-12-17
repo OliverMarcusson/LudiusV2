@@ -27,18 +27,20 @@
                -Command, "{{ activate }}"]
       vars:
         activate: >-
+          $d = (Get-Date).AddSeconds(20);
+          while (-not (Get-NetRoute -DestinationPrefix 0.0.0.0/0 -ErrorAction SilentlyContinue) -and (Get-Date) -lt $d) { Start-Sleep 1 };
           cscript //nologo $env:windir\System32\slmgr.vbs /ato | Out-Null;
           if ((Get-CimInstance SoftwareLicensingProduct -Filter "PartialProductKey IS NOT NULL AND Name LIKE 'Windows%'"
           | Where-Object LicenseStatus -eq 1)) { exit 0 } else { exit 1 }
       register: act
-      retries: 12
-      delay: 20
+      retries: 24
+      delay: 5
       until: act.rc == 0 and (act.stdout | from_json).exitcode | default(1) == 0
       changed_when: true
   rescue:
     - name: Record it (the detach still runs), {{ s.name }}
       ansible.builtin.set_fact:
-        winsrv_failures: "{{ winsrv_failures | default([]) + [s.name ~ ': activation failed'] }}"
+        ctl_winsrv_failures: "{{ ctl_winsrv_failures | default([]) + [s.name ~ ': activation failed'] }}"
   always:
     - name: Uplink off (host side), else stop the server, {{ s.name }}
       block:
@@ -66,7 +68,7 @@
       '^(10\.77\.0\.[0-9]+/(24|32)|127\.|224\.0\.0\.0/4|255\.255\.255\.255/32)') };
       if ($off) { $off | ForEach-Object DestinationPrefix; exit 1 } else { exit 0 }
   register: routes_out
-  retries: 12
-  delay: 5
+  retries: 30
+  delay: 2
   until: routes_out.rc == 0 and (routes_out.stdout | from_json).exitcode | default(1) == 0
   changed_when: false

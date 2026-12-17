@@ -1,114 +1,92 @@
 ---
-- name: Never sleep, monitor never off
-  ansible.windows.win_command: powercfg /change {{ item }} 0
-  loop: [standby-timeout-ac, monitor-timeout-ac, hibernate-timeout-ac]
-  changed_when: false
-
-- name: Windows Update paused (policies)
-  ansible.windows.win_regedit:
-    path: "{{ item.path }}"
-    name: "{{ item.name }}"
-    data: 1
-    type: dword
-  loop:
-    - { path: 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU', name: NoAutoUpdate }
-    - { path: 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate', name: DoNotConnectToWindowsUpdateInternetLocations }
-
-- name: Windows Update service off
-  ansible.windows.win_service:
-    name: wuauserv
-    start_mode: disabled
-    state: stopped
-
-- name: Defender scans never scheduled
+- name: Base system, Windows Update, Defender, maintenance, Edge and inactivity lock settings
   ansible.windows.win_powershell:
     script: |
+      param([int]$inactivitySecs)
       $ErrorActionPreference = 'Stop'
-      # not once turned off below: the service may still run then, but refuses preferences (0x800106ba on a rerun)
+      $Ansible.Changed = $false
+
+      function Set-RegDword($path, $name, [int]$val) {
+        if (-not (Test-Path $path)) { New-Item $path -Force | Out-Null }
+        $cur = (Get-ItemProperty -Path $path -Name $name -ErrorAction SilentlyContinue).$name
+        if ($null -eq $cur -or $cur -ne $val) {
+          Set-ItemProperty -Path $path -Name $name -Value $val -Type DWord
+          $Ansible.Changed = $true
+          return $true
+        }
+        return $false
+      }
+
+      # Never sleep, monitor never off
+      foreach ($setting in 'standby-timeout-ac', 'monitor-timeout-ac', 'hibernate-timeout-ac') {
+        & powercfg /change $setting 0 | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "powercfg /change $setting 0 failed ($LASTEXITCODE)" }
+      }
+
+      # Windows Update paused (policies) and service off
+      $null = Set-RegDword 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU' 'NoAutoUpdate' 1
+      $null = Set-RegDword 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate' 'DoNotConnectToWindowsUpdateInternetLocations' 1
+      $wu = Get-Service wuauserv -ErrorAction SilentlyContinue
+      if ($wu) {
+        if ($wu.StartType -ne 'Disabled') { Set-Service wuauserv -StartupType Disabled; $Ansible.Changed = $true }
+        if ($wu.Status -ne 'Stopped') { Stop-Service wuauserv -Force; $Ansible.Changed = $true }
+      }
+
+      # Tamper Protection must be off (else Defender can't be turned off)
+      $tp = (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows Defender\Features' -ErrorAction SilentlyContinue).TamperProtection
+      if ($tp -band 1) { throw 'Tamper Protection is on: turn it off in the Security app (or the offline SOFTWARE hive) first' }
+
+      # Defender scans & realtime protection off (preferences, while the service still runs and policy isn't already set)
       $off = (Get-ItemProperty 'HKLM:\SOFTWARE\Policies\Microsoft\Windows Defender' -ErrorAction SilentlyContinue).DisableAntiSpyware -eq 1
       if (-not $off -and (Get-Service WinDefend -ErrorAction SilentlyContinue).Status -eq 'Running') {
         Set-MpPreference -ScanScheduleDay 8 -RemediationScheduleDay 8 -SignatureScheduleDay 8 `
-          -DisableCatchupFullScan $true -DisableCatchupQuickScan $true
+          -DisableCatchupFullScan $true -DisableCatchupQuickScan $true -DisableRealtimeMonitoring $true
+        $Ansible.Changed = $true
       }
-      Get-ScheduledTask -TaskPath '\Microsoft\Windows\Windows Defender\' | Disable-ScheduledTask | Out-Null
+      $defTasks = @(Get-ScheduledTask -TaskPath '\Microsoft\Windows\Windows Defender\' -ErrorAction SilentlyContinue | Where-Object State -ne 'Disabled')
+      if ($defTasks.Count -gt 0) {
+        $defTasks | Disable-ScheduledTask | Out-Null
+        $Ansible.Changed = $true
+      }
 
-- name: Defender scan schedule by policy
-  ansible.windows.win_regedit:
-    path: "{{ item.path }}"
-    name: "{{ item.name }}"
-    data: "{{ item.data }}"
-    type: dword
-  loop:
-    - { path: 'HKLM:\SOFTWARE\Policies\Microsoft\Windows Defender\Scan', name: ScheduleDay, data: 8 }
-    - { path: 'HKLM:\SOFTWARE\Policies\Microsoft\Windows Defender\Scan', name: DisableCatchupFullScan, data: 1 }
-    - { path: 'HKLM:\SOFTWARE\Policies\Microsoft\Windows Defender\Scan', name: DisableCatchupQuickScan, data: 1 }
-    - { path: 'HKLM:\SOFTWARE\Policies\Microsoft\Windows Defender\Signature Updates', name: ScheduleDay, data: 8 }
+      # Defender scan schedule by policy
+      $null = Set-RegDword 'HKLM:\SOFTWARE\Policies\Microsoft\Windows Defender\Scan' 'ScheduleDay' 8
+      $null = Set-RegDword 'HKLM:\SOFTWARE\Policies\Microsoft\Windows Defender\Scan' 'DisableCatchupFullScan' 1
+      $null = Set-RegDword 'HKLM:\SOFTWARE\Policies\Microsoft\Windows Defender\Scan' 'DisableCatchupQuickScan' 1
+      $null = Set-RegDword 'HKLM:\SOFTWARE\Policies\Microsoft\Windows Defender\Signature Updates' 'ScheduleDay' 8
 
-- name: Tamper Protection off (else Defender can't be turned off)
-  ansible.windows.win_powershell:
-    script: |
-      $Ansible.Changed = $false
-      $t = (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows Defender\Features' -ErrorAction SilentlyContinue).TamperProtection
-      # 1 or 5 is on, 0 or 4 off
-      if ($t -band 1) { throw 'Tamper Protection is on: turn it off in the Security app (or the offline SOFTWARE hive) first' }
+      # Defender off by policy
+      $defPolChanged = $false
+      if (Set-RegDword 'HKLM:\SOFTWARE\Policies\Microsoft\Windows Defender' 'DisableAntiSpyware' 1) { $defPolChanged = $true }
+      if (Set-RegDword 'HKLM:\SOFTWARE\Policies\Microsoft\Windows Defender' 'DisableAntiVirus' 1) { $defPolChanged = $true }
+      if (Set-RegDword 'HKLM:\SOFTWARE\Policies\Microsoft\Windows Defender\Real-Time Protection' 'DisableRealtimeMonitoring' 1) { $defPolChanged = $true }
 
-- name: Defender realtime protection off (preference, while the service still runs)
-  ansible.windows.win_powershell:
-    script: |
-      $ErrorActionPreference = 'Stop'
-      $Ansible.Changed = $false
-      if ((Get-Service WinDefend -ErrorAction SilentlyContinue).Status -ne 'Running') { return } # already off
-      if ((Get-ItemProperty 'HKLM:\SOFTWARE\Policies\Microsoft\Windows Defender' -ErrorAction SilentlyContinue).DisableAntiSpyware -eq 1) { return } # off by policy (a rerun)
-      $Ansible.Changed = (Get-MpPreference).DisableRealtimeMonitoring -ne $true
-      Set-MpPreference -DisableRealtimeMonitoring $true
+      # No automatic maintenance (it runs Defender, defrag and update scans in idle time)
+      $null = Set-RegDword 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Schedule\Maintenance' 'MaintenanceDisabled' 1
 
-- name: Defender off by policy
-  ansible.windows.win_regedit:
-    path: "{{ item.path }}"
-    name: "{{ item.name }}"
-    data: 1
-    type: dword
-  loop:
-    - { path: 'HKLM:\SOFTWARE\Policies\Microsoft\Windows Defender', name: DisableAntiSpyware }
-    - { path: 'HKLM:\SOFTWARE\Policies\Microsoft\Windows Defender', name: DisableAntiVirus }
-    - { path: 'HKLM:\SOFTWARE\Policies\Microsoft\Windows Defender\Real-Time Protection', name: DisableRealtimeMonitoring }
-  register: defender_policy
+      # No first-run tips or consumer content; Edge without first-run, sign-in or default-browser prompts
+      $null = Set-RegDword 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\CloudContent' 'DisableWindowsConsumerFeatures' 1
+      $null = Set-RegDword 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\CloudContent' 'DisableSoftLanding' 1
+      $null = Set-RegDword 'HKLM:\SOFTWARE\Policies\Microsoft\Edge' 'HideFirstRunExperience' 1
+      $null = Set-RegDword 'HKLM:\SOFTWARE\Policies\Microsoft\Edge' 'BrowserSignin' 0
+      $null = Set-RegDword 'HKLM:\SOFTWARE\Policies\Microsoft\Edge' 'DefaultBrowserSettingEnabled' 0
+      $null = Set-RegDword 'HKLM:\SOFTWARE\Policies\Microsoft\Edge' 'ShowRecommendationsEnabled' 0
+      $null = Set-RegDword 'HKLM:\SOFTWARE\Policies\Microsoft\Edge' 'StartupBoostEnabled' 0
+
+      # Inactivity lock
+      $null = Set-RegDword 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System' 'InactivityTimeoutSecs' $inactivitySecs
+
+      $Ansible.Result = @{ defender_policy_changed = $defPolChanged }
+    parameters:
+      inactivitySecs: "{{ inactivity_lock_seconds | int }}"
+  register: base_cfg
 
 # base_defer_reboot: the caller reboots later anyway (adopt: the persona restart) and runs defender-check.yml after it
 - name: Reboot for the Defender policy
   ansible.windows.win_reboot:
     reboot_timeout: 900
-  when: defender_policy is changed and not (base_defer_reboot | default(false))
+  when: base_cfg.result.defender_policy_changed | default(false) and not (base_defer_reboot | default(false))
 
 - name: Defender is off
   ansible.builtin.include_tasks: defender-check.yml
   when: not (base_defer_reboot | default(false))
-
-- name: No automatic maintenance (it runs Defender, defrag and update scans in idle time)
-  ansible.windows.win_regedit:
-    path: HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Schedule\Maintenance
-    name: MaintenanceDisabled
-    data: 1
-    type: dword
-
-- name: No first-run tips or consumer content; Edge without first-run, sign-in or default-browser prompts
-  ansible.windows.win_regedit:
-    path: "{{ item.path }}"
-    name: "{{ item.name }}"
-    data: "{{ item.data }}"
-    type: dword
-  loop:
-    - { path: 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\CloudContent', name: DisableWindowsConsumerFeatures, data: 1 }
-    - { path: 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\CloudContent', name: DisableSoftLanding, data: 1 }
-    - { path: 'HKLM:\SOFTWARE\Policies\Microsoft\Edge', name: HideFirstRunExperience, data: 1 }
-    - { path: 'HKLM:\SOFTWARE\Policies\Microsoft\Edge', name: BrowserSignin, data: 0 }
-    - { path: 'HKLM:\SOFTWARE\Policies\Microsoft\Edge', name: DefaultBrowserSettingEnabled, data: 0 }
-    - { path: 'HKLM:\SOFTWARE\Policies\Microsoft\Edge', name: ShowRecommendationsEnabled, data: 0 }
-    - { path: 'HKLM:\SOFTWARE\Policies\Microsoft\Edge', name: StartupBoostEnabled, data: 0 }
-
-- name: Inactivity lock
-  ansible.windows.win_regedit:
-    path: HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System
-    name: InactivityTimeoutSecs
-    data: "{{ inactivity_lock_seconds }}"
-    type: dword

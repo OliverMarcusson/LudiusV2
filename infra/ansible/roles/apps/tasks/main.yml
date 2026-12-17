@@ -1,45 +1,54 @@
 ---
-- name: Office Deployment Tool folder
-  ansible.windows.win_file:
-    path: C:\Windows\Temp\odt
-    state: directory
-
-- name: Office Deployment Tool
-  ansible.windows.win_get_url:
-    url: https://officecdn.microsoft.com/pr/wsus/setup.exe
-    dest: C:\Windows\Temp\odt\setup.exe
-
-- name: Office Deployment Tool is signed by Microsoft
-  ansible.windows.win_powershell:
-    script: |
-      $Ansible.Changed = $false
-      $s = Get-AuthenticodeSignature C:\Windows\Temp\odt\setup.exe
-      if ($s.Status -ne 'Valid' -or $s.SignerCertificate.Subject -notmatch 'O=Microsoft Corporation') {
-        throw "setup.exe signature: $($s.Status) $($s.SignerCertificate.Subject)"
-      }
-
-- name: Office configuration
-  ansible.windows.win_copy:
-    content: "{{ lookup('ansible.builtin.template', 'office.xml.j2') }}"
-    dest: C:\Windows\Temp\odt\office.xml
+- name: Office configuration is rendered (no template variable names left)
+  ansible.builtin.assert:
+    that: "'office_' not in lookup('ansible.builtin.template', 'office.xml.j2')"
+    fail_msg: office.xml.j2 still contains an unrendered office_* variable name
+    quiet: true
   no_log: true
 
-- name: Office configuration is rendered (no template variable names left)
-  ansible.windows.win_shell: (Select-String -Path C:\Windows\Temp\odt\office.xml -Pattern 'office_' -Quiet) -eq $true
-  register: odt_raw
-  changed_when: false
-  failed_when: odt_raw.stdout | trim != 'False'
+- name: Office installed?
+  ansible.windows.win_stat:
+    path: C:\Program Files\Microsoft Office\root\Office16\WINWORD.EXE
+  register: office_installed
 
-- name: Install Office (downloads about 3 GB from Microsoft's CDN)
-  ansible.windows.win_command: C:\Windows\Temp\odt\setup.exe /configure C:\Windows\Temp\odt\office.xml
-  args:
-    creates: C:\Program Files\Microsoft Office\root\Office16\WINWORD.EXE
-  timeout: 3600
+- name: Install Office when absent
+  when: not office_installed.stat.exists
+  block:
+    - name: Office Deployment Tool folder
+      ansible.windows.win_file:
+        path: C:\Windows\Temp\odt
+        state: directory
 
-- name: Remove the deployment files (the configuration may hold the MAK)
-  ansible.windows.win_file:
-    path: C:\Windows\Temp\odt
-    state: absent
+    - name: Office Deployment Tool
+      ansible.windows.win_get_url:
+        url: https://officecdn.microsoft.com/pr/wsus/setup.exe
+        dest: C:\Windows\Temp\odt\setup.exe
+
+    - name: Office Deployment Tool is signed by Microsoft
+      ansible.windows.win_powershell:
+        script: |
+          $Ansible.Changed = $false
+          $s = Get-AuthenticodeSignature C:\Windows\Temp\odt\setup.exe
+          if ($s.Status -ne 'Valid' -or $s.SignerCertificate.Subject -notmatch 'O=Microsoft Corporation') {
+            throw "setup.exe signature: $($s.Status) $($s.SignerCertificate.Subject)"
+          }
+
+    - name: Office configuration
+      ansible.windows.win_copy:
+        content: "{{ lookup('ansible.builtin.template', 'office.xml.j2') }}"
+        dest: C:\Windows\Temp\odt\office.xml
+      no_log: true
+
+    - name: Install Office (downloads about 3 GB from Microsoft's CDN)
+      ansible.windows.win_command: C:\Windows\Temp\odt\setup.exe /configure C:\Windows\Temp\odt\office.xml
+      args:
+        creates: C:\Program Files\Microsoft Office\root\Office16\WINWORD.EXE
+      timeout: 3600
+  always:
+    - name: Remove the deployment files (the configuration may hold the MAK)
+      ansible.windows.win_file:
+        path: C:\Windows\Temp\odt
+        state: absent
 
 - name: Office first-run settings
   ansible.builtin.import_tasks: settings.yml

@@ -30,8 +30,8 @@
   args:
     executable: /bin/bash
   register: uplink_if
-  retries: 30
-  delay: 5
+  retries: 75
+  delay: 2
   until: uplink_if.rc == 0
   changed_when: false
 
@@ -49,7 +49,7 @@
   args:
     executable: /bin/bash
   register: routes
-  retries: 12
-  delay: 5
+  retries: 60
+  delay: 1
   until: routes.rc == 0
   changed_when: false

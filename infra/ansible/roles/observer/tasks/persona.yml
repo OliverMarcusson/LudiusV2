@@ -2,7 +2,7 @@
 - name: Observer logon task
   ansible.windows.win_powershell:
     script: |
-      param($dir, $persona, $observerArgs)
+      param($dir, $persona, $observerArgs, [bool]$startNow)
       $ErrorActionPreference = 'Stop'
       $a = "`"$dir\uiprobe.exe`""
       if ($observerArgs) {
@@ -22,7 +22,14 @@
       $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit 0 -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1) `
           -MultipleInstances IgnoreNew -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
       Register-ScheduledTask -TaskName 'RangeAssist' -Action $action -Trigger $triggers -Principal $principal -Settings $settings -Force | Out-Null
+      if ($startNow) {
+        $running = Get-Process uiprobe -IncludeUserName -ErrorAction SilentlyContinue | Where-Object UserName -eq $persona
+        if (-not $running) {
+          Start-ScheduledTask -TaskName 'RangeAssist'
+        }
+      }
     parameters:
       dir: "{{ observer_dir }}"
       persona: "{{ domain_netbios }}\\{{ persona }}"
       observerArgs: "{{ observer_args }}"
+      startNow: "{{ observer_start_now | default(false) | bool }}"

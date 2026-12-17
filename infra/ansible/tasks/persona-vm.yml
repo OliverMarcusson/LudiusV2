@@ -1,9 +1,5 @@
 ---
-- name: Linked clone into the range pool, ludius-{{ p.user }}
-  ansible.builtin.command: qm clone {{ template_vmid }} {{ p.vmid }} --name {{ vm_prefix }}{{ p.user }} --pool {{ range_pool }}
-  when: (p.vmid | int) not in pve_vms
-  changed_when: true
-
+# Cloning is serialized in range-up.yml (template lock); per-VM config, start and bootstrap run in parallel.
 - name: Range NIC only, vsock device, fixed display, size, asserted before every start
   ansible.builtin.include_tasks: range-nic-only.yml
   vars:
@@ -29,4 +25,4 @@
 
 - name: Mark the clone for teardown, ludius-{{ p.user }}
   ansible.builtin.set_fact:
-    bootstrapped: "{{ (bootstrapped | default([])) + [p.vmid] }}"
+    vm_bootstrapped: true

@@ -1,0 +1,23 @@
+---
+- name: Exchange installed?
+  ansible.windows.win_stat:
+    path: C:\Program Files\Microsoft\Exchange Server\V15\Bin\ExSetup.exe
+  register: exsetup
+
+- name: Windows features for the Mailbox role (Exchange SE prerequisites, Desktop Experience)
+  when: not exsetup.stat.exists
+  ansible.windows.win_feature:
+    name: [Server-Media-Foundation, NET-Framework-45-Core, NET-Framework-45-ASPNET, NET-WCF-HTTP-Activation45,
+           NET-WCF-Pipe-Activation45, NET-WCF-TCP-Activation45, NET-WCF-TCP-PortSharing45, RPC-over-HTTP-proxy,
+           RSAT-Clustering, RSAT-Clustering-CmdInterface, RSAT-Clustering-Mgmt, RSAT-Clustering-PowerShell,
+           WAS-Process-Model, Web-Asp-Net45, Web-Basic-Auth, Web-Client-Auth, Web-Digest-Auth, Web-Dir-Browsing,
+           Web-Dyn-Compression, Web-Http-Errors, Web-Http-Logging, Web-Http-Redirect, Web-Http-Tracing, Web-ISAPI-Ext,
+           Web-ISAPI-Filter, Web-Metabase, Web-Mgmt-Console, Web-Mgmt-Service, Web-Net-Ext45, Web-Request-Monitor,
+           Web-Server, Web-Stat-Compression, Web-Static-Content, Web-Windows-Auth, Web-WMI, Windows-Identity-Foundation,
+           RSAT-ADDS]
+  register: ex_features
+
+- name: Record Exchange features state
+  ansible.builtin.set_fact:
+    ex_features_done: true
+    ex_features_reboot: "{{ ex_features.reboot_required | default(false) }}"

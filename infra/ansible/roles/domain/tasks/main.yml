@@ -1,16 +1,80 @@
 ---
-- name: Range TLS CA (the mail server's)
+- name: Read range TLS CA on controller
   when: range_ca | default(true)
-  ansible.windows.win_copy:
+  ansible.builtin.slurp:
     src: "{{ range_tls_ca }}"
-    dest: C:\Windows\Temp\range-ca.crt
+  delegate_to: localhost
+  register: range_ca_slurp
 
-- name: Trust the range TLS CA
-  when: range_ca | default(true)
-  ansible.windows.win_certificate_store:
-    path: C:\Windows\Temp\range-ca.crt
-    store_location: LocalMachine
-    store_name: Root
+# Configure CA trust, machine password retention, sync foreground policy and persona autologon BEFORE
+# joining the domain so the domain-join reboot itself logs straight into the persona's session (1 reboot).
+- name: Trust range TLS CA, disable machine password change, and configure persona autologon
+  ansible.windows.win_powershell:
+    script: |
+      param($caB64, $netbios, $persona, $pw)
+      $ErrorActionPreference = 'Stop'
+      $Ansible.Changed = $false
+
+      if ($caB64) {
+        $bytes = [Convert]::FromBase64String($caB64)
+        $cert = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2 (,$bytes)
+        $store = New-Object System.Security.Cryptography.X509Certificates.X509Store('Root', 'LocalMachine')
+        $store.Open('ReadWrite')
+        try {
+          if (-not ($store.Certificates | Where-Object Thumbprint -eq $cert.Thumbprint)) {
+            $store.Add($cert)
+            $Ansible.Changed = $true
+          }
+        } finally { $store.Close() }
+      }
+
+      # Keep the machine password through range clock warps
+      $nl = 'HKLM:\SYSTEM\CurrentControlSet\Services\Netlogon\Parameters'
+      if ((Get-ItemProperty $nl -Name DisablePasswordChange -ErrorAction SilentlyContinue).DisablePasswordChange -ne 1) {
+        Set-ItemProperty $nl -Name DisablePasswordChange -Value 1 -Type DWord
+        $Ansible.Changed = $true
+      }
+
+      # Wait for the network at startup and logon (autologon reaches the DC)
+      $wlPol = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\CurrentVersion\Winlogon'
+      if (-not (Test-Path $wlPol)) { New-Item $wlPol -Force | Out-Null }
+      if ((Get-ItemProperty $wlPol -Name SyncForegroundPolicy -ErrorAction SilentlyContinue).SyncForegroundPolicy -ne 1) {
+        Set-ItemProperty $wlPol -Name SyncForegroundPolicy -Value 1 -Type DWord
+        $Ansible.Changed = $true
+      }
+
+      # Autologon as the persona's domain account (and no AutoLogonCount)
+      $wl = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon'
+      $autologonChanged = $false
+      $want = [ordered]@{
+        AutoAdminLogon    = '1'
+        DefaultDomainName = $netbios
+        DefaultUserName   = $persona
+        DefaultPassword   = $pw
+      }
+      foreach ($k in $want.Keys) {
+        if ((Get-ItemProperty $wl -Name $k -ErrorAction SilentlyContinue).$k -cne $want[$k]) {
+          Set-ItemProperty $wl -Name $k -Value $want[$k] -Type String
+          $Ansible.Changed = $true
+          $autologonChanged = $true
+        }
+      }
+      if ($null -ne (Get-ItemProperty $wl -Name AutoLogonCount -ErrorAction SilentlyContinue).AutoLogonCount) {
+        Remove-ItemProperty $wl -Name AutoLogonCount -Force
+        $Ansible.Changed = $true
+        $autologonChanged = $true
+      }
+
+      $fullUser = "$netbios\$persona"
+      $loggedOn = [bool](Get-Process explorer -IncludeUserName -ErrorAction SilentlyContinue | Where-Object UserName -eq $fullUser)
+      $Ansible.Result = @{ autologon_changed = $autologonChanged; persona_logged_on = $loggedOn }
+    parameters:
+      caB64: "{{ range_ca_slurp.content if (range_ca | default(true)) else '' }}"
+      netbios: "{{ domain_netbios }}"
+      persona: "{{ persona }}"
+      pw: "{{ persona }}{{ user_password_suffix }}"
+  register: domain_prep
+  no_log: true
 
 - name: Join {{ domain }} as {{ computer_name }} (an adopted desktop keeps its name)
   microsoft.ad.membership:
@@ -20,59 +84,34 @@
     domain_admin_password: "{{ dc_admin_password }}"
     state: domain
     reboot: true
+  register: domain_join
 
-- name: Keep the machine password through range clock warps
-  ansible.windows.win_regedit:
-    path: HKLM:\SYSTEM\CurrentControlSet\Services\Netlogon\Parameters
-    name: DisablePasswordChange
-    data: 1
-    type: dword
-
-- name: Autologon as the persona's domain account
-  ansible.windows.win_regedit:
-    path: HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon
-    name: "{{ item.name }}"
-    data: "{{ item.data }}"
-    type: string
-  loop:
-    - { name: AutoAdminLogon, data: "1" }
-    - { name: DefaultDomainName, data: "{{ domain_netbios }}" }
-    - { name: DefaultUserName, data: "{{ persona }}" }
-    - { name: DefaultPassword, data: "{{ persona }}{{ user_password_suffix }}" }
-  loop_control:
-    label: "{{ item.name }}"
-  no_log: true
-
-- name: No autologon count (it would switch autologon off)
-  ansible.windows.win_regedit:
-    path: HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon
-    name: AutoLogonCount
-    state: absent
-
-# Autologon is tried once per boot; on a fast host it ran a second before the NIC was up and failed with
-# 0xc000005e (no logon servers), leaving the logon screen (pve1, 2026-11-04). Wait for the network first.
-- name: Wait for the network at startup and logon (autologon reaches the DC)
-  ansible.windows.win_regedit:
-    path: HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\CurrentVersion\Winlogon
-    name: SyncForegroundPolicy
-    data: 1
-    type: dword
-
-- name: Restart into the persona's session
+- name: Restart into the persona's session (when domain join did not already reboot)
   ansible.windows.win_reboot:
     reboot_timeout: 900
+  when: >-
+    not (domain_join is changed) and (
+      (base_defer_reboot | default(false))
+      or (domain_prep.result.autologon_changed | default(true))
+      or not (domain_prep.result.persona_logged_on | default(false))
+    )
 
 - name: Persona's desktop is up
   ansible.windows.win_powershell:
     script: |
       param($p)
       $Ansible.Changed = $false
-      if (-not (Get-Process explorer -IncludeUserName -ErrorAction SilentlyContinue | Where-Object UserName -eq $p)) {
-        throw "$p is not logged on yet"
+      $deadline = (Get-Date).AddMinutes(5)
+      while ($true) {
+        if (Get-Process explorer -IncludeUserName -ErrorAction SilentlyContinue | Where-Object UserName -eq $p) {
+          return
+        }
+        if ((Get-Date) -gt $deadline) { throw "$p is not logged on yet" }
+        Start-Sleep 2
       }
     parameters:
       p: "{{ domain_netbios }}\\{{ persona }}"
   register: desktop
-  retries: 30
-  delay: 20
+  retries: 3
+  delay: 5
   until: desktop is succeeded

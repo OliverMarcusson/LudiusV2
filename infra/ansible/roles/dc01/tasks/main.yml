@@ -1,7 +1,8 @@
 ---
-- name: AD DS role
+- name: AD DS and IIS roles (installed together before Defender reboot when run from range-exchange.yml)
+  when: not (dc01_features_installed | default(false))
   ansible.windows.win_feature:
-    name: AD-Domain-Services
+    name: [AD-Domain-Services, Web-Server]
     include_management_tools: true
 
 - name: Forest corp.ludius.test with DNS
@@ -17,68 +18,144 @@
   ansible.windows.win_powershell:
     script: |
       $Ansible.Changed = $false
-      Get-ADDomain | Out-Null
+      $deadline = (Get-Date).AddMinutes(5)
+      while ($true) {
+        try {
+          Get-ADDomain -ErrorAction Stop | Out-Null
+          return
+        } catch {
+          if ((Get-Date) -gt $deadline) { throw $_ }
+          Start-Sleep 2
+        }
+      }
   register: adws
-  retries: 30
-  delay: 20
+  retries: 3
+  delay: 5
   until: adws is succeeded
 
-- name: Range password policy, DNS on the range address only, no forwarders
+- name: Range password policy, DNS, time source, DNS records and Edge intranet GPO
   ansible.windows.win_powershell:
     script: |
-      param($ip)
+      param($ip, $zone, $records, $intranetUrl)
+      $ErrorActionPreference = 'Stop'
       $Ansible.Changed = $false
+
+      # Password policy
       Set-ADDefaultDomainPasswordPolicy -Identity $env:USERDNSDOMAIN -ComplexityEnabled $false -MinPasswordLength 6 `
         -MaxPasswordAge ([TimeSpan]::Zero) -PasswordHistoryCount 0
+
+      # DNS on the range address only, no forwarders
       $s = Get-DnsServerSetting -All
       if (@($s.ListeningIPAddress) -join ',' -ne $ip) { $s.ListeningIPAddress = @($ip); Set-DnsServerSetting $s; $Ansible.Changed = $true }
       if ((Get-DnsServerForwarder).IPAddress) { Get-DnsServerForwarder | Remove-DnsServerForwarder -Force; $Ansible.Changed = $true }
       Set-DnsClientServerAddress -InterfaceAlias (Get-NetIPAddress -IPAddress $ip).InterfaceAlias -ServerAddresses $ip
-    parameters:
-      ip: "{{ srv01_ip }}"
 
-- name: Range time source on its own clock (PDC, no upstream, announced reliable)
-  ansible.windows.win_powershell:
-    script: |
-      $Ansible.Changed = $false
-      $p = 'HKLM:\SYSTEM\CurrentControlSet\Services\W32Time'
-      $want = @{ "$p\Parameters" = @{ Type = 'NoSync' }; "$p\Config" = @{ AnnounceFlags = 5 };
-                 "$p\TimeProviders\NtpServer" = @{ Enabled = 1 } }
-      foreach ($k in $want.Keys) { foreach ($n in $want[$k].Keys) {
-        if ((Get-ItemProperty $k).$n -ne $want[$k][$n]) { Set-ItemProperty $k $n $want[$k][$n]; $Ansible.Changed = $true } } }
-      if ($Ansible.Changed) { Restart-Service W32Time }
+      # Range time source on its own clock (PDC, no upstream, announced reliable)
+      $tp = 'HKLM:\SYSTEM\CurrentControlSet\Services\W32Time'
+      $w32Want = @{ "$tp\Parameters" = @{ Type = 'NoSync' }; "$tp\Config" = @{ AnnounceFlags = 5 };
+                    "$tp\TimeProviders\NtpServer" = @{ Enabled = 1 } }
+      $w32Changed = $false
+      foreach ($k in $w32Want.Keys) { foreach ($n in $w32Want[$k].Keys) {
+        if ((Get-ItemProperty $k).$n -ne $w32Want[$k][$n]) { Set-ItemProperty $k $n $w32Want[$k][$n]; $w32Changed = $true; $Ansible.Changed = $true } } }
+      if ($w32Changed) { Restart-Service W32Time }
       w32tm /config /update | Out-Null
       $cfg = w32tm /query /configuration | Out-String
       if ($cfg -notmatch 'Type: NoSync' -or $cfg -notmatch 'AnnounceFlags: 5') { throw "w32time is not a NoSync reliable source: $cfg" }
 
-- name: AD user per narrative person
-  microsoft.ad.user:
-    name: "{{ item.user }}"
-    sam_account_name: "{{ item.user }}"
-    upn: "{{ item.user }}@{{ domain }}"
-    firstname: "{{ item.name.split(' ', 1)[0] }}"
-    surname: "{{ item.name.split(' ', 1)[1] | default(omit) }}"
-    display_name: "{{ item.name }}"
-    email: "{{ item.user }}@{{ mail_domain }}"
-    password: "{{ item.user }}{{ user_password_suffix }}"
-    update_password: always
-    password_never_expires: true
-    state: present
-  loop: "{{ people }}"
-  loop_control:
-    label: "{{ item.user }}"
-  no_log: true
+      # Mail, Autodiscover, intranet and chat A records
+      foreach ($n in $records.Keys) {
+        $recIp = $records[$n]
+        $r = Get-DnsServerResourceRecord -ZoneName $zone -Name $n -RRType A -ErrorAction SilentlyContinue
+        if (@($r).Count -ne 1 -or $r.RecordData.IPv4Address.IPAddressToString -ne $recIp) {
+          if ($r) { $r | Remove-DnsServerResourceRecord -ZoneName $zone -Force }
+          Add-DnsServerResourceRecordA -ZoneName $zone -Name $n -IPv4Address $recIp
+          $Ansible.Changed = $true
+        }
+      }
 
-- name: EWS service account (no mailbox; impersonation is granted on ex01)
-  microsoft.ad.user:
-    name: "{{ ews_user }}"
-    sam_account_name: "{{ ews_user }}"
-    upn: "{{ ews_user }}@{{ domain }}"
-    description: Ludius mail checks (EWS)
-    password: "{{ ews_password }}"
-    update_password: always
-    password_never_expires: true
-    state: present
+      # Edge searches the range intranet, without SmartScreen (GPO)
+      $gpoName = 'Ludius Edge intranet'
+      $gpoKey = 'HKLM\Software\Policies\Microsoft\Edge'
+      if (-not (Get-GPO -Name $gpoName -ErrorAction SilentlyContinue)) { New-GPO -Name $gpoName | Out-Null; $Ansible.Changed = $true }
+      $values = [ordered]@{
+        DefaultSearchProviderEnabled = 1; DefaultSearchProviderName = 'Intranet'
+        DefaultSearchProviderSearchURL = "$intranetUrl/?q={searchTerms}"; NewTabPageLocation = "$intranetUrl/"; HomepageLocation = "$intranetUrl/"
+        SmartScreenEnabled = 0
+      }
+      foreach ($n in $values.Keys) {
+        $v = $values[$n]
+        $cur = Get-GPRegistryValue -Name $gpoName -Key $gpoKey -ValueName $n -ErrorAction SilentlyContinue
+        if ("$($cur.Value)" -ne "$v") {
+          $type = if ($v -is [int]) { 'DWord' } else { 'String' }
+          Set-GPRegistryValue -Name $gpoName -Key $gpoKey -ValueName $n -Type $type -Value $v | Out-Null
+          $Ansible.Changed = $true
+        }
+      }
+      $dn = (Get-ADDomain).DistinguishedName
+      if (-not ((Get-GPInheritance -Target $dn).GpoLinks | Where-Object DisplayName -eq $gpoName)) {
+        New-GPLink -Name $gpoName -Target $dn | Out-Null
+        $Ansible.Changed = $true
+      }
+    parameters:
+      ip: "{{ srv01_ip }}"
+      zone: "{{ domain }}"
+      records: { mail: "{{ ex01_ip }}", autodiscover: "{{ ex01_ip }}", intranet: "{{ srv01_ip }}", chat: "{{ chat01_ip }}" }
+      intranetUrl: "http://intranet.{{ domain }}"
+
+- name: AD users (all narrative people and EWS service account in one batch)
+  ansible.windows.win_powershell:
+    script: |
+      param($domain, $mailDomain, $people, $suffix, $ewsUser, $ewsPassword)
+      $ErrorActionPreference = 'Stop'
+      $Ansible.Changed = $false
+
+      $existing = @{}
+      foreach ($u in @(Get-ADUser -Filter * -Properties Mail, GivenName, Surname, DisplayName, PasswordNeverExpires, Description)) {
+        $existing[$u.SamAccountName.ToLower()] = $u
+      }
+
+      foreach ($p in $people) {
+        $sam = $p.user
+        $first, $last = $p.name -split ' ', 2
+        $sp = ConvertTo-SecureString "$sam$suffix" -AsPlainText -Force
+        $upn = "$sam@$domain"
+        $mail = "$sam@$mailDomain"
+        if (-not $existing.ContainsKey($sam.ToLower())) {
+          $newArgs = @{
+            Name = $sam; SamAccountName = $sam; UserPrincipalName = $upn
+            GivenName = $first; DisplayName = $p.name; EmailAddress = $mail
+            AccountPassword = $sp; PasswordNeverExpires = $true; Enabled = $true
+          }
+          if ($last) { $newArgs.Surname = $last }
+          New-ADUser @newArgs
+          $Ansible.Changed = $true
+        } else {
+          $cur = $existing[$sam.ToLower()]
+          $setArgs = @{ Identity = $sam; UserPrincipalName = $upn; GivenName = $first; DisplayName = $p.name; EmailAddress = $mail; PasswordNeverExpires = $true; Enabled = $true }
+          if ($last) { $setArgs.Surname = $last }
+          Set-ADUser @setArgs
+          Set-ADAccountPassword -Identity $sam -Reset -NewPassword $sp
+          $Ansible.Changed = $true
+        }
+      }
+
+      $ewsSp = ConvertTo-SecureString $ewsPassword -AsPlainText -Force
+      if (-not $existing.ContainsKey($ewsUser.ToLower())) {
+        New-ADUser -Name $ewsUser -SamAccountName $ewsUser -UserPrincipalName "$ewsUser@$domain" `
+          -Description 'Ludius mail checks (EWS)' -AccountPassword $ewsSp -PasswordNeverExpires $true -Enabled $true
+        $Ansible.Changed = $true
+      } else {
+        Set-ADUser -Identity $ewsUser -UserPrincipalName "$ewsUser@$domain" -Description 'Ludius mail checks (EWS)' -PasswordNeverExpires $true -Enabled $true
+        Set-ADAccountPassword -Identity $ewsUser -Reset -NewPassword $ewsSp
+        $Ansible.Changed = $true
+      }
+    parameters:
+      domain: "{{ domain }}"
+      mailDomain: "{{ mail_domain }}"
+      people: "{{ people }}"
+      suffix: "{{ user_password_suffix }}"
+      ewsUser: "{{ ews_user }}"
+      ewsPassword: "{{ ews_password }}"
   no_log: true
 
 - name: Team shares under C:\Shares (members change, the mail-check account reads)
@@ -115,28 +192,6 @@
       netbios: "{{ domain_netbios }}"
       reader: "{{ ews_user }}"
 
-- name: Mail and Autodiscover names at ex01, intranet at dc01, chat at chat01
-  ansible.windows.win_powershell:
-    script: |
-      param($zone, $records)
-      $Ansible.Changed = $false
-      foreach ($n in $records.Keys) {
-        $ip = $records[$n]
-        $r = Get-DnsServerResourceRecord -ZoneName $zone -Name $n -RRType A -ErrorAction SilentlyContinue
-        if (@($r).Count -ne 1 -or $r.RecordData.IPv4Address.IPAddressToString -ne $ip) {
-          if ($r) { $r | Remove-DnsServerResourceRecord -ZoneName $zone -Force }
-          Add-DnsServerResourceRecordA -ZoneName $zone -Name $n -IPv4Address $ip
-          $Ansible.Changed = $true
-        }
-      }
-    parameters:
-      zone: "{{ domain }}"
-      records: { mail: "{{ ex01_ip }}", autodiscover: "{{ ex01_ip }}", intranet: "{{ srv01_ip }}", chat: "{{ chat01_ip }}" }
-
-- name: IIS for the range intranet (static content only)
-  ansible.windows.win_feature:
-    name: Web-Server
-
 - name: Range intranet pages checked ({{ intranet_dir }})
   ansible.builtin.command: "{{ observer_check_cmd }} intranet check {{ intranet_dir }}"
   delegate_to: localhost
@@ -159,60 +214,24 @@
   vars:
     intranet_files: "{{ intranet_pages.stdout | from_json | map(attribute='files') | flatten | unique }}"
 
-- name: No other intranet downloads
+- name: Prune stray intranet downloads and run final dc01 checks
   ansible.windows.win_powershell:
     script: |
-      param([string[]]$keep)
+      param([string[]]$keep, $zone, $id)
+      $ErrorActionPreference = 'Stop'
       $Ansible.Changed = $false
       $dir = 'C:\inetpub\wwwroot\files'
       if (Test-Path $dir) {
         Get-ChildItem $dir -Force | Where-Object { $_.PSIsContainer -or $keep -notcontains $_.Name } | ForEach-Object {
           Remove-Item $_.FullName -Recurse -Force; $Ansible.Changed = $true }
       }
-    parameters:
-      keep: "{{ intranet_pages.stdout | from_json | map(attribute='files') | flatten | unique }}"
-
-- name: Edge searches the range intranet, without SmartScreen (GPO)
-  ansible.windows.win_powershell:
-    script: |
-      param($url)
-      $Ansible.Changed = $false
-      $name = 'Ludius Edge intranet'
-      $key = 'HKLM\Software\Policies\Microsoft\Edge'
-      if (-not (Get-GPO -Name $name -ErrorAction SilentlyContinue)) { New-GPO -Name $name | Out-Null; $Ansible.Changed = $true }
-      $values = [ordered]@{
-        DefaultSearchProviderEnabled = 1; DefaultSearchProviderName = 'Intranet'
-        DefaultSearchProviderSearchURL = "$url/?q={searchTerms}"; NewTabPageLocation = "$url/"; HomepageLocation = "$url/"
-        SmartScreenEnabled = 0
-      }
-      foreach ($n in $values.Keys) {
-        $v = $values[$n]
-        $cur = Get-GPRegistryValue -Name $name -Key $key -ValueName $n -ErrorAction SilentlyContinue
-        if ("$($cur.Value)" -ne "$v") {
-          $type = if ($v -is [int]) { 'DWord' } else { 'String' }
-          Set-GPRegistryValue -Name $name -Key $key -ValueName $n -Type $type -Value $v | Out-Null
-          $Ansible.Changed = $true
-        }
-      }
-      $dn = (Get-ADDomain).DistinguishedName
-      if (-not ((Get-GPInheritance -Target $dn).GpoLinks | Where-Object DisplayName -eq $name)) {
-        New-GPLink -Name $name -Target $dn | Out-Null
-        $Ansible.Changed = $true
-      }
-    parameters:
-      url: "http://intranet.{{ domain }}"
-
-- name: Checks (SRV records, Kerberos KDC, time service, no forwarder, intranet answers)
-  ansible.windows.win_powershell:
-    script: |
-      param($zone, $id)
-      $Ansible.Changed = $false
       if (-not (Resolve-DnsName "_ldap._tcp.$zone" -Type SRV -DnsOnly -ErrorAction SilentlyContinue)) { throw 'no LDAP SRV' }
       if ((Get-Service kdc, W32Time, DNS | Where-Object Status -ne Running)) { throw 'kdc, W32Time or DNS not running' }
       if ((Get-DnsServerForwarder).IPAddress) { throw 'DNS forwarder present' }
       $page = Invoke-WebRequest "http://intranet.$zone/" -UseBasicParsing
       if ($page.StatusCode -ne 200 -or -not $page.Content.Contains('"' + $id + '"')) { throw 'intranet not served' }
     parameters:
+      keep: "{{ intranet_pages.stdout | from_json | map(attribute='files') | flatten | unique }}"
       zone: "{{ domain }}"
       id: "{{ (intranet_pages.stdout | from_json | first).id }}"
 

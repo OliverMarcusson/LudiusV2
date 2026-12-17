@@ -1,0 +1,82 @@
+---
+# Before domain join on a fresh clone: seed C:\Users\Default\NTUSER.DAT, .accessibility.properties and the
+# wallpaper file so the persona's very first autologon already has every hive setting (avoids a second reboot).
+- name: Pre-seed default profile hive and wallpaper folder before first persona logon
+  ansible.windows.win_powershell:
+    script: |
+      param($wallpaperPath)
+      $ErrorActionPreference = 'Stop'
+      $Ansible.Changed = $false
+
+      if ((Get-CimInstance Win32_ComputerSystem).PartOfDomain) {
+        $Ansible.Result = @{ preseeded = $false }
+        return
+      }
+
+      $wpDir = Split-Path -Parent $wallpaperPath
+      if (-not (Test-Path $wpDir)) {
+        New-Item -ItemType Directory -Path $wpDir -Force | Out-Null
+        $Ansible.Changed = $true
+      }
+
+      $accPath = 'C:\Users\Default\.accessibility.properties'
+      $accWant = "assistive_technologies=com.sun.java.accessibility.AccessBridge`r`nscreen_magnifier_present=true"
+      if (-not (Test-Path $accPath) -or (Get-Content $accPath -Raw) -cne "$accWant`r`n") {
+        Set-Content $accPath $accWant -Encoding ASCII
+        $Ansible.Changed = $true
+      }
+
+      $hiveName = 'LudiusDefaultPersona'
+      & reg.exe load "HKU\$hiveName" 'C:\Users\Default\NTUSER.DAT' | Out-Null
+      if ($LASTEXITCODE -ne 0) { throw "reg load Default NTUSER.DAT failed ($LASTEXITCODE)" }
+      try {
+        $hive = "Registry::HKEY_USERS\$hiveName"
+        $entries = @(
+          @("$hive\Control Panel\Desktop\WindowMetrics", 'MinAnimate', '0', 'String'),
+          @("$hive\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced", 'TaskbarAnimations', 0, 'DWord'),
+          @("$hive\Control Panel\Desktop", 'LogPixels', 96, 'DWord'),
+          @("$hive\Control Panel\Desktop", 'Win8DpiScaling', 1, 'DWord'),
+          @("$hive\Software\Microsoft\Windows\CurrentVersion\PushNotifications", 'ToastEnabled', 0, 'DWord'),
+          @("$hive\Control Panel\Accessibility\Keyboard Preference", 'On', '1', 'String'),
+          @("$hive\Software\Policies\Microsoft\Office\16.0\Outlook\AutoDiscover", 'ZeroConfigExchange', 1, 'DWord'),
+          @("$hive\Control Panel\Desktop", 'Wallpaper', $wallpaperPath, 'String'),
+          @("$hive\Control Panel\Desktop", 'WallpaperStyle', '10', 'String'),
+          @("$hive\Control Panel\Desktop", 'TileWallpaper', '0', 'String'),
+          @("$hive\Software\Microsoft\Windows\CurrentVersion\Policies\System", 'Wallpaper', $wallpaperPath, 'String'),
+          @("$hive\Software\Microsoft\Windows\CurrentVersion\Policies\System", 'WallpaperStyle', '4', 'String')
+        )
+        foreach ($e in $entries) {
+          if (-not (Test-Path $e[0])) { New-Item $e[0] -Force | Out-Null }
+          $cur = (Get-ItemProperty $e[0] -Name $e[1] -ErrorAction SilentlyContinue).($e[1])
+          if ($null -eq $cur -or "$cur" -cne "$($e[2])") {
+            Set-ItemProperty $e[0] -Name $e[1] -Value $e[2] -Type $e[3]
+            $Ansible.Changed = $true
+          }
+        }
+      } finally {
+        for ($i = 0; $i -lt 5; $i++) {
+          [GC]::Collect()
+          [GC]::WaitForPendingFinalizers()
+          & reg.exe unload "HKU\$hiveName" 2>$null | Out-Null
+          if ($LASTEXITCODE -eq 0) { break }
+          Start-Sleep -Milliseconds 300
+        }
+        if ($LASTEXITCODE -ne 0) { throw "reg unload HKU\$hiveName failed ($LASTEXITCODE)" }
+      }
+      $Ansible.Result = @{ preseeded = $true }
+    parameters:
+      wallpaperPath: "C:\\Windows\\Web\\Wallpaper\\Ludius\\{{ persona }}.jpg"
+  register: ux_preseed
+
+- name: Persona wallpaper file (before first logon)
+  when: ux_preseed.result.preseeded | default(false)
+  ansible.windows.win_copy:
+    src: "wallpapers/{{ (persona ~ '.jpg') if (role_path ~ '/files/wallpapers/' ~ persona ~ '.jpg') is file else (wallpaper_pool[(persona | hash('md5') | int(base=16)) % (wallpaper_pool | length)]) }}"
+    dest: C:\Windows\Web\Wallpaper\Ludius\{{ persona }}.jpg
+  vars:
+    wallpaper_pool: "{{ query('ansible.builtin.fileglob', role_path ~ '/files/wallpapers/*.jpg') | map('basename') | sort }}"
+
+- name: Remember wallpaper was copied before logon
+  when: ux_preseed.result.preseeded | default(false)
+  ansible.builtin.set_fact:
+    ux_preseed_copied: true

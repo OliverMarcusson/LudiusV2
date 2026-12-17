@@ -92,17 +92,17 @@
   ansible.builtin.import_playbook: range-chat.yml
   when: chat_enabled | bool
 
-- name: Persona clones
+- name: Persona clones (boundary checks and template cloning)
   hosts: localhost
+  connection: local
   gather_facts: false
   tags: [always]
   tasks:
     - name: Bring-up state
       ansible.builtin.set_fact:
-        bootstrapped: []
         bringup_failures: []
 
-    - name: Clone, isolate, start and bootstrap each persona VM
+    - name: Isolate bridge, verify gateway, clone missing VMs and register parallel local workers
       block:
         - name: Range bridge routes nowhere
           ansible.builtin.include_tasks: tasks/range-bridge-isolated.yml
@@ -110,32 +110,97 @@
         - name: Gateway does not forward
           ansible.builtin.include_tasks: tasks/gateway-no-forwarding.yml
 
-        - name: Persona VM (cloned and started; every clone boots while the next is cloned)
-          ansible.builtin.include_tasks: tasks/persona-vm.yml
+        # Serialized per template_vmid lock in Proxmox (fast linked clones, ~1-2s each)
+        - name: Linked clone into the range pool
+          ansible.builtin.command: qm clone {{ template_vmid }} {{ p.vmid }} --name {{ vm_prefix }}{{ p.user }} --pool {{ range_pool }}
+          when: (p.vmid | int) not in pve_vms
           loop: "{{ range_personas }}"
           loop_control:
             loop_var: p
             label: "{{ p.user }} {{ p.vmid }}"
+          changed_when: true
 
-        - name: Persona VM bootstrap through the guest agent
-          ansible.builtin.include_tasks: tasks/persona-bootstrap.yml
+        - name: Register per-persona local workers for parallel start, bootstrap, observe and teardown
+          ansible.builtin.add_host:
+            name: "ctl-{{ p.user }}"
+            groups: persona_ctl
+            ansible_connection: local
+            ansible_python_interpreter: "{{ ansible_playbook_python }}"
+            p: "{{ p }}"
+            pve_node: "{{ pve_node }}"
           loop: "{{ range_personas }}"
           loop_control:
             loop_var: p
             label: "{{ p.user }} {{ p.vmid }}"
       rescue:
-        - name: Record the failure (teardown still runs for every bootstrapped clone)
+        - name: Record the failure (teardown still runs for every started clone)
           ansible.builtin.set_fact:
             bringup_failures: "{{ bringup_failures + ['clones: ' ~ ansible_failed_result.msg | default('failed')] }}"
+
+- name: Start and bootstrap persona clones in parallel
+  hosts: persona_ctl
+  connection: local
+  gather_facts: false
+  strategy: free
+  tags: [always]
+  tasks:
+    - name: Isolate, start and bootstrap this persona clone
+      when: hostvars['localhost'].bringup_failures | default([]) | length == 0
+      block:
+        - name: Persona VM (range NIC, vsock, display, start)
+          ansible.builtin.include_tasks: tasks/persona-vm.yml
+
+        - name: Persona VM bootstrap through the guest agent
+          ansible.builtin.include_tasks: tasks/persona-bootstrap.yml
+      rescue:
+        - name: Record the failure (teardown still runs for every started clone)
+          ansible.builtin.set_fact:
+            ctl_bringup_failure: "{{ p.user }} ({{ p.vmid }}): {{ ansible_failed_result.msg | default('failed') }}"
+
+- name: Register bootstrapped personas in WinRM inventory
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tags: [always]
+  tasks:
+    - name: Collect per-clone bootstrap failures
+      ansible.builtin.set_fact:
+        bringup_failures: >-
+          {{ bringup_failures | default([])
+             + (groups['persona_ctl'] | default([]) | map('extract', hostvars)
+                | selectattr('ctl_bringup_failure', 'defined') | map(attribute='ctl_bringup_failure') | list) }}
+
+    - name: Add bootstrapped personas to inventory
+      ansible.builtin.add_host:
+        name: "ludius-{{ item.p.user }}"
+        groups: personas
+        ansible_host: "{{ item.p.ip }}"
+        persona: "{{ item.p.user }}"
+        computer_name: "{{ item.p.computer_name | default('WS-' ~ item.p.user | upper ~ '01') }}"
+        ansible_user: "{{ range_admin_user }}"
+        ansible_password: "{{ range_admin_password }}"
+        ansible_connection: winrm
+        ansible_winrm_transport: ntlm
+        ansible_port: 5985
+      loop: "{{ groups['persona_ctl'] | default([]) | map('extract', hostvars) | selectattr('bootstrap_ok', 'defined') | selectattr('bootstrap_ok') | list }}"
+      loop_control:
+        label: "{{ item.p.user }}"
+      no_log: true
 
 - name: Persona machines
   hosts: personas:localhost
   gather_facts: false
+  strategy: free
   tasks:
     - name: Domain, persona session, observer
       when: inventory_hostname != 'localhost'
       block:
-        - name: Domain role
+        - name: Pre-seed persona hive settings and wallpaper into Default profile before first logon
+          ansible.builtin.include_role:
+            name: ux_noise
+            tasks_from: preseed
+
+        - name: Domain role (joins domain, configures autologon and reboots straight into the persona's session)
           ansible.builtin.include_role:
             name: domain
 
@@ -147,7 +212,7 @@
               tags: [chat]
           tags: [chat]
 
-        - name: Ux_noise role
+        - name: Ux_noise role (verifies/updates active persona hive; sets ux_noise_reboot only if changed after logon)
           ansible.builtin.include_role:
             name: ux_noise
           tags: [wallpaper]
@@ -175,7 +240,7 @@
               ansible.windows.win_powershell:
                 script: |
                   Get-Process uiprobe -ErrorAction SilentlyContinue | Stop-Process -Force
-                  Start-Sleep 2
+                  Start-Sleep 1
 
             - name: Observer binary, root and signature check
               ansible.builtin.include_role:
@@ -183,12 +248,14 @@
                 apply:
                   tags: [observer]
 
-        - name: Observer logon task
+        - name: Observer logon task (started immediately when no second reboot is needed)
           ansible.builtin.include_role:
             name: observer
             tasks_from: persona
             apply:
               tags: [observer]
+          vars:
+            observer_start_now: "{{ not (ux_noise_reboot | default(false)) }}"
           tags: [observer]
 
         - name: Office activation
@@ -196,7 +263,8 @@
             name: apps
             tasks_from: activate
 
-        - name: Log on again (hive settings and the observer apply at logon)
+        - name: Log on again only if persona hive settings had to change after logon
+          when: ux_noise_reboot | default(false)
           ansible.windows.win_reboot:
             reboot_timeout: 900
           tags: [wallpaper, observer]
@@ -206,17 +274,25 @@
             script: |
               param($account, $path)
               $Ansible.Changed = $false
-              $sid = ([Security.Principal.NTAccount]$account).Translate([Security.Principal.SecurityIdentifier]).Value
-              $hive = "Registry::HKEY_USERS\$sid"
-              if (-not (Test-Path $hive)) { throw "$account is not logged on" }
-              $got = (Get-ItemProperty "$hive\Control Panel\Desktop" -Name Wallpaper -ErrorAction SilentlyContinue).Wallpaper
-              if ($got -ne $path) { throw "wallpaper is '$got', not $path" }
+              $deadline = (Get-Date).AddSeconds(150)
+              while ($true) {
+                $sid = ([Security.Principal.NTAccount]$account).Translate([Security.Principal.SecurityIdentifier]).Value
+                $hive = "Registry::HKEY_USERS\$sid"
+                if (Test-Path $hive) {
+                  $got = (Get-ItemProperty "$hive\Control Panel\Desktop" -Name Wallpaper -ErrorAction SilentlyContinue).Wallpaper
+                  if ($got -eq $path) { return }
+                  if ((Get-Date) -gt $deadline) { throw "wallpaper is '$got', not $path" }
+                } elseif ((Get-Date) -gt $deadline) {
+                  throw "$account is not logged on"
+                }
+                Start-Sleep 2
+              }
             parameters:
               account: "{{ domain_netbios }}\\{{ persona }}"
               path: C:\Windows\Web\Wallpaper\Ludius\{{ persona }}.jpg
           register: wallpaper
-          retries: 10
-          delay: 15
+          retries: 3
+          delay: 5
           until: wallpaper is succeeded
           tags: [wallpaper]
 
@@ -225,13 +301,18 @@
             script: |
               param($p)
               $Ansible.Changed = $false
-              $o = Get-Process uiprobe -IncludeUserName -ErrorAction SilentlyContinue | Where-Object UserName -eq $p
-              if (-not $o) { throw "no observer for $p yet" }
+              $deadline = (Get-Date).AddMinutes(5)
+              while ($true) {
+                $o = Get-Process uiprobe -IncludeUserName -ErrorAction SilentlyContinue | Where-Object UserName -eq $p
+                if ($o) { return }
+                if ((Get-Date) -gt $deadline) { throw "no observer for $p yet" }
+                Start-Sleep 2
+              }
             parameters:
               p: "{{ domain_netbios }}\\{{ persona }}"
           register: obs
-          retries: 20
-          delay: 15
+          retries: 3
+          delay: 5
           until: obs is succeeded
           tags: [observer]
 
@@ -249,48 +330,51 @@
             persona_done: true
           tags: [always]
 
-- name: Observer channel, bring-up access off, verdict
-  hosts: localhost
+- name: Observe through host agent and close bring-up access in parallel
+  hosts: persona_ctl
+  connection: local
   gather_facts: false
+  strategy: free
+  tags: [always]
   tasks:
     - name: Observe through the host agent
-      ansible.builtin.command: "{{ observer_check_cmd }} --vm {{ vm_prefix }}{{ item.user }} observe"
-      loop: "{{ range_personas | selectattr('user', 'in', done_personas) | list }}"
-      loop_control:
-        label: "{{ item.user }}"
-      vars:
-        done_personas: "{{ groups['personas'] | default([]) | map('extract', hostvars) | selectattr('persona_done', 'defined') | map(attribute='persona') | list }}"
+      when: (hostvars['ludius-' ~ p.user] | default({})).persona_done | default(false)
+      ansible.builtin.command: "{{ observer_check_cmd }} --vm {{ vm_prefix }}{{ p.user }} observe"
       register: observed
-      retries: 20
-      delay: 15
+      retries: 100
+      delay: 3
       until: observed.rc == 0
       changed_when: false
       ignore_errors: true
-      tags: [always]
 
-    - name: Bring-up admin and WinRM off on every bootstrapped clone (else the VM is stopped)
+    - name: Bring-up admin and WinRM off on every started clone (else the VM is stopped)
+      when: bringup_teardown | bool and (vm_bootstrapped | default(false))
       ansible.builtin.include_tasks:
         file: tasks/persona-teardown.yml
         apply:
           tags: [always]
-      tags: [always]
-      loop: "{{ range_personas | selectattr('vmid', 'in', bootstrapped | default([])) | list }}"
-      loop_control:
-        loop_var: p
-        label: "{{ p.user }} {{ p.vmid }}"
-      when: bringup_teardown | bool
 
+- name: Verdict
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tags: [always]
+  tasks:
     - name: Every persona came up, its observer answers, and bring-up access is closed
-      tags: [always]
+      vars:
+        ctl_vars: "{{ groups['persona_ctl'] | default([]) | map('extract', hostvars) | list }}"
+        closed_failures: "{{ ctl_vars | map(attribute='closed_failures', default=[]) | flatten | list }}"
+        failed_observers: >-
+          {{ ctl_vars | selectattr('observed', 'defined') | selectattr('observed.failed', 'defined') | selectattr('observed.failed') | map(attribute='p.user') | list }}
       ansible.builtin.assert:
         that:
           - bringup_failures | length == 0
           - groups['personas'] | default([]) | length == range_personas | length
           - groups['personas'] | map('extract', hostvars) | selectattr('persona_done', 'defined') | list | length == range_personas | length
-          - observed is not failed
-          - closed_failures | default([]) | length == 0
+          - failed_observers | length == 0
+          - closed_failures | length == 0
         fail_msg: >-
           bring-up incomplete: {{ bringup_failures }}; personas done
           {{ groups['personas'] | default([]) | map('extract', hostvars) | selectattr('persona_done', 'defined') | map(attribute='persona') | list }};
-          observer check {{ 'failed' if observed is failed else 'ok' }}; clones stopped because they could not be closed:
-          {{ closed_failures | default([]) }}
+          observer check {{ 'failed (' ~ (failed_observers | join(', ')) ~ ')' if failed_observers else 'ok' }};
+          clones stopped because they could not be closed: {{ closed_failures }}

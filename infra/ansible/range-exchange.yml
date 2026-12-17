@@ -58,15 +58,6 @@
       loop_control:
         label: "{{ item.vmid }} {{ item.name }}"
 
-    - name: Windows Server evaluation ISO, checked
-      tags: [media]
-      ansible.builtin.get_url:
-        url: "{{ winsrv_iso_url }}"
-        dest: /var/lib/vz/template/iso/{{ winsrv_iso }}
-        checksum: sha256:{{ winsrv_iso_sha256 }}
-        mode: "0644"
-        timeout: 60
-
     - name: Exchange media folder
       tags: [media]
       ansible.builtin.file:
@@ -74,19 +65,55 @@
         state: directory
         mode: "0755"
 
-    - name: Exchange SE and its prerequisites, checked
+    - name: Download and verify Windows Server ISO, Exchange SE ISO and prerequisites in parallel
       tags: [media]
       ansible.builtin.get_url:
         url: "{{ item.url }}"
         dest: "{{ item.dir | default(exchange_media_dir) }}/{{ item.name }}"
-        checksum: sha256:{{ item.sha256 }}
+        checksum: "sha256:{{ item.sha256 }}"
         mode: "0644"
         timeout: 60
-      loop: "{{ exchange_media }}"
+      loop: "{{ [{'name': winsrv_iso, 'dir': '/var/lib/vz/template/iso', 'url': winsrv_iso_url, 'sha256': winsrv_iso_sha256}] + exchange_media }}"
       loop_control:
         label: "{{ item.name }}"
+      async: 3600
+      poll: 0
+      register: media_dl
 
-    - name: Servers up, activated, Exchange media in
+    - name: Wait for Windows Server and Exchange media downloads
+      tags: [media]
+      ansible.builtin.async_status:
+        jid: "{{ item.ansible_job_id }}"
+      loop: "{{ media_dl.results }}"
+      loop_control:
+        label: "{{ item.item.name }}"
+      register: media_dl_wait
+      until: media_dl_wait is finished
+      retries: 720
+      delay: 5
+
+    - name: Register per-server local workers for parallel install, activation and close-down
+      tags: [always]
+      ansible.builtin.add_host:
+        name: "ctl-{{ item.host }}"
+        groups: winsrv_ctl
+        ansible_connection: local
+        ansible_python_interpreter: "{{ ansible_playbook_python }}"
+        s: "{{ item }}"
+        pve_node: "{{ pve_node }}"
+        pve_vms: "{{ pve_vms }}"
+      loop: "{{ servers }}"
+      loop_control:
+        label: "{{ item.name }}"
+      no_log: true
+
+- name: Create, install, bootstrap and activate both Windows Servers in parallel
+  hosts: winsrv_ctl
+  connection: local
+  gather_facts: false
+  strategy: free
+  tasks:
+    - name: Server VM, install, bootstrap, activation and media
       block:
         - name: Server VM, install and bootstrap
           tags: [always]
@@ -94,10 +121,6 @@
             file: tasks/winsrv-vm.yml
             apply:
               tags: [always]
-          loop: "{{ servers }}"
-          loop_control:
-            loop_var: s
-            label: "{{ s.name }}"
 
         - name: Evaluation activated (uplink only for that, detached host-side)
           tags: [activation]
@@ -105,16 +128,12 @@
             file: tasks/winsrv-activate.yml
             apply:
               tags: [activation]
-          loop: "{{ servers }}"
-          loop_control:
-            loop_var: s
-            label: "{{ s.name }}"
 
-        - name: Both activated
+        - name: Activation succeeded
           tags: [always]
           ansible.builtin.assert:
-            that: winsrv_failures | default([]) | length == 0
-            fail_msg: "{{ winsrv_failures | default([]) }}; uplinks are detached"
+            that: ctl_winsrv_failures | default([]) | length == 0
+            fail_msg: "{{ ctl_winsrv_failures | default([]) }}; uplink is detached"
 
         - name: Evaluation not about to run out
           tags: [always]
@@ -122,25 +141,84 @@
             file: tasks/winsrv-eval-left.yml
             apply:
               tags: [always]
-          loop: "{{ servers }}"
-          loop_control:
-            loop_var: s
-            label: "{{ s.name }}"
 
         - name: Exchange ISO in ex01's CD drive
           tags: [ex01]
+          when: s.host == 'ex01'
           ansible.builtin.command: qm set {{ ex01_vmid }} --sata0 local:iso/ExchangeServerSE-x64.iso,media=cdrom
           changed_when: true
       rescue:
-        - name: Record the failure
+        - name: Record the failure (teardown still runs for every started server)
+          tags: [always]
           ansible.builtin.set_fact:
-            winsrv_failures: "{{ winsrv_failures | default([]) + [ansible_failed_result.msg | default('failed')] }}"
+            ctl_winsrv_failures: "{{ ctl_winsrv_failures | default([]) + [s.name ~ ': ' ~ (ansible_failed_result.msg | default('failed'))] }}"
 
-- name: Defender off on both servers
+- name: Register bootstrapped Windows Servers in WinRM inventory
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tags: [always]
+  tasks:
+    - name: Collect server bring-up failures and started VM ids
+      ansible.builtin.set_fact:
+        winsrv_failures: "{{ groups['winsrv_ctl'] | default([]) | map('extract', hostvars) | map(attribute='ctl_winsrv_failures', default=[]) | flatten | list }}"
+        winsrv_started: "{{ groups['winsrv_ctl'] | default([]) | map('extract', hostvars) | selectattr('vm_started', 'defined') | selectattr('vm_started') | map(attribute='s.vmid') | map('int') | list }}"
+
+    - name: Add bootstrapped servers to inventory
+      ansible.builtin.add_host:
+        name: "{{ item.s.host }}"
+        groups: winsrv
+        ansible_host: "{{ item.s.ip }}"
+        ansible_user: Administrator
+        ansible_password: "{{ item.s.password }}"
+        ansible_connection: winrm
+        ansible_winrm_transport: ntlm
+        ansible_port: 5985
+        ansible_winrm_operation_timeout_sec: 120
+        ansible_winrm_read_timeout_sec: 150
+      loop: "{{ groups['winsrv_ctl'] | default([]) | map('extract', hostvars) | selectattr('winsrv_boot_ok', 'defined') | selectattr('winsrv_boot_ok') | list }}"
+      loop_control:
+        label: "{{ item.s.name }}"
+      no_log: true
+
+# Run dc01's full AD build AND ex01's Defender removal + Exchange Windows features + VC++/Rewrite/UCMA
+# prerequisites in parallel (strategy: free), sharing a single reboot for Defender + features on each server.
+- name: Defender off, dc01 full setup, and ex01 pre-domain features & prerequisites in parallel
   hosts: localhost:winsrv
   gather_facts: false
+  strategy: free
   tasks:
-    - name: Defender off
+    - name: Dc01 AD DS and IIS features before the Defender reboot
+      tags: [dc01]
+      when: inventory_hostname == 'dc01' and not hostvars['localhost'].winsrv_failures | default([])
+      block:
+        - name: Install AD-Domain-Services and Web-Server on dc01
+          ansible.windows.win_feature:
+            name: [AD-Domain-Services, Web-Server]
+            include_management_tools: true
+          register: dc01_feat
+
+        - name: Record dc01 features installed
+          ansible.builtin.set_fact:
+            dc01_features_installed: true
+            extra_features_reboot: "{{ dc01_feat.reboot_required | default(false) }}"
+
+    - name: Ex01 Exchange Windows features before the Defender reboot
+      tags: [ex01]
+      when: inventory_hostname == 'ex01' and not hostvars['localhost'].winsrv_failures | default([])
+      block:
+        - name: Exchange Windows features
+          ansible.builtin.include_role:
+            name: exchange
+            tasks_from: features
+            apply:
+              tags: [ex01]
+
+        - name: Share the Defender reboot with Exchange features
+          ansible.builtin.set_fact:
+            extra_features_reboot: "{{ ex_features_reboot | default(false) }}"
+
+    - name: Defender off (shares one reboot with features installed above)
       tags: [always, defender]
       when: inventory_hostname != 'localhost' and not hostvars['localhost'].winsrv_failures | default([])
       ansible.builtin.include_tasks:
@@ -148,17 +226,22 @@
         apply:
           tags: [always, defender]
 
-- name: Dc01 (AD DS, DNS, time, accounts)
-  hosts: localhost:dc01
-  gather_facts: false
-  tasks:
-    - name: Dc01 role
+    - name: Dc01 role (AD promotion, DNS, time, users, shares, intranet, GPO)
       tags: [dc01]
       when: inventory_hostname == 'dc01' and not hostvars['localhost'].winsrv_failures | default([])
       ansible.builtin.include_role:
         name: dc01
         apply:
           tags: [dc01]
+
+    - name: Ex01 prerequisites (VC++ 2012/2013, IIS URL Rewrite, UCMA 4.0) while dc01 builds AD
+      tags: [ex01]
+      when: inventory_hostname == 'ex01' and not hostvars['localhost'].winsrv_failures | default([])
+      ansible.builtin.include_role:
+        name: exchange
+        tasks_from: prereqs
+        apply:
+          tags: [ex01]
 
 - name: Ex01 (domain member, Exchange SE trial, mailboxes, range-only transport)
   hosts: localhost:ex01
@@ -168,7 +251,7 @@
       tags: [ex01, mailboxes, mail-boundary]
       when: >-
         inventory_hostname == 'ex01' and not hostvars['localhost'].winsrv_failures | default([])
-        and (hostvars['dc01'].dc01_done | default(false) or not winsrv_dc01_ran)
+        and ((hostvars['dc01'] | default({})).dc01_done | default(false) or not winsrv_dc01_ran)
       ansible.builtin.include_role:
         name: exchange
         apply:
@@ -183,29 +266,34 @@
         apply:
           tags: [always]
 
-- name: Servers closed, EWS secret for the controller, verdict
-  hosts: localhost
+- name: Close bring-up access on both servers in parallel
+  hosts: winsrv_ctl
+  connection: local
   gather_facts: false
+  strategy: free
+  tags: [always]
   tasks:
     - name: WinRM off on both, ex01's local Administrator disabled (guest agent), else the server is stopped
-      tags: [always]
+      when: bringup_teardown | bool and (vm_started | default(false))
       ansible.builtin.include_tasks:
         file: tasks/persona-teardown.yml
         apply:
           tags: [always]
-      loop:
-        - { user: dc01, vmid: "{{ srv01_vmid }}", ip: "{{ srv01_ip }}", local_admin: "" }
-        - { user: ex01, vmid: "{{ ex01_vmid }}", ip: "{{ ex01_ip }}", local_admin: Administrator }
-      loop_control:
-        loop_var: p
-        label: "{{ p.user }}"
       vars:
-        range_admin_user: "{{ p.local_admin }}"
-      when: bringup_teardown | bool and (p.vmid | int) in winsrv_started | default([])
+        p:
+          user: "{{ s.host }}"
+          vmid: "{{ s.vmid }}"
+          ip: "{{ s.ip }}"
+        range_admin_user: "{{ 'Administrator' if s.host == 'ex01' else '' }}"
 
+- name: EWS secret for the controller and verdict
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tags: [always]
+  tasks:
     - name: EWS from the node, impersonation limited to the noise scope
-      tags: [always]
-      when: hostvars['ex01'].exchange_checked | default(false)
+      when: (hostvars['ex01'] | default({})).exchange_checked | default(false)
       ansible.builtin.command:
         argv: [curl, -sS, -K, "-", --cacert, "{{ range_tls_ca }}", -H, "Content-Type: text/xml; charset=utf-8",
                --data-binary, "{{ ews_probe }}", "https://{{ ex01_ip }}/EWS/Exchange.asmx"]
@@ -221,7 +309,7 @@
           <m:FolderIds><t:DistinguishedFolderId Id="inbox"/></m:FolderIds></m:GetFolder></soap:Body></soap:Envelope>
       loop:
         - { mailbox: "{{ people[0].user }}@{{ mail_domain }}", want: "<m:ResponseCode>NoError</m:ResponseCode>" }
-        - { mailbox: "{{ hostvars['ex01'].boundary.result.outside | default('') }}", want: ErrorImpersonateUserDenied }
+        - { mailbox: "{{ (hostvars['ex01'] | default({})).boundary.result.outside | default('') }}", want: ErrorImpersonateUserDenied }
       loop_control:
         label: "{{ item.mailbox }}"
       register: ews_probe_out
@@ -230,8 +318,7 @@
       no_log: true
 
     - name: EWS service password for the controller (root only), only after this run's checks and probe
-      tags: [always]
-      when: hostvars['ex01'].exchange_checked | default(false) and ews_probe_out is succeeded
+      when: (hostvars['ex01'] | default({})).exchange_checked | default(false) and ews_probe_out is succeeded
       ansible.builtin.copy:
         dest: "{{ ews_password_file }}"
         content: "{{ ews_password }}\n"
@@ -239,15 +326,16 @@
       no_log: true
 
     - name: Both servers provisioned and closed
-      tags: [always]
+      vars:
+        closed_failures: "{{ groups['winsrv_ctl'] | default([]) | map('extract', hostvars) | map(attribute='closed_failures', default=[]) | flatten | list }}"
       ansible.builtin.assert:
         that:
           - winsrv_failures | default([]) | length == 0
-          - hostvars['dc01'].dc01_done | default(false) or not winsrv_dc01_ran
-          - hostvars['ex01'].exchange_done | default(false) or not winsrv_ex01_ran
-          - hostvars['ex01'].exchange_checked | default(false)
-          - closed_failures | default([]) | length == 0
+          - (hostvars['dc01'] | default({})).dc01_done | default(false) or not winsrv_dc01_ran
+          - (hostvars['ex01'] | default({})).exchange_done | default(false) or not winsrv_ex01_ran
+          - (hostvars['ex01'] | default({})).exchange_checked | default(false)
+          - closed_failures | length == 0
         fail_msg: >-
-          range servers incomplete: {{ winsrv_failures | default([]) }}; dc01 {{ 'done' if hostvars['dc01'].dc01_done | default(false) else 'failed' }},
-          ex01 {{ 'done' if hostvars['ex01'].exchange_done | default(false) else 'failed' }}; not closed (stopped):
-          {{ closed_failures | default([]) }}
+          range servers incomplete: {{ winsrv_failures | default([]) }}; dc01 {{ 'done' if (hostvars['dc01'] | default({})).dc01_done | default(false) else 'failed' }},
+          ex01 {{ 'done' if (hostvars['ex01'] | default({})).exchange_done | default(false) else 'failed' }}; not closed (stopped):
+          {{ closed_failures }}

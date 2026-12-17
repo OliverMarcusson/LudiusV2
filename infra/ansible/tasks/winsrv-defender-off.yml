@@ -5,13 +5,13 @@
     state: absent
   register: defender_feature
 
-- name: Reboot for the Defender removal (bounded; ex01 until Exchange's services run)
+- name: Reboot for the Defender removal (and any features installed before it; ex01 waits for Exchange if installed)
   ansible.windows.win_reboot:
     reboot_timeout: 1200
     test_command: >-
       if ((Get-Service MSExchangeIS, MSExchangeTransport, MSExchangeFrontEndTransport -ErrorAction SilentlyContinue |
       Where-Object Status -ne Running)) { throw 'Exchange services not running yet' }
-  when: defender_feature.reboot_required
+  when: defender_feature.reboot_required or (extra_features_reboot | default(false))
 
 - name: Defender gone (no WinDefend service, feature not installed)
   ansible.windows.win_powershell:

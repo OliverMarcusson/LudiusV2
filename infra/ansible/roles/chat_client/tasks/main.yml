@@ -1,54 +1,104 @@
 ---
 # Chat sign-in without AD: the persona trusts chat01's CA, holds its own client certificate (CN = account) and Edge
 # presents it to the chat without asking. The chat's name comes from the hosts file, not the range DNS.
-- name: Chat CA and the persona's certificate on the clone
-  ansible.windows.win_copy:
-    src: "{{ chat_pki_dir }}/{{ item }}"
-    dest: C:\Windows\Temp\{{ item }}
-  loop: [ca.crt, "{{ persona }}.p12"]
+- name: Read chat CA on controller
+  ansible.builtin.slurp:
+    src: "{{ chat_pki_dir }}/ca.crt"
+  delegate_to: localhost
+  register: chat_ca_slurp
 
-- name: Trust the chat CA
-  ansible.windows.win_certificate_store:
-    path: C:\Windows\Temp\ca.crt
-    store_location: LocalMachine
-    store_name: Root
-
-- name: The persona may read its own certificate file (Windows\Temp is private to the writer)
-  ansible.windows.win_acl:
-    path: C:\Windows\Temp\{{ persona }}.p12
-    user: "{{ domain_netbios }}\\{{ persona }}"
-    rights: Read
-    type: allow
-    state: present
-
-- name: The persona's client certificate in its own store (Edge reads CurrentUser\My)
-  ansible.windows.win_certificate_store:
-    path: C:\Windows\Temp\{{ persona }}.p12
-    store_location: CurrentUser
-    store_name: My
-    key_storage: user
-    key_exportable: false
-  become: true
-  become_method: ansible.builtin.runas
-  become_user: "{{ domain_netbios }}\\{{ persona }}"
-  vars:
-    ansible_become_password: "{{ persona }}{{ user_password_suffix }}"
+- name: Read persona client certificate on controller
+  ansible.builtin.slurp:
+    src: "{{ chat_pki_dir }}/{{ persona }}.p12"
+  delegate_to: localhost
+  register: chat_p12_slurp
   no_log: true
 
-- name: No certificate key left in Temp
-  ansible.windows.win_file:
-    path: C:\Windows\Temp\{{ persona }}.p12
-    state: absent
+- name: Trust chat CA, hosts entry, Edge auto-select policy, and persona client certificate
+  block:
+    - name: Trust chat CA, update hosts, set Edge policy, and stage persona certificate
+      ansible.windows.win_powershell:
+        script: |
+          param($caB64, $p12B64, $p12Path, $account, $chatHost, $chatIp)
+          $ErrorActionPreference = 'Stop'
+          $Ansible.Changed = $false
 
-- name: Chat name in the hosts file
-  community.windows.win_hosts:
-    canonical_name: "{{ chat_host }}"
-    ip_address: "{{ chat01_ip }}"
-    state: present
+          # Trust chat CA in LocalMachine\Root
+          $caBytes = [Convert]::FromBase64String($caB64)
+          $caCert = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2 (,$caBytes)
+          $store = New-Object System.Security.Cryptography.X509Certificates.X509Store('Root', 'LocalMachine')
+          $store.Open('ReadWrite')
+          try {
+            if (-not ($store.Certificates | Where-Object Thumbprint -eq $caCert.Thumbprint)) {
+              $store.Add($caCert)
+              $Ansible.Changed = $true
+            }
+          } finally { $store.Close() }
 
-- name: Edge presents the chat certificate without asking (local policy)
-  ansible.windows.win_regedit:
-    path: HKLM:\SOFTWARE\Policies\Microsoft\Edge\AutoSelectCertificateForUrls
-    name: "1"
-    data: '{"pattern":"https://{{ chat_host }}","filter":{"ISSUER":{"CN":"Ludius chat CA"}}}'
-    type: string
+          # Chat name in the hosts file
+          $hostsFile = "$env:SystemRoot\System32\drivers\etc\hosts"
+          $lines = if (Test-Path $hostsFile) { @(Get-Content $hostsFile) } else { @() }
+          $escapedHost = [regex]::Escape($chatHost)
+          $wantLine = "$chatIp`t$chatHost"
+          $existing = @($lines | Where-Object { $_ -match "^\s*[^#]\S*\s+.*\b$escapedHost\b" })
+          if ($existing.Count -ne 1 -or $existing[0].Trim() -notmatch ("^" + [regex]::Escape($chatIp) + "\s+" + $escapedHost + "$")) {
+            $filtered = @($lines | Where-Object { $_ -notmatch "^\s*[^#]\S*\s+.*\b$escapedHost\b" })
+            $filtered += $wantLine
+            [IO.File]::WriteAllLines($hostsFile, $filtered)
+            $Ansible.Changed = $true
+          }
+
+          # Edge presents the chat certificate without asking (local policy)
+          $edgeKey = 'HKLM:\SOFTWARE\Policies\Microsoft\Edge\AutoSelectCertificateForUrls'
+          $edgeVal = "{`"pattern`":`"https://$chatHost`",`"filter`":{`"ISSUER`":{`"CN`":`"Ludius chat CA`"}}}"
+          if (-not (Test-Path $edgeKey)) { New-Item $edgeKey -Force | Out-Null }
+          if ((Get-ItemProperty $edgeKey -Name '1' -ErrorAction SilentlyContinue).'1' -ne $edgeVal) {
+            Set-ItemProperty $edgeKey -Name '1' -Value $edgeVal -Type String
+            $Ansible.Changed = $true
+          }
+
+          # Stage persona's client certificate with Read ACL for the persona (cleaned up in always)
+          [IO.File]::WriteAllBytes($p12Path, [Convert]::FromBase64String($p12B64))
+          $acl = Get-Acl $p12Path
+          $rule = New-Object System.Security.AccessControl.FileSystemAccessRule($account, 'Read', 'Allow')
+          $acl.AddAccessRule($rule)
+          Set-Acl $p12Path $acl
+        parameters:
+          caB64: "{{ chat_ca_slurp.content }}"
+          p12B64: "{{ chat_p12_slurp.content }}"
+          p12Path: "C:\\Windows\\Temp\\{{ persona }}.p12"
+          account: "{{ domain_netbios }}\\{{ persona }}"
+          chatHost: "{{ chat_host }}"
+          chatIp: "{{ chat01_ip }}"
+      no_log: true
+
+    - name: The persona's client certificate in its own store (Edge reads CurrentUser\My)
+      ansible.windows.win_powershell:
+        script: |
+          param($p12Path)
+          $ErrorActionPreference = 'Stop'
+          $Ansible.Changed = $false
+          $flags = [System.Security.Cryptography.X509Certificates.X509KeyStorageFlags]::UserKeySet -bor
+                   [System.Security.Cryptography.X509Certificates.X509KeyStorageFlags]::PersistKeySet
+          $cert = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2($p12Path, '', $flags)
+          $store = New-Object System.Security.Cryptography.X509Certificates.X509Store('My', 'CurrentUser')
+          $store.Open('ReadWrite')
+          try {
+            if (-not ($store.Certificates | Where-Object Thumbprint -eq $cert.Thumbprint)) {
+              $store.Add($cert)
+              $Ansible.Changed = $true
+            }
+          } finally { $store.Close() }
+        parameters:
+          p12Path: "C:\\Windows\\Temp\\{{ persona }}.p12"
+      become: true
+      become_method: ansible.builtin.runas
+      become_user: "{{ domain_netbios }}\\{{ persona }}"
+      vars:
+        ansible_become_password: "{{ persona }}{{ user_password_suffix }}"
+      no_log: true
+  always:
+    - name: No certificate key left in Temp
+      ansible.windows.win_file:
+        path: C:\Windows\Temp\{{ persona }}.p12
+        state: absent

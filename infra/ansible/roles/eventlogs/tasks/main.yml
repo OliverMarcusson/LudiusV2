@@ -1,9 +1,23 @@
 ---
 - name: Event log sizes
-  community.windows.win_eventlog:
-    name: "{{ item.name }}"
-    maximum_size: "{{ item.size }}"
-  loop:
-    - { name: Security, size: 1024MB }
-    - { name: System, size: 256MB }
-    - { name: Application, size: 256MB }
+  ansible.windows.win_powershell:
+    script: |
+      $ErrorActionPreference = 'Stop'
+      $Ansible.Changed = $false
+      $logs = [ordered]@{
+        Security    = [int64]1024 * 1MB
+        System      = [int64]256 * 1MB
+        Application = [int64]256 * 1MB
+      }
+      foreach ($name in $logs.Keys) {
+        $cfg = New-Object System.Diagnostics.Eventing.Reader.EventLogConfiguration($name)
+        try {
+          if ($cfg.MaximumSizeInBytes -ne $logs[$name]) {
+            $cfg.MaximumSizeInBytes = $logs[$name]
+            $cfg.SaveChanges()
+            $Ansible.Changed = $true
+          }
+        } finally {
+          $cfg.Dispose()
+        }
+      }

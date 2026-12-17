@@ -77,12 +77,14 @@
   ansible.builtin.apt:
     name: [dnsmasq, iptables, xorriso, nmap, ldap-utils, smbclient, dnsutils]  # the last four: ludius setup discover
     update_cache: true
+    cache_valid_time: 3600
 
 - name: Packages for deploying into an existing range (no dnsmasq, it would answer on the range bridge)
   tags: [adopt-host]
   ansible.builtin.apt:
     name: [iptables, nmap, ldap-utils, smbclient, dnsutils]
     update_cache: true
+    cache_valid_time: 3600
 
 - name: Network config includes interfaces.d
   tags: [range-host]
@@ -100,21 +102,23 @@
   tags: [bridges, range-host]
   ansible.builtin.shell: |
     set -u
-    b={{ item }}
-    grep -qsE "^\s*iface\s+$b(\s|$)" /etc/network/interfaces.d/ludius && exit 0
-    # ifquery follows every source/source-directory line, wherever the node keeps its config
-    defined=$(ifquery --list --all) || { echo "ifquery failed: can't tell which bridges the node defines"; exit 1; }
-    if grep -qx "$b" <<<"$defined"; then
-      echo "$b is defined in the node's network config; pick another bridge in the range spec"; exit 1
-    fi
-    if ip link show "$b" >/dev/null 2>&1; then echo "$b exists on the node; pick another bridge in the range spec"; exit 1; fi
+    defined=""
+    for b in {{ ([range_bridge, build_bridge] + (extra_range_bridges | map(attribute='bridge') | list)) | map('quote') | join(' ') }}; do
+      grep -qsE "^\s*iface\s+$b(\s|$)" /etc/network/interfaces.d/ludius && continue
+      if [ -z "$defined" ]; then
+        defined=$(ifquery --list --all) || { echo "ifquery failed: can't tell which bridges the node defines"; exit 1; }
+      fi
+      if grep -qx "$b" <<<"$defined"; then
+        echo "$b is defined in the node's network config; pick another bridge in the range spec"; exit 1
+      fi
+      if ip link show "$b" >/dev/null 2>&1; then echo "$b exists on the node; pick another bridge in the range spec"; exit 1; fi
+    done
     exit 0
   args:
     executable: /bin/bash
   environment:
     PATH: /usr/sbin:/usr/bin:/sbin:/bin  # ifquery is system Python, like ifreload below
   changed_when: false
-  loop: "{{ [range_bridge, build_bridge] + extra_range_bridges | map(attribute='bridge') | list }}"
 
 - name: Range and build bridges
   tags: [bridges, range-host]
@@ -179,20 +183,33 @@
   when: storage not in pvesm.stdout
   changed_when: true
 
-- name: Virtio-win ISO
+- name: Download virtio-win ISOs in parallel
   tags: [range-host, adopt-host]
   ansible.builtin.get_url:
-    url: "{{ virtio_win_iso_url }}"
-    dest: /var/lib/vz/template/iso/virtio-win.iso
+    url: "{{ item.url }}"
+    dest: "{{ item.dest }}"
+    checksum: "{{ item.checksum | default(omit) }}"
     mode: "0644"
+  loop:
+    - { url: "{{ virtio_win_iso_url }}", dest: /var/lib/vz/template/iso/virtio-win.iso }
+    - { url: "{{ golden_virtio_iso_url }}", dest: "/var/lib/vz/template/iso/{{ golden_virtio_iso_url | basename }}", checksum: "sha256:{{ golden_virtio_iso_sha256 }}" }
+  loop_control:
+    label: "{{ item.dest | basename }}"
+  async: 3600
+  poll: 0
+  register: virtio_dl
 
-- name: Virtio-win ISO with viosock (golden image, infra/packer)
+- name: Wait for virtio-win ISO downloads
   tags: [range-host, adopt-host]
-  ansible.builtin.get_url:
-    url: "{{ golden_virtio_iso_url }}"
-    dest: /var/lib/vz/template/iso/{{ golden_virtio_iso_url | basename }}
-    checksum: sha256:{{ golden_virtio_iso_sha256 }}
-    mode: "0644"
+  ansible.builtin.async_status:
+    jid: "{{ item.ansible_job_id }}"
+  loop: "{{ virtio_dl.results }}"
+  loop_control:
+    label: "{{ item.item.dest | basename }}"
+  register: virtio_dl_wait
+  until: virtio_dl_wait is finished
+  retries: 720
+  delay: 5
 
 - name: Windows ISO present
   tags: [range-host]

@@ -6,8 +6,8 @@
         argv: [qm, guest, exec, "{{ p.vmid }}", --timeout, "120", --, powershell.exe, -NoProfile, -NonInteractive,
                -EncodedCommand, "{{ lookup('ansible.builtin.template', 'teardown.ps1.j2') | b64encode(encoding='utf-16-le') }}"]
       register: down
-      retries: 3
-      delay: 20
+      retries: 10
+      delay: 5
       until: down.rc == 0 and (down.stdout | from_json).exitcode | default(1) == 0
       changed_when: true
 

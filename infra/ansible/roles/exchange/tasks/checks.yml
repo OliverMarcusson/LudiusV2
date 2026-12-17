@@ -45,7 +45,7 @@
       [IO.File]::WriteAllText((Join-Path $pickup "ludius-probe.eml"), $eml)
       $deadline = (Get-Date).AddMinutes(5)
       do {
-        Start-Sleep 10
+        Start-Sleep 2
         $ev = @(Get-MessageTrackingLog -Start (Get-Date).AddMinutes(-15) -ResultSize Unlimited -ErrorAction SilentlyContinue | Where-Object MessageId -eq $id)
       } until (($ev.EventId -contains 'FAIL') -or (Get-Date) -gt $deadline)
       if ($ev.EventId -notcontains 'FAIL') { throw "probe not rejected: $($ev.EventId -join ',')" }

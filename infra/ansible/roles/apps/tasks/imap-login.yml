@@ -18,8 +18,8 @@
   become: true
   register: imap_login
   changed_when: false
-  retries: 18
-  delay: 10
+  retries: 60
+  delay: 3
   until: imap_login.stdout is search(imap_login_re)
   failed_when: false
   vars:

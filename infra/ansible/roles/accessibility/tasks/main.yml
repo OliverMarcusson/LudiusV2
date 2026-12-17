@@ -12,14 +12,13 @@
     arguments: ADDLOCAL=FeatureMain,FeatureEnvironment,FeatureJavaHome,FeatureOracleJavaSoft
     state: present
 
-- name: Access Bridge DLL under JAVA_HOME
+- name: Access Bridge DLL under JAVA_HOME and remove the installer
   ansible.windows.win_powershell:
     script: |
       $Ansible.Changed = $false
+      if (Test-Path C:\Windows\Temp\temurin.msi) {
+        Remove-Item C:\Windows\Temp\temurin.msi -Force
+        $Ansible.Changed = $true
+      }
       $j = [Environment]::GetEnvironmentVariable('JAVA_HOME', 'Machine')
       if (-not ($j -and (Test-Path "$j\bin\WindowsAccessBridge-64.dll"))) { throw "no Access Bridge under JAVA_HOME=$j" }
-
-- name: Remove the installer
-  ansible.windows.win_file:
-    path: C:\Windows\Temp\temurin.msi
-    state: absent

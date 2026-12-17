@@ -52,7 +52,7 @@
             $deadline = (Get-Date).AddMinutes(3)
             while (-not (Get-ImapAccount $account $profiles)) {
               if ((Get-Date) -gt $deadline) { throw 'Outlook did not create the IMAP account from the PRF' }
-              Start-Sleep 5
+              Start-Sleep 2
             }
           } finally {
             Get-Process outlook -ErrorAction SilentlyContinue | Stop-Process -Force

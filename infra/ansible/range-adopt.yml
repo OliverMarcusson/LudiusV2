@@ -28,19 +28,21 @@
           - python3
           - -c
           - |
-            import json, socket, subprocess, sys
+            import concurrent.futures, json, socket, subprocess, sys
             net, pool, ps = sys.argv[1], sys.argv[2], json.loads(sys.argv[3])
             run = lambda *a: json.loads(subprocess.check_output(a))
-            vms, node, out = run('pvesh', 'get', '/cluster/resources', '--type', 'vm', '--output-format', 'json'), socket.gethostname(), []
-            for p in ps:
+            vms, node = run('pvesh', 'get', '/cluster/resources', '--type', 'vm', '--output-format', 'json'), socket.gethostname()
+            def resolve_one(p):
                 m = [v for v in vms if v.get('name') == p['vm'] and v.get('node') == node and not v.get('template')]
-                if len(m) != 1: sys.exit(f"{p['vm']}: not exactly one VM of that name on {node}")
-                if m[0].get('pool') != pool: sys.exit(f"{p['vm']}: not in pool {pool} (setup's agent step adds it)")
+                if len(m) != 1: raise SystemExit(f"{p['vm']}: not exactly one VM of that name on {node}")
+                if m[0].get('pool') != pool: raise SystemExit(f"{p['vm']}: not in pool {pool} (setup's agent step adds it)")
                 vid = m[0]['vmid']
                 ips = [a['ip-address'] for i in run('qm', 'guest', 'cmd', str(vid), 'network-get-interfaces')
                        for a in i.get('ip-addresses', []) if a.get('ip-address-type') == 'ipv4' and a['ip-address'].startswith(net + '.')]
-                if len(ips) != 1: sys.exit(f"{p['vm']}: {len(ips)} addresses in {net}.0/24, one expected")
-                out.append(dict(p, vmid=vid, ip=ips[0], computer_name=run('qm', 'guest', 'cmd', str(vid), 'get-host-name')['host-name']))
+                if len(ips) != 1: raise SystemExit(f"{p['vm']}: {len(ips)} addresses in {net}.0/24, one expected")
+                return dict(p, vmid=vid, ip=ips[0], computer_name=run('qm', 'guest', 'cmd', str(vid), 'get-host-name')['host-name'])
+            with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, len(ps))) as ex:
+                out = list(ex.map(resolve_one, ps))
             print(json.dumps(out))
           - "{{ range_net }}"
           - "{{ range_pool }}"
@@ -52,6 +54,26 @@
       ansible.builtin.set_fact:
         adopted: "{{ resolved.stdout | from_json }}"
 
+    - name: Register per-desktop local workers for parallel Proxmox operations
+      ansible.builtin.add_host:
+        name: "ctl-{{ p.user }}"
+        groups: adopt_ctl
+        ansible_connection: local
+        ansible_python_interpreter: "{{ ansible_playbook_python }}"
+        p: "{{ p }}"
+        virtio_iso: "{{ virtio_iso }}"
+      loop: "{{ adopted }}"
+      loop_control:
+        loop_var: p
+        label: "{{ p.vm }} {{ p.vmid }}"
+
+- name: Prepare hardware, attach virtio-win ISO and bootstrap adopted desktops in parallel
+  hosts: adopt_ctl
+  connection: local
+  gather_facts: false
+  strategy: free
+  tags: [always]
+  tasks:
     # The observer reports over vsock (guest CID = VM id, the host agent checks it) and Ludius drives a fixed
     # 1920x1080 display, as on a range it builds. Both are VM hardware: they take effect with a power cycle.
     - name: Vsock device and fixed display in the running config (power cycle when they are added)
@@ -70,10 +92,6 @@
         executable: /bin/bash
       register: hw
       changed_when: "'cycled' in hw.stdout"
-      loop: "{{ adopted }}"
-      loop_control:
-        loop_var: p
-        label: "{{ p.vm }}"
 
     # After the power cycle: Proxmox queues scsi5 into the boot order, and a cycle would make it a boot device it
     # then refuses to unplug; the queued boot change is reverted at once.
@@ -92,27 +110,48 @@
         executable: /bin/bash
       register: iso
       changed_when: "'attached' in iso.stdout"
-      loop: "{{ adopted }}"
-      loop_control:
-        loop_var: p
-        label: "{{ p.vm }}"
 
     # A bootstrap that fails half-way may have opened bring-up access: the failure is recorded instead of failing
-    # localhost, so the last play still closes it on every desktop.
+    # the play, so the last play still closes it on every desktop.
     - name: Bring-up admin and WinRM through the guest agent (the desktop's own network settings are kept)
       block:
-        - name: Bootstrap each desktop
+        - name: Bootstrap this desktop
           ansible.builtin.include_tasks: tasks/persona-bootstrap.yml
           vars:
             bootstrap_network: false
-          loop: "{{ adopted }}"
-          loop_control:
-            loop_var: p
-            label: "{{ p.vm }} {{ p.vmid }}"
       rescue:
         - name: Record the failure (teardown still runs for every desktop)
           ansible.builtin.set_fact:
-            bringup_failures: "{{ bringup_failures | default([]) + ['bootstrap: ' ~ (ansible_failed_result.msg | default('failed'))] }}"
+            ctl_bringup_failure: "bootstrap {{ p.vm }} ({{ p.vmid }}): {{ ansible_failed_result.msg | default('failed') }}"
+
+- name: Register bootstrapped desktops in WinRM inventory
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tags: [always]
+  tasks:
+    - name: Collect per-desktop bootstrap failures
+      ansible.builtin.set_fact:
+        bringup_failures: >-
+          {{ groups['adopt_ctl'] | default([]) | map('extract', hostvars)
+             | selectattr('ctl_bringup_failure', 'defined') | map(attribute='ctl_bringup_failure') | list }}
+
+    - name: Add bootstrapped desktops to inventory
+      ansible.builtin.add_host:
+        name: "ludius-{{ item.p.user }}"
+        groups: personas
+        ansible_host: "{{ item.p.ip }}"
+        persona: "{{ item.p.user }}"
+        computer_name: "{{ item.p.computer_name | default('WS-' ~ item.p.user | upper ~ '01') }}"
+        ansible_user: "{{ range_admin_user }}"
+        ansible_password: "{{ range_admin_password }}"
+        ansible_connection: winrm
+        ansible_winrm_transport: ntlm
+        ansible_port: 5985
+      loop: "{{ groups['adopt_ctl'] | default([]) | map('extract', hostvars) | selectattr('bootstrap_ok', 'defined') | selectattr('bootstrap_ok') | list }}"
+      loop_control:
+        label: "{{ item.p.vm }} {{ item.p.user }}"
+      no_log: true
 
 - name: Persona accounts in the adopted AD
   hosts: personas
@@ -206,30 +245,46 @@
               Get-ManagementScope, New-ManagementScope, Set-ManagementScope,
               Get-ManagementRoleAssignment, New-ManagementRoleAssignment, Remove-ManagementRoleAssignment | Out-Null
             $ou = "$domain/Ludius"
+            $ouUsers = @{}
+            foreach ($x in @(Get-User -OrganizationalUnit $ou -ResultSize Unlimited)) { $ouUsers[$x.SamAccountName.ToLower()] = $x }
+            $ouMailboxes = @{}
+            foreach ($x in @(Get-Mailbox -OrganizationalUnit $ou -ResultSize Unlimited)) { $ouMailboxes[$x.SamAccountName.ToLower()] = $x }
+            $addrMap = @{}
             foreach ($u in $people) {
-              $usr = Get-User "$u@$domain"
+              $ul = $u.ToLower()
+              $usr = if ($ouUsers.ContainsKey($ul)) { $ouUsers[$ul] } else { Get-User "$u@$domain" }
               if ("$($usr.OrganizationalUnit)" -ne $ou) { throw "$u is in $($usr.OrganizationalUnit), not OU Ludius: refusing to touch it" }
-              if ("$($usr.RecipientTypeDetails)" -ne 'UserMailbox') { Enable-Mailbox "$u@$domain" | Out-Null; $Ansible.Changed = $true }
-              $m = Get-Mailbox "$u@$domain"
+              $m = $ouMailboxes[$ul]
+              if ("$($usr.RecipientTypeDetails)" -ne 'UserMailbox') {
+                $m = Enable-Mailbox "$u@$domain"
+                $Ansible.Changed = $true
+              } elseif (-not $m) {
+                $m = Get-Mailbox "$u@$domain"
+              }
               if ($m.CustomAttribute1 -ne $marker) { Set-Mailbox "$u@$domain" -CustomAttribute1 $marker; $Ansible.Changed = $true }
+              $addrMap[$ul] = "$($m.PrimarySmtpAddress)".ToLower()
             }
-            Get-Mailbox -OrganizationalUnit $ou -ResultSize Unlimited | Where-Object { $_.CustomAttribute1 -eq $marker -and $_.SamAccountName -notin $people } |
-              ForEach-Object { Set-Mailbox $_.Identity -CustomAttribute1 $null; $Ansible.Changed = $true }
+            $peopleLower = @($people | ForEach-Object { $_.ToLower() })
+            foreach ($m in $ouMailboxes.Values) {
+              if ($m.CustomAttribute1 -eq $marker -and $m.SamAccountName.ToLower() -notin $peopleLower) {
+                Set-Mailbox $m.Identity -CustomAttribute1 $null; $Ansible.Changed = $true
+              }
+            }
             $scope, $filter = 'Ludius noise mailboxes', "CustomAttribute1 -eq '$marker'"
             $sc = Get-ManagementScope $scope -ErrorAction SilentlyContinue
             if (-not $sc) { New-ManagementScope $scope -RecipientRoot $ou -RecipientRestrictionFilter $filter | Out-Null; $Ansible.Changed = $true }
             elseif ($sc.RecipientFilter -ne $filter -or "$($sc.RecipientRoot)" -ne $ou) {
               Set-ManagementScope $scope -RecipientRoot $ou -RecipientRestrictionFilter $filter; $Ansible.Changed = $true
             }
-            Get-ManagementRoleAssignment -RoleAssignee $svc -Role ApplicationImpersonation -ErrorAction SilentlyContinue |
-              Where-Object CustomRecipientWriteScope -ne $scope |
+            $assignments = @(Get-ManagementRoleAssignment -RoleAssignee $svc -Role ApplicationImpersonation -ErrorAction SilentlyContinue)
+            $assignments | Where-Object CustomRecipientWriteScope -ne $scope |
               ForEach-Object { Remove-ManagementRoleAssignment $_.Identity -Confirm:$false; $Ansible.Changed = $true }
-            if (-not (Get-ManagementRoleAssignment -RoleAssignee $svc -Role ApplicationImpersonation -ErrorAction SilentlyContinue)) {
+            if (-not ($assignments | Where-Object CustomRecipientWriteScope -eq $scope)) {
               New-ManagementRoleAssignment -Name 'Ludius EWS impersonation' -Role ApplicationImpersonation -User $svc -CustomRecipientWriteScope $scope | Out-Null
               $Ansible.Changed = $true
             }
             # the controller addresses personas as <account>@<mail domain>; the operator's address policy decides
-            $addr = @($people | ForEach-Object { "$((Get-Mailbox "$_@$domain").PrimarySmtpAddress)".ToLower() })
+            $addr = @($people | ForEach-Object { $addrMap[$_.ToLower()] })
             $md = ($addr[0] -split '@')[1]
             $bad = @(0..($people.Count - 1) | Where-Object { $addr[$_] -ne "$($people[$_])@$md".ToLower() })
             if ($bad.Count) { throw "persona addresses are not <account>@<one domain> ($($addr -join ', ')): the address policy for OU Ludius has to give alias@domain" }
@@ -257,45 +312,37 @@
 - name: Persona desktops
   hosts: personas
   gather_facts: false
+  strategy: free
   vars:
     dc_admin_password: "{{ lookup('ansible.builtin.file', dc_admin_file) }}"
     range_ca: false
     base_defer_reboot: true # one reboot per desktop: the domain role's restart into the persona's session
   tasks:
-    - name: Office (Outlook, Word, Excel) is installed; on an existing range it is the operator's
+    - name: Pre-flight checks (Office installed, Exchange gateway/TLS when mail_adopt, domain NetBIOS name)
       ansible.windows.win_powershell:
         script: |
+          param($domain, [bool]$checkEws, $url)
           $Ansible.Changed = $false
           $miss = 'OUTLOOK.EXE', 'WINWORD.EXE', 'EXCEL.EXE' | Where-Object { -not (Test-Path "C:\Program Files\Microsoft Office\root\Office16\$_") }
           if ($miss) { throw "Office 2016 or later (64-bit, Click-to-Run) is missing here: $($miss -join ', '). Install it, then run apply again" }
-
-    - name: This desktop has a default gateway and trusts the Exchange certificate (both the operator's on an existing range)
-      when: mail_adopt | default(false) | bool
-      ansible.windows.win_powershell:
-        script: |
-          param($url)
-          $Ansible.Changed = $false
-          if (-not (Get-NetRoute -DestinationPrefix 0.0.0.0/0 -ErrorAction SilentlyContinue)) {
-            throw 'no default gateway on this desktop: Outlook then counts itself offline and will not open Exchange'
+          if ($checkEws) {
+            if (-not (Get-NetRoute -DestinationPrefix 0.0.0.0/0 -ErrorAction SilentlyContinue)) {
+              throw 'no default gateway on this desktop: Outlook then counts itself offline and will not open Exchange'
+            }
+            try { Invoke-WebRequest $url -UseBasicParsing -TimeoutSec 20 | Out-Null }
+            catch [Net.WebException] {
+              if (-not $_.Exception.Response) {
+                throw "EWS $url unreachable or not trusted here ($($_.Exception.Message)): Outlook needs the server's certificate chain trusted on this desktop"
+              }
+            }
           }
-          try { Invoke-WebRequest $url -UseBasicParsing -TimeoutSec 20 | Out-Null }
-          catch [Net.WebException] {
-            if ($_.Exception.Response) { return } # 401: TLS held, the server asks for credentials
-            throw "EWS $url unreachable or not trusted here ($($_.Exception.Message)): Outlook needs the server's certificate chain trusted on this desktop"
-          }
-        parameters:
-          url: "{{ ews_url }}"
-
-    - name: The domain's NetBIOS name, from this member
-      ansible.windows.win_powershell:
-        script: |
-          param($domain)
-          $Ansible.Changed = $false
           $d = Get-CimInstance Win32_NTDomain | Where-Object DnsForestName -eq $domain | Select-Object -First 1
           if (-not $d) { throw "this desktop is not a member of $domain" }
           $d.DomainName
         parameters:
           domain: "{{ domain }}"
+          checkEws: "{{ mail_adopt | default(false) | bool }}"
+          url: "{{ ews_url | default('') }}"
       register: netbios
 
     - name: NetBIOS name
@@ -336,13 +383,18 @@
         script: |
           param($p)
           $Ansible.Changed = $false
-          $o = Get-Process uiprobe -IncludeUserName -ErrorAction SilentlyContinue | Where-Object UserName -eq $p
-          if (-not $o) { throw "no observer for $p yet" }
+          $deadline = (Get-Date).AddMinutes(5)
+          while ($true) {
+            $o = Get-Process uiprobe -IncludeUserName -ErrorAction SilentlyContinue | Where-Object UserName -eq $p
+            if ($o) { return }
+            if ((Get-Date) -gt $deadline) { throw "no observer for $p yet" }
+            Start-Sleep 2
+          }
         parameters:
           p: "{{ domain_netbios }}\\{{ persona }}"
       register: obs
-      retries: 20
-      delay: 15
+      retries: 3
+      delay: 5
       until: obs is succeeded
 
     # in the persona's session, which the autologon just opened
@@ -394,16 +446,15 @@
       ansible.builtin.set_fact:
         persona_done: true
 
-- name: Observer channel, bring-up access off, ISO detached, verdict
-  hosts: localhost
+- name: Close bring-up access, detach virtio-win ISO and observe in parallel
+  hosts: adopt_ctl
+  connection: local
   gather_facts: false
+  strategy: free
+  tags: [always]
   tasks:
     - name: Bring-up admin and WinRM off on every desktop (else the VM is stopped)
       ansible.builtin.include_tasks: tasks/persona-teardown.yml
-      loop: "{{ adopted }}"
-      loop_control:
-        loop_var: p
-        label: "{{ p.vm }} {{ p.vmid }}"
 
     # Eject first; Windows may still hold the drive (hot-unplug "still busy in guest"), then it comes out with a
     # power cycle. The observer check below runs after it, so it proves the channel on the final boot.
@@ -424,35 +475,38 @@
         ! qm config {{ p.vmid }} --current 1 | grep -q '^scsi5: '
       args:
         executable: /bin/bash
-      loop: "{{ adopted }}"
-      loop_control:
-        loop_var: p
-        label: "{{ p.vm }}"
       changed_when: true
 
     - name: Observe through the host agent
-      ansible.builtin.command: "{{ observer_check_cmd }} --vm {{ item.vm }} observe"
-      loop: "{{ adopted | selectattr('user', 'in', done_personas) | list }}"
-      loop_control:
-        label: "{{ item.user }} on {{ item.vm }}"
-      vars:
-        done_personas: "{{ groups['personas'] | default([]) | map('extract', hostvars) | selectattr('persona_done', 'defined') | map(attribute='persona') | list }}"
+      when: (hostvars['ludius-' ~ p.user] | default({})).persona_done | default(false)
+      ansible.builtin.command: "{{ observer_check_cmd }} --vm {{ p.vm }} observe"
       register: observed
-      retries: 20
-      delay: 15
+      retries: 100
+      delay: 3
       until: observed.rc == 0
       changed_when: false
       ignore_errors: true
 
+- name: Verdict
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tags: [always]
+  tasks:
     - name: Every persona came up, its observer answers, and bring-up access is closed
+      vars:
+        ctl_vars: "{{ groups['adopt_ctl'] | default([]) | map('extract', hostvars) | list }}"
+        closed_failures: "{{ ctl_vars | map(attribute='closed_failures', default=[]) | flatten | list }}"
+        failed_observers: >-
+          {{ ctl_vars | selectattr('observed', 'defined') | selectattr('observed.failed', 'defined') | selectattr('observed.failed') | map(attribute='p.user') | list }}
       ansible.builtin.assert:
         that:
-          - groups['personas'] | map('extract', hostvars) | selectattr('persona_done', 'defined') | list | length == adopted | length
-          - observed is not failed
-          - closed_failures | default([]) | length == 0
+          - groups['personas'] | default([]) | map('extract', hostvars) | selectattr('persona_done', 'defined') | list | length == adopted | length
+          - failed_observers | length == 0
+          - closed_failures | length == 0
           - bringup_failures | default([]) | length == 0
         fail_msg: >-
           adoption incomplete: {{ bringup_failures | default([]) }}; personas done
           {{ groups['personas'] | default([]) | map('extract', hostvars) | selectattr('persona_done', 'defined') | map(attribute='persona') | list }};
-          observer check {{ 'failed' if observed is failed else 'ok' }}; desktops stopped because they could not be closed:
-          {{ closed_failures | default([]) }}
+          observer check {{ 'failed (' ~ (failed_observers | join(', ')) ~ ')' if failed_observers else 'ok' }};
+          desktops stopped because they could not be closed: {{ closed_failures }}
