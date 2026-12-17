@@ -195,7 +195,7 @@ fn fit(decider: Option<&DecisionsClient>, d: &Day, eligible: &BTreeMap<String, T
     let mut questions = serde_json::Map::new();
     for (k, t) in eligible {
         questions.insert(
-            format!("t:{k}"),
+            format!("t_{k}"),
             serde_json::json!({
                 "type": "noul",
                 "instructions": format!("Would {} plausibly do this kind of task on {weekday} as part of their work, given their role and what is going on? Task: {}", p.name, t.about),
@@ -203,19 +203,21 @@ fn fit(decider: Option<&DecisionsClient>, d: &Day, eligible: &BTreeMap<String, T
             }),
         );
     }
+    let followup_keys: Vec<(String, String)> = followups.keys().enumerate().map(|(i, f)| (f.clone(), format!("f_{i}"))).collect();
     if !open.is_empty() {
         let criteria: serde_json::Map<String, serde_json::Value> = open.iter().map(|k| (k.clone(), eligible[k].about.clone().into())).collect();
-        for (f, about) in followups {
-            questions.insert(format!("f:{f}"), serde_json::json!({"type": "choice", "instructions": format!("Which task settles this follow-up best? {about}"), "criteria": criteria}));
+        for (f, qk) in &followup_keys {
+            let about = &followups[f];
+            questions.insert(qk.clone(), serde_json::json!({"type": "choice", "instructions": format!("Which task settles this follow-up best? {about}"), "criteria": criteria}));
         }
     }
     let tail: String = d.world.chars().rev().take(6000).collect::<Vec<_>>().into_iter().rev().collect();
     let answers = decider.ask(&serde_json::json!({"persona": who, "what happened so far": tail}), &serde_json::Value::Object(questions))?;
-    let weights = eligible.keys().map(|k| Ok((k.clone(), answers.noul(&format!("t:{k}"))?.max(0.02)))).collect::<Result<_>>()?;
+    let weights = eligible.keys().map(|k| Ok((k.clone(), answers.noul(&format!("t_{k}"))?.max(0.02)))).collect::<Result<_>>()?;
     let settle = if open.is_empty() {
         BTreeMap::new()
     } else {
-        followups.keys().filter_map(|f| answers.answers[format!("f:{f}")]["choice"].as_str().map(|c| (f.clone(), c.to_string()))).collect()
+        followup_keys.iter().filter_map(|(f, qk)| answers.answers[qk]["choice"].as_str().map(|c| (f.clone(), c.to_string()))).collect()
     };
     Ok((weights, settle))
 }

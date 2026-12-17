@@ -15,7 +15,7 @@ use std::path::PathBuf;
 use std::time::UNIX_EPOCH;
 
 const MODEL: &str = "qwen/qwen-image-2.1-turbo";
-const LOGO_MODEL: &str = "openai/gpt-image-1-mini";
+const LOGO_MODEL: &str = "openai/gpt-image-2.6-flare";
 
 pub fn routes() -> Router<App> {
     Router::new()

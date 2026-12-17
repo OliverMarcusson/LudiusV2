@@ -31,5 +31,5 @@ backend = "imap"                   # imap (Postfix + Dovecot) | grommunio (5 log
 
 [ai]
 # keys are files in /etc/ludius/secrets (LUDIUS_SECRETS), never the key itself
-planner = { provider = "openrouter", model = "deepseek/deepseek-v4.1-flash", key = "secret:openrouter" }
-decider = { provider = "openrouter", model = "liquid/d1.1", key = "secret:openrouter" }
+planner = { provider = "openrouter", model = "deepseek/deepseek-v4.1-flash-1214", key = "secret:openrouter" }
+decider = { provider = "openrouter", model = "liquid/d1.3", key = "secret:openrouter" }

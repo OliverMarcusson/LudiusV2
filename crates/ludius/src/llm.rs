@@ -9,7 +9,7 @@ use crate::calls;
 
 /// The default; LUDIUS_PLANNER_URL points the planner at another OpenAI-compatible endpoint.
 pub const ENDPOINT: &str = "https://openrouter.ai/api/v1/chat/completions";
-pub const DEFAULT_MODEL: &str = "deepseek/deepseek-v4.1-flash-1017";
+pub const DEFAULT_MODEL: &str = "deepseek/deepseek-v4.1-flash-1214";
 
 /// Model-level checks after serde's shape checks (pydantic validators).
 pub trait Check {
@@ -23,6 +23,11 @@ pub struct LlmClient {
     http: reqwest::blocking::Client,
     key: String,
     pub cost: Cell<f64>,
+    pub calls: Cell<usize>,
+    pub retries: Cell<usize>,
+    pub prompt_tokens: Cell<u64>,
+    pub completion_tokens: Cell<u64>,
+    pub reasoning_tokens: Cell<u64>,
 }
 
 fn strip_fence(t: &str) -> &str {
@@ -48,7 +53,17 @@ impl LlmClient {
             .timeout(Duration::from_secs(180))
             .redirect(reqwest::redirect::Policy::none())
             .build()?;
-        Ok(Self { model: model.unwrap_or(DEFAULT_MODEL).into(), http, key: api_key.into(), cost: Cell::new(0.0) })
+        Ok(Self {
+            model: model.unwrap_or(DEFAULT_MODEL).into(),
+            http,
+            key: api_key.into(),
+            cost: Cell::new(0.0),
+            calls: Cell::new(0),
+            retries: Cell::new(0),
+            prompt_tokens: Cell::new(0),
+            completion_tokens: Cell::new(0),
+            reasoning_tokens: Cell::new(0),
+        })
     }
 
     pub fn json<M: DeserializeOwned + Check>(&self, system: &str, user: &str, temperature: f64, attempts: usize) -> Result<M> {
@@ -63,6 +78,7 @@ impl LlmClient {
                 Ok(m) => return Ok(m),
                 Err(e) if attempt == attempts - 1 => bail!("invalid {}: {e}", std::any::type_name::<M>()),
                 Err(e) => {
+                    self.retries.set(self.retries.get() + 1);
                     messages.push(json!({"role": "assistant", "content": text}));
                     messages.push(json!({"role": "user", "content": format!("That did not validate: {e}\nSend the corrected JSON object.")}));
                 }
@@ -71,8 +87,25 @@ impl LlmClient {
         bail!("no attempts")
     }
 
+    fn request_body(&self, messages: &[Value], temperature: f64) -> Value {
+        let mut body = json!({
+            "model": self.model,
+            "messages": messages,
+            "temperature": temperature,
+            "response_format": {"type": "json_object"},
+            "usage": {"include": true},
+        });
+        let effort = std::env::var("LUDIUS_PLANNER_REASONING").unwrap_or_else(|_| "none".into());
+        let effort = effort.trim();
+        if !effort.is_empty() && !effort.eq_ignore_ascii_case("default") {
+            body["reasoning"] = json!({"effort": effort});
+        }
+        body
+    }
+
     fn complete(&self, messages: &[Value], temperature: f64) -> Result<String> {
-        let body = json!({"model": self.model, "messages": messages, "temperature": temperature, "usage": {"include": true}});
+        let body = self.request_body(messages, temperature);
+        self.calls.set(self.calls.get() + 1);
         calls::count("llm")?;
         let data = self.post(&body)?;
         data["choices"][0]["message"]["content"]
@@ -91,6 +124,9 @@ impl LlmClient {
         }
         let data: Value = serde_json::from_str(&text)?;
         self.cost.set(self.cost.get() + data["usage"]["cost"].as_f64().unwrap_or(0.0));
+        self.prompt_tokens.set(self.prompt_tokens.get() + data["usage"]["prompt_tokens"].as_u64().unwrap_or(0));
+        self.completion_tokens.set(self.completion_tokens.get() + data["usage"]["completion_tokens"].as_u64().unwrap_or(0));
+        self.reasoning_tokens.set(self.reasoning_tokens.get() + data["usage"]["completion_tokens_details"]["reasoning_tokens"].as_u64().unwrap_or(0));
         Ok(data)
     }
 }
@@ -117,5 +153,14 @@ mod tests {
     fn fence() {
         assert_eq!(super::strip_fence("```json\n{\"a\":1}\n```"), "{\"a\":1}");
         assert_eq!(super::strip_fence(" {} "), "{}");
+    }
+
+    #[test]
+    fn request_enables_json_object_response_format() {
+        let client = LlmClient::new("test-key", Some("deepseek/deepseek-v4.1-flash-1214")).unwrap();
+        let body = client.request_body(&[json!({"role": "user", "content": "hi"})], 0.7);
+        assert_eq!(body["response_format"], json!({"type": "json_object"}));
+        assert_eq!(body["usage"], json!({"include": true}));
+        assert_eq!(body["reasoning"], json!({"effort": "none"}));
     }
 }
