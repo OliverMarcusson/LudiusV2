@@ -22,10 +22,13 @@
       Signed-By: /usr/share/keyrings/download.grommunio.com.gpg
     mode: "0644"
 
+- name: Package index (survives a stale grommunio CDN Packages.gz)
+  ansible.builtin.script: grommunio-index.sh
+  changed_when: false
+
 - name: Grommunio packages
   ansible.builtin.apt:
     name: [mariadb-server, nginx, gromox, grommunio-common, grommunio-admin-api, grommunio-admin-web]
-    update_cache: true
   failed_when: false
 
 - name: Nginx modules enabled, default site off
@@ -131,7 +134,8 @@
     name: "{{ item }}"
     enabled: true
     state: restarted
-  loop: [gromox-event, gromox-timer, gromox-http, gromox-midb, gromox-zcore, gromox-delivery, gromox-delivery-queue,
+  # gromox-istore serves exmdb on [::1]:5000 (domain create needs it); 3.14 has no gromox-timer
+  loop: [gromox-event, gromox-istore, gromox-http, gromox-midb, gromox-zcore, gromox-delivery, gromox-delivery-queue,
          php8.4-fpm, grommunio-admin-api, nginx]
 
 - name: Grommunio admin password and range domain

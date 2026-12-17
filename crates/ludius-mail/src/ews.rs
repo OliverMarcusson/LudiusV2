@@ -148,8 +148,9 @@ fn addresses(el: Option<Node>) -> Vec<String> {
             .filter(|n| is(n, T, "Mailbox"))
             .map(|mb| {
                 let addr = text(mb, T, "EmailAddress");
+                // grommunio answers "smtp" in lowercase
                 let kind = child(mb, T, "RoutingType").and_then(|c| c.text()).unwrap_or("SMTP");
-                if !addr.is_empty() && kind == "SMTP" { addr.trim().to_lowercase() } else { "?".into() }
+                if !addr.is_empty() && kind.eq_ignore_ascii_case("SMTP") { addr.trim().to_lowercase() } else { "?".into() }
             })
             .collect()
     })
@@ -170,6 +171,16 @@ pub fn parse(el: Node) -> Message {
         .collect();
     recipients.sort();
     let first = |n: &str| addresses(child(el, T, n)).into_iter().next().filter(|a| a != "?").unwrap_or_default();
+    let cls = text(el, T, "ItemClass");
+    let mut subject = ext.get("0x0E1D").cloned().unwrap_or_default();
+    let mut prefix = ext.get("0x003D").cloned().unwrap_or_default();
+    // grommunio stores a meeting response as normalized subject "Accepted: X" with no prefix; Exchange as "Accepted: " + "X".
+    // A response whose own subject has ": " and no prefix splits too early: it then never matches (unverified, never a false pass).
+    if prefix.is_empty() && cls.starts_with("IPM.Schedule.Meeting.Resp.") {
+        if let Some((p, rest)) = subject.split_once(": ") {
+            (prefix, subject) = (format!("{p}: "), rest.to_string());
+        }
+    }
     Message {
         sender: first("Sender"),
         submit_ms: ms(&text(el, T, "DateTimeSent")),
@@ -177,13 +188,13 @@ pub fn parse(el: Node) -> Message {
         body: text(el, T, "TextBody"),
         recipients,
         id: key(&item_id(el)),
-        cls: text(el, T, "ItemClass"),
+        cls,
         start_ms: ms(&text(el, T, "Start")),
         end_ms: ms(&text(el, T, "End")),
         created_ms: ms(&text(el, T, "DateTimeCreated")),
         organizer: first("Organizer"),
-        subject: ext.get("0x0E1D").cloned().unwrap_or_default(),
-        prefix: ext.get("0x003D").cloned().unwrap_or_default(),
+        subject,
+        prefix,
         msgid: text(el, T, "InternetMessageId").trim().into(),
         in_reply_to: text(el, T, "InReplyTo").trim().into(),
         read: text(el, T, "IsRead") == "true",
@@ -336,5 +347,25 @@ mod tests {
         assert_eq!(m.submit_ms, 1_793_440_800_000);
         assert!(m.read);
         assert_eq!(m.id, key("abc"));
+    }
+
+    #[test]
+    fn parses_grommunio_shapes() {
+        let item = |cls: &str, subject: &str, prefix: &str| format!(r#"<x xmlns:t="{T}"><t:Message><t:ItemClass>{cls}</t:ItemClass>
+            <t:ToRecipients><t:Mailbox><t:EmailAddress>B@x.test</t:EmailAddress><t:RoutingType>smtp</t:RoutingType></t:Mailbox></t:ToRecipients>
+            <t:ExtendedProperty><t:ExtendedFieldURI PropertyTag="0xe1d"/><t:Value>{subject}</t:Value></t:ExtendedProperty>
+            <t:ExtendedProperty><t:ExtendedFieldURI PropertyTag="0x3d"/><t:Value>{prefix}</t:Value></t:ExtendedProperty></t:Message></x>"#);
+        let parsed = |xml: String| {
+            let doc = Document::parse(&xml).unwrap();
+            parse(doc.root_element().first_element_child().unwrap())
+        };
+        let m = parsed(item("IPM.Schedule.Meeting.Resp.Pos", "Accepted: Q3: plan", ""));
+        assert_eq!(m.recipients, vec!["b@x.test"]);
+        assert_eq!((m.prefix.as_str(), m.subject.as_str()), ("Accepted: ", "Q3: plan"));
+        // Exchange's own split, and any other class, stay as stored
+        let m = parsed(item("IPM.Schedule.Meeting.Resp.Neg", "Q3: plan", "Declined: "));
+        assert_eq!((m.prefix.as_str(), m.subject.as_str()), ("Declined: ", "Q3: plan"));
+        let m = parsed(item("IPM.Note", "Q3: plan", ""));
+        assert_eq!((m.prefix.as_str(), m.subject.as_str()), ("", "Q3: plan"));
     }
 }

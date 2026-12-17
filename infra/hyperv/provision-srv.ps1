@@ -88,8 +88,11 @@ PEOPLE
 if [ ! -f /etc/apt/sources.list.d/grommunio.sources ]; then
   curl -fsSL https://download.grommunio.com/RPM-GPG-KEY-grommunio | gpg --dearmor --yes -o /usr/share/keyrings/download.grommunio.com.gpg
   printf 'Types: deb\nURIs: https://download.grommunio.com/community/Debian_13\nSuites: Debian_13\nComponents: main\nSigned-By: /usr/share/keyrings/download.grommunio.com.gpg\n' >/etc/apt/sources.list.d/grommunio.sources
-  apt-get -qq update
 fi
+# Every run, so a rerun after a failed fetch heals (infra/ansible/roles/srv01/files/grommunio-index.sh).
+(
+__GROMMUNIO_INDEX__
+)
 # nginx fails its first start (the VTS module and the certificate are not in place yet): finish afterwards.
 apt-get -qq install -y mariadb-server nginx gromox grommunio-common grommunio-admin-api grommunio-admin-web >/dev/null 2>&1 || true
 for m in /usr/share/nginx/modules-available/*.conf; do ln -sf "$m" "/etc/nginx/modules-enabled/50-$(basename "$m")"; done
@@ -121,7 +124,7 @@ printf 'http_listen = [::]:10080\nhttp_listen_tls = [::]:10443\nlda_listen = [::
 printf 'host_id=mail.corp.ludius.test\ndefault_domain=corp.ludius.test\nhttp_support_tls=true\nhttp_certificate_path=%s/chain.pem\nhttp_private_key_path=%s/server.key\n' $SSL $SSL >/etc/gromox/http.cfg
 chown -R grommunio:gromoxcf /etc/gromox; chmod 0750 /etc/gromox; chmod 0640 /etc/gromox/*.cfg
 chown grommunio:grommunio /etc/grommunio-admin-api/conf.d/database.yaml; chmod 0640 /etc/grommunio-admin-api/conf.d/database.yaml
-GX='gromox-event gromox-timer gromox-http gromox-midb gromox-zcore gromox-delivery gromox-delivery-queue php8.4-fpm grommunio-admin-api'
+GX='gromox-event gromox-istore gromox-http gromox-midb gromox-zcore gromox-delivery gromox-delivery-queue php8.4-fpm grommunio-admin-api'
 systemctl enable $GX >/dev/null 2>&1; systemctl restart $GX nginx
 grommunio-admin passwd --password 'Admin2026' >/dev/null
 grommunio-admin domain list 2>/dev/null | grep -q 'corp.ludius.test' || grommunio-admin domain create -u 100 corp.ludius.test >/dev/null
@@ -156,7 +159,8 @@ curl -s --cacert $SSL/ca.crt -o /dev/null -w 'autodiscover via nginx: %{http_cod
 PASS=aberg2026 /usr/libexec/gromox/autodiscover -e aberg@corp.ludius.test -H mail.corp.ludius.test 2>&1 | grep -m3 -E 'Server|URL|DisplayName|rror' || true
 ss -lntup | awk 'NR>1 && /:(25|53|88|123|389|443|445|8443) / {print $1, $5}' | sort -u | tr '\n' ' '; echo
 '@
-$script = $script.Replace('__PERSONAS__', ($personas -join ' ')).Replace('__ADDR__', $addr).Replace('__PEOPLE__', ($people -join "`n")).Replace("`r`n", "`n")
+$index = Get-Content -Raw (Join-Path $root 'infra\ansible\roles\srv01\files\grommunio-index.sh')
+$script = $script.Replace('__GROMMUNIO_INDEX__', $index).Replace('__PERSONAS__', ($personas -join ' ')).Replace('__ADDR__', $addr).Replace('__PEOPLE__', ($people -join "`n")).Replace("`r`n", "`n")
 $script | ssh -i $key -o UserKnownHostsFile=$known -o StrictHostKeyChecking=accept-new -o BatchMode=yes "ludius@$ip" 'tr -d ''
 '' | sudo bash -s'
 if ($LASTEXITCODE) { throw "provisioning failed on $vm ($LASTEXITCODE)" }
