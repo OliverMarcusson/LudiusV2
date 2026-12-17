@@ -19,11 +19,11 @@ subgoals:
     done: {foreground: {process: explorer.exe, class_name: CabinetWClass}}
   go_documents:
     goal: "Go to the Documents folder"
-    done: {foreground: {process: explorer.exe, class_name: CabinetWClass, title: "^Documents$"}}
+    done: {foreground: {process: explorer.exe, class_name: CabinetWClass, title: "^Documents( - File Explorer)?$"}}
   open_file:
     goal: "Open the document {file_name} with a double-click"
     steps: 14
-    in_window: {process: explorer.exe, class_name: CabinetWClass, title: "^Documents$"}
+    in_window: {process: explorer.exe, class_name: CabinetWClass, title: "^Documents( - File Explorer)?$"}
     breadcrumb: ['This PC', Documents]
     done: {foreground: {process: winword.exe, title: '^{file_name}(\.docx)? - Word$'}}
   new_comment:

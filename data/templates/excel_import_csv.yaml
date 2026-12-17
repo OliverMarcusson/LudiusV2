@@ -21,11 +21,11 @@ subgoals:
   go_downloads:
     goal: "Go to the Downloads folder"
     avoid: [{role: edit}, {role: menu item}]
-    done: {foreground: {process: explorer.exe, class_name: CabinetWClass, title: "^Downloads$"}}
+    done: {foreground: {process: explorer.exe, class_name: CabinetWClass, title: "^Downloads( - File Explorer)?$"}}
   open_file:
     goal: "Open the CSV file {file_name} with a double-click"
     steps: 14
-    in_window: {process: explorer.exe, class_name: CabinetWClass, title: "^Downloads$"}
+    in_window: {process: explorer.exe, class_name: CabinetWClass, title: "^Downloads( - File Explorer)?$"}
     avoid: [{role: edit}, {role: menu item}]
     done: {foreground: {process: excel.exe, title: '^{file_name}(\.csv)? - Excel$'}}
   save_as_keys:

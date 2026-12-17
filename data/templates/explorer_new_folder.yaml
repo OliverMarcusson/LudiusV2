@@ -24,7 +24,7 @@ subgoals:
     done: {foreground: {process: explorer.exe, class_name: CabinetWClass}}
   go_documents:
     goal: "Go to the Documents folder"
-    done: {foreground: {process: explorer.exe, class_name: CabinetWClass, title: "^Documents$"}}
+    done: {foreground: {process: explorer.exe, class_name: CabinetWClass, title: "^Documents( - File Explorer)?$"}}
   new_folder_shortcut:
     goal: "Create a new folder here with Ctrl+Shift+N"
     keys: [Ctrl+Shift+N]

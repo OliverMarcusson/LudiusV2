@@ -24,20 +24,20 @@ subgoals:
     goal: "In the Inbox, click the mail from {sender_name} with the subject {subject} once to select it, even if it already looks selected (do not open it)"
     steps: 10
     done:
-      element: {name: 'From {sender_name}, Subject {subject}, ', selected: true}
-      clicked_on: {role: data item, name: 'From {sender_name}, Subject {subject}, '}
+      element: {name: 'From {sender_name}, Subject (?:\w+:\s*)*{subject}, ', selected: true}
+      clicked_on: {role: data item, name: 'From {sender_name}, Subject (?:\w+:\s*)*{subject}, '}
   open_move_ribbon:
     goal: "Open the Move Items dialog by clicking Move on the Home tab and then clicking Other Folder..."
     steps: 8
-    require: [{name: 'From {sender_name}, Subject {subject}, ', selected: true}]
-    forbid: [{role: data item, name: '^(?!.*From {sender_name}, Subject {subject}, )', selected: true}]
+    require: [{name: 'From {sender_name}, Subject (?:\w+:\s*)*{subject}, ', selected: true}]
+    forbid: [{role: data item, name: '^(?!.*From {sender_name}, Subject (?:\w+:\s*)*{subject}, )', selected: true}]
     done: {foreground: {process: outlook.exe, title: "^Move Items$"}}
   open_move:
     goal: "Open the Move Items dialog for the selected mail with Ctrl+Shift+V"
     keys: [Ctrl+Shift+V]
     steps: 4
-    require: [{name: 'From {sender_name}, Subject {subject}, ', selected: true}]
-    forbid: [{role: data item, name: '^(?!.*From {sender_name}, Subject {subject}, )', selected: true}]
+    require: [{name: 'From {sender_name}, Subject (?:\w+:\s*)*{subject}, ', selected: true}]
+    forbid: [{role: data item, name: '^(?!.*From {sender_name}, Subject (?:\w+:\s*)*{subject}, )', selected: true}]
     done: {foreground: {process: outlook.exe, title: "^Move Items$"}}
   pick_folder:
     goal: "In Move Items, select the folder {folder} under Inbox. If Inbox has no folder {folder}, select Inbox, click New..., type {folder} as the name and click OK in Create New Folder"

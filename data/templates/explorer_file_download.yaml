@@ -34,7 +34,7 @@ subgoals:
     done: {element: {role: check box, name: '^File name extensions$', value: '^on$'}}
   select_file:
     goal: "Click the file {file_name} once to select it"
-    in_window: &downloads {process: explorer.exe, class_name: CabinetWClass, title: "^Downloads$"}
+    in_window: &downloads {process: explorer.exe, class_name: CabinetWClass, title: "^Downloads( - File Explorer)?$"}
     avoid: [{role: edit}]
     done: {element: {role: list item, name: '^{file_name}$', selected: true}}
   cut_keys:
@@ -55,7 +55,7 @@ subgoals:
     goal: "Press Ctrl+V to paste the cut file {file_name} into Documents"
     keys: [Ctrl+V]
     steps: 6
-    in_window: {process: explorer.exe, class_name: CabinetWClass, title: "^Documents$"}
+    in_window: {process: explorer.exe, class_name: CabinetWClass, title: "^Documents( - File Explorer)?$"}
     forbid: [{name: '(?i)(replace the file|skip this file|replace or skip)'}]
     confirm: "Does File Explorer show the user's own Documents folder (This PC > Documents), not Downloads or another folder?"
     avoid: [{role: edit}, {role: menu item}]

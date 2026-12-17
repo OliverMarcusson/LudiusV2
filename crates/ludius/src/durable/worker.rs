@@ -160,6 +160,7 @@ fn day_thread(cfg: &Config, inp: &DayInput, ready: &mpsc::Sender<Result<()>>, jo
     use crate::session::Session;
     let env = |k: &str| std::env::var(k).unwrap_or_default();
     let user = cfg.persona.user.clone();
+    crate::guestfile::set_vm(&cfg.vm);
     crate::progress::write(&cfg.runs, &user, "preparing", "connecting", "Connecting to desktop", &inp.plan.date);
     let agent = match (|| -> Result<HostAgent> {
         if inp.plan.persona != user {

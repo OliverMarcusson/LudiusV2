@@ -26,12 +26,12 @@ subgoals:
   go_documents:
     goal: "Go to the Documents folder under This PC"
     done:
-      foreground: {process: explorer.exe, class_name: CabinetWClass, title: "^Documents$"}
+      foreground: {process: explorer.exe, class_name: CabinetWClass, title: "^Documents( - File Explorer)?$"}
       element: {role: split button, name: '^This PC$'}
   open_file:
     goal: "Open the workbook {file_name} with a double-click"
     steps: 14
-    in_window: {process: explorer.exe, class_name: CabinetWClass, title: "^Documents$"}
+    in_window: {process: explorer.exe, class_name: CabinetWClass, title: "^Documents( - File Explorer)?$"}
     breadcrumb: ['This PC', Documents]
     done: {foreground: {process: excel.exe, title: '^{file_name}(\.xlsx)? - Excel$'}}
   go_next_row:

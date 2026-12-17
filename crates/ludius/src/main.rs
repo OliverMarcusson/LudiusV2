@@ -502,6 +502,7 @@ fn main() -> Result<()> {
     if vm.is_empty() {
         bail!("--vm or LUDIUS_VM is required");
     }
+    ludius::guestfile::set_vm(&vm);
     // One controller per desktop (durable.desk_lock), and none while a Temporal day reserves it (scheduled.DayOwner).
     // The lock lives until the process exits; it interoperates with Python's flock/msvcrt lock on the same file.
     let desk = runs().join("locks").join(format!("{vm}.lock"));

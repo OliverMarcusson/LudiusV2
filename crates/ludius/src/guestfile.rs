@@ -1,10 +1,20 @@
 //! Guest files in the noise folders, read through the host agent; Office parts for outcome checks.
 use std::collections::BTreeMap;
 use std::io::{Cursor, Read};
+use std::sync::OnceLock;
 
 use roxmltree::{Document, Node};
 
 use crate::hostagent::HostAgent;
+
+static DEFAULT_VM: OnceLock<String> = OnceLock::new();
+
+/// Remember the CLI/worker `--vm` name so guestfile checks work even when `LUDIUS_VM` is not exported.
+pub fn set_vm(vm: &str) {
+    if !vm.is_empty() {
+        let _ = DEFAULT_VM.set(vm.to_string());
+    }
+}
 
 pub const MAX_BYTES: u32 = 1_000_000;
 pub const NOISE_FOLDERS: [&str; 3] = ["Documents", "Pictures", "Downloads"];
@@ -42,7 +52,10 @@ pub fn profile_path(user: &str, rel: &str) -> Option<String> {
 /// None means unknown (unreadable, no VM, agent error): never read as "not there".
 pub fn read(user: &str, rel: &str) -> Option<GuestFile> {
     let path = profile_path(user, rel)?;
-    let vm = std::env::var("LUDIUS_VM").ok().filter(|v| !v.is_empty())?;
+    let vm = std::env::var("LUDIUS_VM")
+        .ok()
+        .filter(|v| !v.is_empty())
+        .or_else(|| DEFAULT_VM.get().cloned())?;
     // ponytail: the Hyper-V PowerShell fallback (agent without ReadGuestFile) is not ported; the Rust agent has it.
     let f = HostAgent::from_env(&vm).ok()?.read_file(&path, MAX_BYTES).ok()?;
     if !f.exists {
