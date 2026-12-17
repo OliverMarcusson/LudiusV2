@@ -8,9 +8,9 @@ about: "Make a small new spreadsheet in Excel and save it to Documents. file_nam
 defaults: {launch_query: excel}
 example: {file_name: admission test sheet, rows: "item\tcount\npens\t12\npads\t3"}
 variants:
-  - [open_from_start, new_blank_enter, write_rows, save_as, name_file, confirm_save, close_app]
-  - [open_from_run, new_blank_click, write_rows, save_as, name_file, confirm_save, close_app]
-weights: [1, 0.05]
+  - [open_from_start, new_blank_click, write_rows, save_button, browse, name_file, confirm_save, close_app]
+  - [open_from_start, new_blank_click, write_rows, save_backstage, browse, name_file, confirm_save, close_app]
+weights: [1, 0.25]
 budget_steps: 40
 budget_minutes: 8
 on_abandon: close_without_saving
@@ -42,6 +42,18 @@ subgoals:
       - {role: data item, name: '^(?!A1$)'}
       - {name: '^(Add Sheet|New sheet)$'}
     done: {ask: "In the new Excel workbook, do the cells from A1 on the first sheet hold these rows, one value per cell (a tab in the list is the next column, a newline the next row; text cut off at a narrow column's edge still counts), with no cell being edited: {rows}?"}
+  save_button:
+    goal: "Click the Save button on Excel's top-left toolbar (or click File then Save As) to open the Save As page"
+    done: {element: {role: button, name: '^Browse$'}}
+  save_backstage:
+    goal: "Press Ctrl+S to open Excel's Save As page (the Backstage)"
+    keys: [Ctrl+S]
+    avoid: [{name: '^File Tab$'}]
+    done: {element: {role: button, name: '^Browse$'}}
+  browse:
+    goal: "On Excel's Save As page, click Browse to open the Save As dialog"
+    avoid: [{name: '^(OneDrive|Sign in|Share|Add a Place)$'}, {role: hyperlink}]
+    done: {window: {process: excel.exe, title: "^Save As$"}}
   save_as:
     goal: "Open the Save As dialog with F12"
     keys: [F12]
@@ -59,5 +71,5 @@ subgoals:
       window: {process: excel.exe, title: '^{file_name}(\.xlsx)? - Excel$'}
       file: {path: 'Documents\{file_name}.xlsx', cells: "{rows}"}
   close_app:
-    goal: "Close Excel"
+    goal: "Close Excel by clicking its Close button"
     done: {window: {process: excel.exe, absent: true}}

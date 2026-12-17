@@ -6,10 +6,10 @@ params: [folder_name]
 about: "Create a new folder in Documents with File Explorer. folder_name: the folder's name in the persona's naming habit."
 example: {folder_name: admission test folder}
 variants:
-  - [open_explorer_keys, go_documents, new_folder_shortcut, name_folder, close_explorer]
   - [open_explorer_taskbar, go_documents, new_folder_button, name_folder, close_explorer]
-  - [open_explorer_keys, go_documents, new_folder_shortcut, name_folder_typo, rename_folder, close_explorer]
-weights: [1, 1, 0.3]
+  - [open_explorer_taskbar, go_documents, new_folder_button, name_folder_typo, rename_folder, close_explorer]
+  - [open_explorer_keys, go_documents, new_folder_shortcut, name_folder, close_explorer]
+weights: [1, 0.2, 0.1]
 budget_steps: 35
 budget_minutes: 6
 subgoals:
@@ -48,5 +48,5 @@ subgoals:
     keys: [F2, Enter]
     done: {ask: "Does File Explorer show the user's own Documents folder containing the folder \"{folder_name}\", with folder-name editing finished?"}
   close_explorer:
-    goal: "Close File Explorer"
+    goal: "Close File Explorer by clicking its Close button"
     done: {window: {process: explorer.exe, class_name: CabinetWClass, absent: true}}

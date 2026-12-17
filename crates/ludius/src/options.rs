@@ -16,7 +16,7 @@ const CLICKABLE: [&str; 16] = [
 ];
 const EDITABLE: [&str; 3] = ["edit", "document", "combo box"];
 const OPENABLE: [&str; 2] = ["list item", "data item"];
-const BASE_KEYS: [&str; 9] = ["Enter", "Esc", "Tab", "Shift+Tab", "Up", "Down", "Left", "Right", "Alt+F4"];
+const BASE_KEYS: [&str; 8] = ["Enter", "Esc", "Tab", "Shift+Tab", "Up", "Down", "Left", "Right"];
 pub const MAX_ELEMENT_LINES: usize = 120;
 const COPY_SOURCES: [&str; 6] = ["text", "hyperlink", "list item", "data item", "heading", "tree item"];
 const MAX_COPY: usize = 12;
@@ -153,6 +153,24 @@ pub fn build_state(v: &StepView, task: &Task, sg: &Subgoal, history: &[String], 
     } else {
         focused.map(|e| format!("[{}]", e.id)).unwrap_or("none".into())
     };
+    let shown_elements: Vec<&Element> = if v.allowed.len() <= MAX_ELEMENT_LINES || task.text(sg).is_none() {
+        v.allowed.iter().take(MAX_ELEMENT_LINES).collect()
+    } else {
+        // Keep editable/document targets (e.g. Outlook Meeting body past a 120-button ribbon) from being truncated.
+        let priority = |e: &&Element| e.focused || (EDITABLE.contains(&e.role.as_str()) && !e.read_only && e.enabled);
+        let mut keep: Vec<&Element> = v.allowed.iter().filter(priority).collect();
+        let mut seen_ids: HashSet<u32> = keep.iter().map(|e| e.id).collect();
+        for e in &v.allowed {
+            if keep.len() >= MAX_ELEMENT_LINES {
+                break;
+            }
+            if seen_ids.insert(e.id) {
+                keep.push(e);
+            }
+        }
+        keep.truncate(MAX_ELEMENT_LINES);
+        keep
+    };
     let mut state = json!({
         "goal": goal,
         "task_context": context,
@@ -161,7 +179,7 @@ pub fn build_state(v: &StepView, task: &Task, sg: &Subgoal, history: &[String], 
         "focused": focus,
         "history": history[history.len().saturating_sub(8)..],
         "last_result": last_result,
-        "elements": v.allowed.iter().take(MAX_ELEMENT_LINES).map(describe).collect::<Vec<_>>(),
+        "elements": shown_elements.into_iter().map(describe).collect::<Vec<_>>(),
         "context": snap.context.iter().take(30).collect::<Vec<_>>(),
     });
     if let Some(c) = task.text(sg) {
@@ -248,7 +266,7 @@ pub fn build_options(v: &StepView, task: &Task, sg: &Subgoal, policy: &Policy) -
         if avoided || (content.is_none() && !sg.copy_text && e.role == "edit") {
             continue;
         }
-        if (CLICKABLE.contains(&e.role.as_str()) || (e.role == "text" && e.framework_id == "visual")) && has_area(e) {
+        if ((CLICKABLE.contains(&e.role.as_str()) && !(e.role == "edit" && e.read_only)) || (e.role == "text" && e.framework_id == "visual")) && has_area(e) {
             add(&mut opts, Opt { kind: "click".into(), text: format!("click {}", describe(e)), element: Some(e.clone()), ..Default::default() });
             if OPENABLE.contains(&e.role.as_str()) {
                 let text = format!("double-click to open [{}] {} '{}'", e.id, e.role, e.name);
@@ -390,5 +408,77 @@ subgoals:
         let opts = build_options(&v, &task, &sg, &policy).unwrap();
         assert!(opts.iter().any(|o| o.kind == "type" && o.element.as_ref().is_some_and(|e| e.id == 197)));
         assert!(!opts.iter().any(|o| o.element.as_ref().is_some_and(|e| e.id == 250)));
+    }
+
+    #[test]
+    fn editable_document_survives_ribbon_truncation_and_readonly_edit_not_clickable() {
+        let mut elements: Vec<Element> = (1..=130)
+            .map(|id| Element {
+                id,
+                window: 0,
+                role: "button".into(),
+                name: format!("Ribbon {id}"),
+                enabled: true,
+                bounds: Some(Rect { x: 10, y: 10, width: 40, height: 20 }),
+                ..Default::default()
+            })
+            .collect();
+        elements.push(Element {
+            id: 623,
+            window: 0,
+            role: "edit".into(),
+            name: "RichEdit Control".into(),
+            value: "Calendar".into(),
+            read_only: true,
+            enabled: true,
+            bounds: Some(Rect { x: 10, y: 80, width: 120, height: 20 }),
+            ..Default::default()
+        });
+        elements.push(Element {
+            id: 825,
+            window: 0,
+            role: "document".into(),
+            name: "Untitled Message".into(),
+            enabled: true,
+            bounds: Some(Rect { x: 10, y: 200, width: 800, height: 400 }),
+            ..Default::default()
+        });
+        let snap = Snapshot {
+            windows: vec![Window {
+                kind: Kind::Foreground as i32,
+                process_name: "OUTLOOK.EXE".into(),
+                title: "Year end close - Meeting".into(),
+                ..Default::default()
+            }],
+            elements,
+            ..Default::default()
+        };
+        let tpl: crate::tasks::Template = serde_yaml::from_str(
+            r#"
+task: outlook_send_invite
+app: outlook
+processes: [outlook.exe]
+variants: [[write_body]]
+subgoals:
+  write_body:
+    goal: Type agenda
+    text: body
+"#,
+        )
+        .unwrap();
+        let sg = tpl.subgoals["write_body"].clone();
+        use rand::SeedableRng as _;
+        let mut rng = rand::rngs::StdRng::seed_from_u64(1);
+        let mut task = Task::new(tpl, crate::tasks::TaskInstance::default(), &mut rng).unwrap();
+        task.values.insert("body".into(), "agenda line".into());
+        let policy = Policy::default();
+        let v = view(&snap, &task, &sg, &policy);
+        let state = build_state(&v, &task, &sg, &[], "start").unwrap();
+        let shown = state["elements"].as_array().unwrap();
+        assert_eq!(shown.len(), MAX_ELEMENT_LINES);
+        assert!(shown.iter().any(|s| s.as_str().is_some_and(|t| t.contains("[825] document 'Untitled Message'"))));
+        let opts = build_options(&v, &task, &sg, &policy).unwrap();
+        assert!(!opts.iter().any(|o| o.element.as_ref().is_some_and(|e| e.id == 623)));
+        assert!(opts.iter().any(|o| o.kind == "type" && o.element.as_ref().is_some_and(|e| e.id == 825)));
     }
 }

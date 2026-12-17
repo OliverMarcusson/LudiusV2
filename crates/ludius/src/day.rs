@@ -124,6 +124,8 @@ pub struct DayRunner<'r> {
     pub set_clock: Option<SetClock<'r>>,
     pub reactor: Option<&'r mut dyn React>,
     pub results: Vec<ItemResult>,
+    /// Long-lived apps kept open across tasks (e.g. Outlook once opened during the day).
+    keep_apps: BTreeSet<String>,
 }
 
 impl<'r> DayRunner<'r> {
@@ -138,6 +140,7 @@ impl<'r> DayRunner<'r> {
             set_clock: None,
             reactor: None,
             results: vec![],
+            keep_apps: BTreeSet::new(),
         }
     }
 
@@ -212,6 +215,10 @@ impl<'r> DayRunner<'r> {
             return Ok(());
         }
         let Some(t) = self.templates.get(&item.template).cloned() else { anyhow::bail!("unknown template {:?}", item.template) };
+        if t.app == "outlook" {
+            self.keep_apps.extend(t.processes.iter().cloned());
+        }
+        let keep = self.keep_apps.clone();
         if t.irreversible() && started_slots(&self.log.path)?.contains(&(item.at.clone(), item.template.clone())) {
             self.log.write(json!({"event": "item_skipped", "host_ms": now_ms(), "logical": Self::logical(day, &item.at), "template": item.template, "reason": "already attempted, effects never repeated"}))?;
             self.ended(day, item, "skipped")?;
@@ -242,7 +249,7 @@ impl<'r> DayRunner<'r> {
             }
             Ok(())
         };
-        let status = desk.run(&mut task, Some(&mut between), !nested, &BTreeSet::new())?.status;
+        let status = desk.run(&mut task, Some(&mut between), !nested, &keep)?.status;
         self.ended(day, item, &status)?;
         Ok(())
     }
@@ -250,10 +257,14 @@ impl<'r> DayRunner<'r> {
     fn reaction(&mut self, desk: &mut dyn Desk, day: NaiveDate, item: &PlanItem) -> Result<String> {
         let logical = Self::logical(day, &item.at);
         self.log.write(json!({"event": "reaction_start", "host_ms": now_ms(), "logical": logical, "template": item.template, "context": item.context, "params": item.params}))?;
-        let chat: BTreeSet<String> = self.templates.get("chat_read_messages").map(|t| t.processes.iter().cloned().collect()).unwrap_or_default();
+        let mut keep: BTreeSet<String> = self.templates.get("chat_read_messages").map(|t| t.processes.iter().cloned().collect()).unwrap_or_default();
         let t = self.templates.get(&item.template).cloned().ok_or_else(|| anyhow::anyhow!("unknown template {:?}", item.template))?;
+        if t.app == "outlook" {
+            self.keep_apps.extend(t.processes.iter().cloned());
+        }
+        keep.extend(self.keep_apps.iter().cloned());
         let mut task = Task::new(t, item.instance(), &mut self.rng)?;
-        let status = desk.run(&mut task, None, true, &chat)?.status;
+        let status = desk.run(&mut task, None, true, &keep)?.status;
         self.log.write(json!({"event": "reaction_end", "host_ms": now_ms(), "logical": logical, "template": item.template, "params": item.params, "status": status}))?;
         Ok(status)
     }
@@ -282,7 +293,10 @@ impl<'r> DayRunner<'r> {
                 r => _ = r?,
             }
         }
-        desk.lock()?;
+        // In compressed mode a break lasts only 5s; locking and immediately unlocking adds churn and feels robotic.
+        if self.clock != Clock::Compressed {
+            desk.lock()?;
+        }
         self.log.write(json!({"event": "break", "host_ms": now_ms(), "minutes": item.minutes, "away_s": self.away_s(item) as i64}))
     }
 

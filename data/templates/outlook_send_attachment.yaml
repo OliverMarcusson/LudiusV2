@@ -6,12 +6,17 @@ params: [to, to_name, subject, body, file_name]
 about: "Mail one of the persona's own files (a Documents file under Own recent files; .docx, .xlsx, .pptx, .txt or .pdf) to one colleague as an attachment in Outlook. to: the colleague's address <user>@${MAIL_DOMAIN}; subject: one line; body: the mail text (ASCII, a few short lines); file_name: the file's name exactly, with its extension, without folder."
 example: {to: "mvellinga@${MAIL_DOMAIN}", to_name: Marcus Vellinga, subject: q4 accruals sheet, body: "hi marcus\nthe accruals sheet is attached\n- anna", file_name: q4 accruals.xlsx}
 variants:
-  - [open_explorer_keys, go_documents, show_extensions, select_file, copy_keys, close_explorer, open_outlook, new_message_shortcut, fill_to, fill_subject, write_body, paste_file, send_shortcut, close_outlook]
-  - [open_explorer_keys, go_documents, show_extensions, select_file, copy_keys, close_explorer, open_outlook, new_message_ribbon, fill_to, fill_subject, write_body, paste_file, send_shortcut, close_outlook]
+  - [open_explorer_taskbar, go_documents, show_extensions, select_file, copy_keys, close_explorer, open_outlook, new_message_ribbon, fill_to, fill_subject, write_body, paste_file, send_shortcut]
+  - [open_explorer_keys, go_documents, show_extensions, select_file, copy_keys, close_explorer, open_outlook, new_message_shortcut, fill_to, fill_subject, write_body, paste_file, send_shortcut]
+weights: [1, 0.1]
 budget_steps: 70
 budget_minutes: 14
 on_abandon: close_without_saving
 subgoals:
+  open_explorer_taskbar:
+    goal: "Open File Explorer by clicking its taskbar button"
+    launch: true
+    done: {foreground: {process: explorer.exe, class_name: CabinetWClass}}
   open_explorer_keys:
     goal: "Open File Explorer with Win+E"
     launch: true
@@ -42,10 +47,10 @@ subgoals:
     avoid: [{role: edit}, {role: menu item}]
     done: {pressed: true}
   close_explorer:
-    goal: "Close File Explorer"
+    goal: "Close File Explorer by clicking its Close button"
     done: {window: {process: explorer.exe, class_name: CabinetWClass, absent: true}}
   open_outlook:
-    goal: "Open Outlook by searching for it in the Start menu"
+    goal: "Bring Outlook to the foreground (click Outlook on the taskbar if it is running, or open it from the Start menu)"
     launch: true
     keys: [Win]
     text: launch_query
@@ -85,6 +90,3 @@ subgoals:
     allow_destructive: ["Send"]
     confirm: "Does the new mail to {to_name} show exactly one attachment, {file_name}, and no other?"
     done: {mail: {mailbox: "{to}", attachment: 'Documents\{file_name}'}}
-  close_outlook:
-    goal: "Close Outlook"
-    done: {window: {process: outlook.exe, absent: true}}

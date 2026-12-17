@@ -8,9 +8,9 @@ about: "Make a short slide deck in PowerPoint and save it as .pptx in Documents:
 defaults: {launch_query: powerpoint, slide2_title: "", bullets2: ""}
 example: {file_name: admission test deck, title: Admission test deck, slide_title: Open points, bullets: "first open point\nsecond open point", slide2_title: Next steps, bullets2: "book the review"}
 variants:
-  - [open_from_start, new_blank_enter, write_title, new_slide, write_slide_title, focus_bullets, write_bullets, new_slide2, write_slide2_title, focus_bullets2, write_bullets2, save_as, name_file, confirm_save, close_app]
-  - [open_from_start, new_blank_click, write_title, new_slide, write_slide_title, focus_bullets, write_bullets, new_slide2, write_slide2_title, focus_bullets2, write_bullets2, save_backstage, browse, name_file, confirm_save, close_app]
-weights: [1, 1]
+  - [open_from_start, new_blank_click, write_title, new_slide_button, write_slide_title, focus_bullets_click, write_bullets, new_slide2_button, write_slide2_title, focus_bullets2_click, write_bullets2, save_button, browse, name_file, confirm_save, close_app]
+  - [open_from_start, new_blank_click, write_title, new_slide_button, write_slide_title, focus_bullets, write_bullets, new_slide2_button, write_slide2_title, focus_bullets2, write_bullets2, save_backstage, browse, name_file, confirm_save, close_app]
+weights: [1, 0.25]
 budget_steps: 60
 budget_minutes: 10
 on_abandon: close_without_saving
@@ -33,6 +33,10 @@ subgoals:
     unreadable_ok: true
     avoid: [{role: edit}, {role: combo box}, {name: '^New Slide$'}, {role: list item, name: '^Slide( |$)'}]
     done: {typed: true, element: {role: list item, name: '^Slide {title}$'}}
+  new_slide_button:
+    goal: "Add a new slide after the title slide by clicking the New Slide button on the Home tab"
+    avoid: [{role: list item, name: '^Slide( |$)'}]
+    done: {added: {items: {role: list item, name: '^Slide( |$)'}, new: {name: '^Slide$'}, mark: slide}}
   new_slide:
     goal: "Add a new slide after the title slide with Ctrl+M"
     keys: [Ctrl+M]
@@ -44,6 +48,10 @@ subgoals:
     unreadable_ok: true
     avoid: [{role: edit}, {role: combo box}, {name: '^New Slide$'}, {role: list item, name: '^Slide( |$)'}]
     done: {typed: true, element: {role: list item, name: '^Slide {slide_title}$', selected: true, at: slide}}
+  focus_bullets_click:
+    goal: "Click inside the slide's Content Placeholder text box below the title"
+    avoid: [{name: '^New Slide$'}, {role: list item, name: '^Slide( |$)'}]
+    done: {element: {name: '^Content Placeholder$', focused: true}}
   focus_bullets:
     goal: "Move from the slide's title into its text box (Content Placeholder) with Ctrl+Enter"
     keys: [Ctrl+Enter]
@@ -55,6 +63,11 @@ subgoals:
     unreadable_ok: true
     avoid: [{role: edit}, {role: combo box}, {name: '^New Slide$'}, {role: list item, name: '^Slide( |$)'}]
     done: {ask: "On the selected PowerPoint slide titled \"{slide_title}\", are these items readable as separate bullets in the content area, without clipping or overlap: {bullets}?"}
+  new_slide2_button:
+    goal: "Add another new slide by clicking the New Slide button on the Home tab"
+    needs: slide2_title
+    avoid: [{role: list item, name: '^Slide( |$)'}]
+    done: {added: {items: {role: list item, name: '^Slide( |$)'}, new: {name: '^Slide$'}, mark: slide2}}
   new_slide2:
     goal: "Add another new slide with Ctrl+M"
     needs: slide2_title
@@ -67,6 +80,11 @@ subgoals:
     unreadable_ok: true
     avoid: [{role: edit}, {role: combo box}, {name: '^New Slide$'}, {role: list item, name: '^Slide( |$)'}]
     done: {typed: true, element: {role: list item, name: '^Slide {slide2_title}$', selected: true, at: slide2}}
+  focus_bullets2_click:
+    goal: "Click inside the slide's Content Placeholder text box below the title"
+    needs: bullets2
+    avoid: [{name: '^New Slide$'}, {role: list item, name: '^Slide( |$)'}]
+    done: {element: {name: '^Content Placeholder$', focused: true}}
   focus_bullets2:
     goal: "Move from the slide's title into its text box (Content Placeholder) with Ctrl+Enter"
     needs: bullets2
@@ -79,6 +97,9 @@ subgoals:
     unreadable_ok: true
     avoid: [{role: edit}, {role: combo box}, {name: '^New Slide$'}, {role: list item, name: '^Slide( |$)'}]
     done: {ask: "On the selected PowerPoint slide titled \"{slide2_title}\", are these items readable as separate bullets in the content area, without clipping or overlap: {bullets2}?"}
+  save_button:
+    goal: "Click the Save button on PowerPoint's top-left toolbar (or click File then Save As) to open the Save As page"
+    done: {element: {role: button, name: '^Browse$'}}
   save_as:
     goal: "Open the Save As dialog with F12"
     keys: [F12]
@@ -104,5 +125,5 @@ subgoals:
       window: {process: powerpnt.exe, title: '^{file_name}(\.pptx)? - PowerPoint$'}
       file: {path: 'Documents\{file_name}.pptx', slides: ["{title}", "{slide_title}\n{bullets}", "{slide2_title}\n{bullets2}"]}
   close_app:
-    goal: "Close PowerPoint"
+    goal: "Close PowerPoint by clicking its Close button"
     done: {window: {process: powerpnt.exe, absent: true}}

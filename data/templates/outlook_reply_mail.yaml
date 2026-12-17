@@ -6,29 +6,29 @@ about: "Reply in Outlook to a colleague's mail in the Inbox. to: the address of 
 defaults: {subject: ""}
 example: {to: "mvellinga@${MAIL_DOMAIN}", to_name: Marcus Vellinga, subject: ""}
 variants:
-  - [open_outlook, open_message, reply_shortcut, fill_to, write_reply, send_shortcut, close_message, close_outlook]
-  - [open_outlook, open_message, reply_button, fill_to, write_reply, send_shortcut, close_message, close_outlook]
+  - [open_outlook, open_message, reply_button, fill_to, write_reply, send_button, close_message_click]
+  - [open_outlook, open_message, reply_shortcut, fill_to, write_reply, send_button, close_message]
+weights: [1, 0.1]
 budget_steps: 40
 budget_minutes: 8
 on_abandon: close_without_saving
 subgoals:
   open_outlook:
-    goal: "Open Outlook by searching for it in the Start menu"
+    goal: "Bring Outlook to the foreground (click Outlook on the taskbar if it is running, or open it from the Start menu)"
     launch: true
     keys: [Win]
     text: launch_query
     steps: 8
     done: {foreground: {process: outlook.exe, title: " - Outlook$"}}
   open_message:
-    goal: "In the Inbox, open the mail with the subject {subject} in its own window (double-click it)"
-    keys: [Enter]
+    goal: "In the Inbox, double-click the mail with the subject {subject} to open it in its own window"
     done: {window: {process: outlook.exe, title: '^(?:\w+:\s*)*{subject}\s*-\s*Message'}}
   reply_shortcut:
     goal: "Reply to the open mail with Ctrl+R"
     keys: [Ctrl+R]
     done: {window: {process: outlook.exe, title: '^RE: {subject}\s*-\s*Message'}, element: {role: button, name: '^Send$'}}
   reply_button:
-    goal: "Reply to the open mail with the Reply button on its Message tab"
+    goal: "Click the Reply button on the Message tab to reply to the open mail"
     done: {window: {process: outlook.exe, title: '^RE: {subject}\s*-\s*Message'}, element: {role: button, name: '^Send$'}}
   fill_to:
     goal: "Replace the reply's To recipient with {to}, even if the original mail shows an older display name"
@@ -44,15 +44,19 @@ subgoals:
     unreadable_ok: true
     caret: start
     done: {ask: "In the Outlook reply to {to_name} about \"{subject}\", is this complete reply text in the message body above the quoted original mail: {body}?"}
+  send_button:
+    goal: "Click the Send button to send the reply"
+    allow_destructive: ["Send"]
+    done: {mail: {mailbox: "{to}", above_quote: true, reply_to: "{reply_to}"}}
   send_shortcut:
     goal: "Send the reply with Alt+S"
     keys: [send]
     allow_destructive: ["Send"]
     done: {mail: {mailbox: "{to}", above_quote: true, reply_to: "{reply_to}"}}
+  close_message_click:
+    goal: "Close the original mail's window by clicking its Close button"
+    done: {window: {process: outlook.exe, title: '^(?:\w+:\s*)*{subject}\s*-\s*Message', absent: true}}
   close_message:
     goal: "Close the original mail's window"
     keys: [Esc]
     done: {window: {process: outlook.exe, title: '^(?:\w+:\s*)*{subject}\s*-\s*Message', absent: true}}
-  close_outlook:
-    goal: "Close Outlook"
-    done: {window: {process: outlook.exe, absent: true}}

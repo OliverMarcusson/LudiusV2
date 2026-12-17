@@ -6,14 +6,15 @@ defaults: {sender_name: ""}
 about: "Read a colleague's unread mail in the Outlook Inbox (open it, read it, close it). sender: the address of the colleague who sent it (<user>@${MAIL_DOMAIN}); subject: that mail's exact subject, as listed in the inbox. Plan it before work the mail asks for, or as the morning look at new mail."
 example: {sender: "mvellinga@${MAIL_DOMAIN}", subject: "Points for tomorrow's ERP cost policy review"}
 variants:
-  - [open_outlook, open_message, close_message, close_outlook]
-  - [open_outlook, open_message_click, close_message, close_outlook]
+  - [open_outlook, open_message_click, close_message_click]
+  - [open_outlook, open_message, close_message]
+weights: [1, 0.15]
 budget_steps: 40
 budget_minutes: 8
 on_abandon: close_without_saving
 subgoals:
   open_outlook:
-    goal: "Open Outlook by searching for it in the Start menu"
+    goal: "Bring Outlook to the foreground (click Outlook on the taskbar if it is running, or open it from the Start menu)"
     launch: true
     keys: [Win]
     text: launch_query
@@ -32,10 +33,10 @@ subgoals:
     done:
       window: {process: outlook.exe, title: '^(?:\w+:\s*)*{subject}\s*-\s*Message'}
       read: true
+  close_message_click:
+    goal: "Close the mail's window by clicking its Close button"
+    done: {window: {process: outlook.exe, title: '^(?:\w+:\s*)*{subject}\s*-\s*Message', absent: true}}
   close_message:
     goal: "Close the mail's window"
     keys: [close_item]
     done: {window: {process: outlook.exe, title: '^(?:\w+:\s*)*{subject}\s*-\s*Message', absent: true}}
-  close_outlook:
-    goal: "Close Outlook"
-    done: {window: {process: outlook.exe, absent: true}}

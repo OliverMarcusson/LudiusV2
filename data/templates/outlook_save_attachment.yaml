@@ -7,14 +7,14 @@ params: [sender, subject, file_name]
 about: "Save a file a colleague sent as an attachment into Documents: open the mail in Outlook, save the attachment with Save As and close the mail. sender: the colleague's address (<user>@${MAIL_DOMAIN}); subject: that mail's exact subject, as listed in the inbox; file_name: the attachment's exact name with extension, as listed after 'attached:', not in Documents yet."
 example: {sender: "mvellinga@${MAIL_DOMAIN}", subject: "Q3 figures", file_name: "Q3 figures.xlsx"}
 variants:
-  - [open_outlook, open_message_click, save_as_menu, save_attachment, close_message, close_outlook]
+  - [open_outlook, open_message_click, save_as_menu, save_attachment, close_message]
 budget_steps: 50
 budget_minutes: 10
 on_abandon: close_without_saving
 key_commits: [{keys: Enter, focus: {}}]
 subgoals:
   open_outlook:
-    goal: "Open Outlook by searching for it in the Start menu"
+    goal: "Bring Outlook to the foreground (click Outlook on the taskbar if it is running, or open it from the Start menu)"
     launch: true
     keys: [Win]
     text: launch_query
@@ -41,9 +41,5 @@ subgoals:
     confirm: "Does the Save Attachment dialog show the user's own Documents folder (This PC > Documents) as the save location, with the file name {file_name} (the extension may be hidden), and is the keyboard focus in the File name field?"
     done: {file: {path: 'Documents\{file_name}', attachment_of: ["{sender}", "{subject}"]}}
   close_message:
-    goal: "Close the mail's window"
-    keys: [close_item]
+    goal: "Close the mail's window by clicking its Close button"
     done: {window: {process: outlook.exe, title: '^{subject}\s*-\s*Message', absent: true}}
-  close_outlook:
-    goal: "Close Outlook"
-    done: {window: {process: outlook.exe, absent: true}}

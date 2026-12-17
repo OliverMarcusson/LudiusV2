@@ -34,6 +34,7 @@ impl Runner<'_> {
         let mut last_result = "start of subgoal".to_string();
         let mut no_change = 0;
         let (mut typed_ok, mut pressed_ok, mut clicked_ok) = (false, false, false);
+        let mut typed_front: Option<i64> = None;
         let mut last_click: Option<Element> = None;
         let mut recovering = false;
         let mut dead: HashMap<Fingerprint, HashSet<(String, String)>> = HashMap::new();
@@ -158,9 +159,18 @@ impl Runner<'_> {
                 && asked.as_ref() != Some(&fingerprint(&snap))
             {
                 asked = Some(fingerprint(&snap));
-                if self.decider_says_done(task, name, q, &snap)? {
+                let (done, yes) = self.decider_says_done(task, name, q, &snap)?;
+                if done {
                     self.log.write(json!({"event": "subgoal_done", "host_ms": now_ms(), "guest_ms": snap.guest_time_ms, "task": t, "subgoal": name, "by": "decider", "steps": step - 1}))?;
                     return Ok((true, step - 1, String::new()));
+                }
+                // If the typed text is clearly absent (yes < 0.25) or we moved to a different window, allow typing again.
+                if typed_ok && (yes.is_some_and(|p| p < 0.25) || (typed_front.is_some() && typed_front != foreground(&snap).map(|w| w.handle))) {
+                    typed_ok = false;
+                    typed_front = None;
+                    if let Some(c) = carry.as_deref_mut() {
+                        *c = Some((typed_ok, pressed_ok, clicked_ok, last_click.clone(), task.added_base));
+                    }
                 }
             }
             if had_app && !app_open(&snap, task) {
@@ -220,7 +230,7 @@ impl Runner<'_> {
             let retype = |o: &Opt| ask.is_some() && typed_ok && o.kind == "type" && !o.content.is_empty();
             let all: Vec<Opt> = all.into_iter().filter(|o| !retype(o)).collect();
             let mut options: Vec<Opt> = all.iter().filter(|o| !dead.get(&here).is_some_and(|d| d.contains(&ident(o)))).cloned().collect();
-            if options.is_empty() {
+            if options.len() < 2 {
                 options = all;
             }
             let state = build_state(&v, task, sg, &history, &last_result)?;
@@ -294,6 +304,7 @@ impl Runner<'_> {
             if chosen.kind == "type" {
                 asked = None; // typed text may not show in the element tree, so the same fingerprint can be a new answer
                 typed_ok = refused.is_none() && typed_landed(&snap, &chosen, sg);
+                typed_front = if typed_ok { foreground(&snap).map(|w| w.handle) } else { None };
             }
             pressed_ok = pressed_ok || (guarded && chosen.kind == "key" && sg.keys.contains(&chosen.keys));
             clicked_ok = clicked_ok || (sg.in_window.is_some() && refused.is_none() && chosen.kind == "click");
@@ -414,11 +425,27 @@ fn popup_over(sg: &Subgoal, snap: &Snapshot, task: &Task) -> Result<Option<Strin
     Ok(task.template.processes.iter().any(|x| x.to_lowercase() == p).then(|| fg.title.clone()))
 }
 
+fn outlook_compose_foreground(snap: &Snapshot) -> bool {
+    let has_dialog = snap.windows.iter().any(|w| {
+        matches!(w.kind(), ludius_proto::v1::window::Kind::Owned | ludius_proto::v1::window::Kind::Popup)
+            && !w.process_name.eq_ignore_ascii_case("explorer.exe")
+    });
+    if has_dialog {
+        return false;
+    }
+    foreground(snap).is_some_and(|w| {
+        w.process_name.eq_ignore_ascii_case("outlook.exe")
+            && (w.title.contains(" - Message") || w.title.contains(" - Meeting") || w.title.contains(" - Appointment"))
+    })
+}
+
 fn recovery_options(v: &StepView) -> Vec<Opt> {
-    let mut opts = vec![
-        Opt { keys: "Esc".into(), ..opt(1, "key", "press Esc".into()) },
-        Opt { keys: "Alt+Left".into(), ..opt(2, "key", "press Alt+Left (back)".into()) },
-    ];
+    let mut opts = Vec::new();
+    // In Outlook Classic compose/meeting windows, Esc closes the window and triggers a discard prompt.
+    if !outlook_compose_foreground(&v.snapshot) {
+        opts.push(Opt { keys: "Esc".into(), ..opt(opts.len() + 1, "key", "press Esc".into()) });
+    }
+    opts.push(Opt { keys: "Alt+Left".into(), ..opt(opts.len() + 1, "key", "press Alt+Left (back)".into()) });
     for e in &v.allowed {
         if e.hints.iter().any(|h| h == "closes dialog") || ["close", "cancel", "back"].contains(&e.name.to_lowercase().as_str()) {
             opts.push(Opt { element: Some(e.clone()), ..opt(opts.len() + 1, "click", format!("click {}", describe(e))) });

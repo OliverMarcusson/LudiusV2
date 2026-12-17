@@ -6,13 +6,15 @@ defaults: {sender_name: ""}
 about: "File a colleague's mail the persona is done with: move it from the Outlook Inbox into an Inbox subfolder, creating the folder if it is not there yet. sender: the address of the colleague who sent it (<user>@${MAIL_DOMAIN}); subject: that mail's exact subject, as listed in the inbox; folder: a short folder name for its topic or project (letters, digits, spaces)."
 example: {sender: "mvellinga@${MAIL_DOMAIN}", subject: "Points for tomorrow's ERP cost policy review", folder: ERP cost policy}
 variants:
-  - [open_outlook, select_mail, open_move, pick_folder, move, close_outlook]
+  - [open_outlook, select_mail, open_move_ribbon, pick_folder, move]
+  - [open_outlook, select_mail, open_move, pick_folder, move]
+weights: [1, 0.1]
 budget_steps: 40
 budget_minutes: 8
 on_abandon: close_without_saving
 subgoals:
   open_outlook:
-    goal: "Open Outlook by searching for it in the Start menu"
+    goal: "Bring Outlook to the foreground (click Outlook on the taskbar if it is running, or open it from the Start menu)"
     launch: true
     keys: [Win]
     text: launch_query
@@ -24,6 +26,12 @@ subgoals:
     done:
       element: {name: 'From {sender_name}, Subject {subject}, ', selected: true}
       clicked_on: {role: data item, name: 'From {sender_name}, Subject {subject}, '}
+  open_move_ribbon:
+    goal: "Open the Move Items dialog by clicking Move on the Home tab and then clicking Other Folder..."
+    steps: 8
+    require: [{name: 'From {sender_name}, Subject {subject}, ', selected: true}]
+    forbid: [{role: data item, name: '^(?!.*From {sender_name}, Subject {subject}, )', selected: true}]
+    done: {foreground: {process: outlook.exe, title: "^Move Items$"}}
   open_move:
     goal: "Open the Move Items dialog for the selected mail with Ctrl+Shift+V"
     keys: [Ctrl+Shift+V]
@@ -46,6 +54,3 @@ subgoals:
     in_window: {process: outlook.exe, title: "^Move Items$"}
     allow_destructive: ["OK"]
     done: {filed: true}
-  close_outlook:
-    goal: "Close Outlook"
-    done: {window: {process: outlook.exe, absent: true}}

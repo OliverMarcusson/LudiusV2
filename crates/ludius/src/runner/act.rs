@@ -72,8 +72,8 @@ impl Runner<'_> {
         (fingerprint(&now) == *here).then_some(shot)
     }
 
-    pub(super) fn decider_says_done(&self, task: &Task, name: &str, question: &str, snap: &Snapshot) -> Result<bool> {
-        let Some(shot) = self.shot(&fingerprint(snap)) else { return Ok(false) };
+    pub(super) fn decider_says_done(&self, task: &Task, name: &str, question: &str, snap: &Snapshot) -> Result<(bool, Option<f64>)> {
+        let Some(shot) = self.shot(&fingerprint(snap)) else { return Ok((false, None)) };
         let q = task.fmt(question)?;
         let options = vec![("yes".to_string(), format!("Yes: {q}")), ("no".to_string(), "No, or it can't be seen on the screen.".to_string())];
         let d = match self.decider.decide(&json!({"question": q}), &options, false, Some(&shot)) {
@@ -81,13 +81,13 @@ impl Runner<'_> {
             Err(e) => {
                 // Fail closed: no answer is no.
                 self.log.write(json!({"event": "decider_check", "host_ms": now_ms(), "task": task.template.task, "subgoal": name, "error": short(&e.to_string(), 300)}))?;
-                return Ok(false);
+                return Ok((false, None));
             }
             Ok(d) => d,
         };
         let yes = d.probabilities.get("yes").copied().unwrap_or(0.0);
         self.log.write(json!({"event": "decider_check", "host_ms": now_ms(), "task": task.template.task, "subgoal": name, "yes": round3(yes), "cost": d.cost}))?;
-        Ok(d.choice == "yes" && yes >= DONE_THRESHOLD)
+        Ok((d.choice == "yes" && yes >= DONE_THRESHOLD, Some(yes)))
     }
 
     pub(super) fn act(&mut self, o: &Opt, task: &Task, sg: Option<&Subgoal>) -> Result<Option<String>> {
@@ -156,7 +156,7 @@ impl Runner<'_> {
                     && s.keys.contains(&o.keys)
                 {
                     let fresh = self.agent.observe(true, 300, 5000)?;
-                    if !self.decider_says_done(task, "confirm", confirm, &fresh)? {
+                    if !self.decider_says_done(task, "confirm", confirm, &fresh)?.0 {
                         return Ok(Some(format!("the Decider did not confirm: {}", task.fmt(confirm)?)));
                     }
                 }

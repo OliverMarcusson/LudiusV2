@@ -8,9 +8,9 @@ about: "Write a short document in Word and save it as .docx in Documents. file_n
 defaults: {launch_query: word}
 example: {file_name: admission test memo, title: Admission test memo, body: "first point of the memo\nsecond point of the memo"}
 variants:
-  - [open_from_start, new_blank_enter, write_title, write_body, save_as, name_file, confirm_save, close_app]
+  - [open_from_start, new_blank_click, write_title, write_body, save_button, browse, name_file, confirm_save, close_app]
   - [open_from_start, new_blank_click, write_title, write_body, save_backstage, browse, name_file, confirm_save, close_app]
-weights: [1, 1]
+weights: [1, 0.25]
 budget_steps: 40
 budget_minutes: 8
 on_abandon: close_without_saving
@@ -39,6 +39,9 @@ subgoals:
     unreadable_ok: true
     avoid: [{role: edit}, {role: combo box}]
     done: {ask: "In Word, is the first paragraph \"{title}\" followed by these body paragraphs in order, in the document itself rather than a dialog or ribbon field: {body}?"}
+  save_button:
+    goal: "Click the Save button on Word's top-left toolbar (or click File then Save As) to open the Save As page"
+    done: {element: {role: button, name: '^Browse$'}}
   save_as:
     goal: "Open the Save As dialog with F12"
     keys: [F12]
@@ -64,5 +67,5 @@ subgoals:
       window: {process: winword.exe, title: '^{file_name}(\.docx)? - Word$'}
       file: {path: 'Documents\{file_name}.docx', paragraphs: "{title}\n{body}"}
   close_app:
-    goal: "Close Word"
+    goal: "Close Word by clicking its Close button"
     done: {window: {process: winword.exe, absent: true}}

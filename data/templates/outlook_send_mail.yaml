@@ -5,14 +5,15 @@ params: [to, to_name, subject, body]
 about: "Write a new mail to one colleague in Outlook and send it. to: the colleague's address <user>@${MAIL_DOMAIN}; subject: one line; body: the mail text (ASCII, a few short lines)."
 example: {to: "mvellinga@${MAIL_DOMAIN}", to_name: Marcus Vellinga, subject: lund accruals q4 status, body: "hi marcus\nlund accruals for q4 are booked\n- anna"}
 variants:
-  - [open_outlook, new_message_shortcut, fill_to, fill_subject, write_body, send_shortcut, close_outlook]
-  - [open_outlook, new_message_ribbon, fill_to, fill_subject, write_body, send_button, close_outlook]
+  - [open_outlook, new_message_ribbon, fill_to, fill_subject, write_body, send_button]
+  - [open_outlook, new_message_shortcut, fill_to, fill_subject, write_body, send_button]
+weights: [1, 0.1]
 budget_steps: 40
 budget_minutes: 8
 on_abandon: close_without_saving
 subgoals:
   open_outlook:
-    goal: "Open Outlook by searching for it in the Start menu"
+    goal: "Bring Outlook to the foreground (click Outlook on the taskbar if it is running, or open it from the Start menu)"
     launch: true
     keys: [Win]
     text: launch_query
@@ -23,12 +24,12 @@ subgoals:
     keys: [Ctrl+N]
     done: {window: {process: outlook.exe, title: "^Untitled - Message"}}
   new_message_ribbon:
-    goal: "Start a new mail with the New Email button on the Home tab"
+    goal: "Start a new mail by clicking the New Email button on the Home tab"
     done: {window: {process: outlook.exe, title: "^Untitled - Message"}}
   fill_to:
     goal: "Type {to} into the To field of the new mail"
     text: to
-    done: {ask: "In the new Outlook mail, is {to} resolved as the only To recipient (it may be displayed as {to_name})?"}
+    done: {ask: "In the new Outlook mail, does the To field contain {to} (or {to_name}) as the only To recipient?"}
   fill_subject:
     goal: "Type the subject into the Subject field: {subject}"
     text: subject
@@ -44,9 +45,6 @@ subgoals:
     allow_destructive: ["Send"]
     done: {mail: {mailbox: "{to}"}}
   send_button:
-    goal: "Send the mail with the Send button"
+    goal: "Click the Send button to send the mail"
     allow_destructive: ["Send"]
     done: {mail: {mailbox: "{to}"}}
-  close_outlook:
-    goal: "Close Outlook"
-    done: {window: {process: outlook.exe, absent: true}}

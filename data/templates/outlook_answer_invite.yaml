@@ -5,21 +5,20 @@ params: [to, to_name, subject, response]
 about: "Accept or decline a colleague's meeting invitation in the Outlook Inbox; Outlook sends the answer to the organizer. to: the organizer's address (<user>@${MAIL_DOMAIN}); subject: the invitation's exact subject, as listed; response: accept or decline."
 example: {to: "mvellinga@${MAIL_DOMAIN}", to_name: Marcus Vellinga, subject: lund accruals q4 review, response: accept}
 variants:
-  - [open_outlook, open_invite, choose, send, close_outlook]
+  - [open_outlook, open_invite, choose, send]
 budget_steps: 30
 budget_minutes: 6
 on_abandon: close_without_saving
 subgoals:
   open_outlook:
-    goal: "Open Outlook by searching for it in the Start menu"
+    goal: "Bring Outlook to the foreground (click Outlook on the taskbar if it is running, or open it from the Start menu)"
     launch: true
     keys: [Win]
     text: launch_query
     steps: 8
     done: {foreground: {process: outlook.exe, title: " - Outlook$"}}
   open_invite:
-    goal: "In the Inbox, open the meeting invitation {subject} from {to_name} in its own window (double-click it)"
-    keys: [Enter]
+    goal: "In the Inbox, double-click the meeting invitation {subject} from {to_name} to open it in its own window"
     done: {window: {process: outlook.exe, title: '^{subject}\s*-\s*Meeting'}}
   choose:
     goal: "In the invitation's window, click its {response} button"
@@ -40,6 +39,3 @@ subgoals:
       - {name: '^(Tentative|Propose New Time|Other Actions|Edit the Response before Sending|Do Not Send a Response)$'}
       - {name: '^(Previous Item|Next Item|Previous|Next)$'}
     done: {response: {}}
-  close_outlook:
-    goal: "Close Outlook"
-    done: {window: {process: outlook.exe, absent: true}}
