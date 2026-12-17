@@ -12,7 +12,7 @@ use rand::{RngExt as _, SeedableRng};
 use serde::Deserialize;
 use sha2::Digest;
 
-use super::check::{owned_problem, uses_own_file};
+use super::check::{owned_problem, taken_names, uses_own_file};
 use super::validate::{Context, validate};
 use super::{BREAK, DayPlan, Narrative, PlanItem, REACTION_ONLY, Scenario, chat_channels, leaf, minutes};
 use crate::calls::CapReached;
@@ -235,7 +235,9 @@ struct Slots<'a> {
     replies: Vec<(String, String)>,
     saves: Vec<((String, String), String)>,
     fresh: Vec<(String, String)>,
-    downloads: bool,
+    downloads: Vec<(String, String)>,
+    used_files: BTreeSet<String>,
+    recycled_files: BTreeSet<String>,
 }
 
 impl Slots<'_> {
@@ -257,9 +259,20 @@ impl Slots<'_> {
     fn own(&self, k: &str) -> Option<Vec<IndexMap<String, String>>> {
         let (t, owned, day) = (&self.templates[k], &self.d.owned, self.d.day());
         let (mut fits, mut known) = (Vec::new(), owned.is_empty());
+        let recycle = t.cap() == "file.recycle";
         for path in owned.keys() {
             let name = path.rsplit('\\').next().unwrap_or(path);
             let (stem, ext) = name.rsplit_once('.').unwrap_or(("", name));
+            let stem_cf = casefold(stem);
+            let name_cf = casefold(name);
+            if self.recycled_files.contains(&stem_cf) || self.recycled_files.contains(&name_cf) {
+                known = true;
+                continue;
+            }
+            if recycle && (self.used_files.contains(&stem_cf) || self.used_files.contains(&name_cf)) {
+                known = true;
+                continue;
+            }
             for c in [vec![("file_name", name)], vec![("file_name", stem)], vec![("file_name", stem), ("file_ext", ext)]] {
                 let params: IndexMap<String, String> = c.into_iter().map(|(a, b)| (a.to_string(), b.to_string())).collect();
                 let it = PlanItem { at: "00:00".into(), template: k.into(), params: params.clone(), ..Default::default() };
@@ -282,6 +295,13 @@ impl Slots<'_> {
             && let Some(fits) = self.own(k)
             && let Some(c) = fits.choose(&mut self.rng)
         {
+            if let Some(f) = c.get("file_name") {
+                let cf = casefold(f);
+                if cap == "file.recycle" {
+                    self.recycled_files.insert(cf.clone());
+                }
+                self.used_files.insert(cf);
+            }
             it.params.extend(c.clone());
         }
         let domain = crate::mail::domain();
@@ -318,6 +338,11 @@ impl Slots<'_> {
                     it.params.insert("share".into(), s.clone());
                 }
             }
+            "file.download" => {
+                if let Some((file_name, page)) = self.downloads.pop() {
+                    it.params.extend([("page".into(), page), ("file_name".into(), file_name)]);
+                }
+            }
             _ => {}
         }
         it
@@ -334,7 +359,7 @@ impl Slots<'_> {
             && (cap != "mail.save" || !self.saves.is_empty())
             && (cap != "chat.post" || !self.channels.is_empty())
             && (cap != "file.share" || !self.shares.is_empty())
-            && (cap != "file.download" || self.downloads)
+            && (cap != "file.download" || !self.downloads.is_empty())
             && (!uses_own_file(t) || self.own(k).is_none_or(|f| !f.is_empty()))
     }
 }
@@ -362,6 +387,14 @@ pub(crate) fn day_slots(d: &Day, templates: &BTreeMap<String, Template>, channel
     }
     let fresh = shuffled(&d.unread.intersection(&d.inbox).cloned().collect::<Vec<_>>(), &mut rng);
     let replies = shuffled(&d.replyable.intersection(&d.inbox).cloned().collect::<Vec<_>>(), &mut rng);
+    let taken_existing = taken_names(d.existing.iter().map(String::as_str), true);
+    let downloads = shuffled(
+        &super::downloads(&d.policy)
+            .into_iter()
+            .filter(|(f, _)| taken_names([f.as_str()], true).is_disjoint(&taken_existing))
+            .collect::<Vec<_>>(),
+        &mut rng,
+    );
     let people = d.narrative.people_names();
     let mut s = Slots {
         d,
@@ -376,7 +409,9 @@ pub(crate) fn day_slots(d: &Day, templates: &BTreeMap<String, Template>, channel
         replies,
         saves,
         fresh,
-        downloads: !super::downloads(&d.policy).is_empty(),
+        downloads,
+        used_files: BTreeSet::new(),
+        recycled_files: BTreeSet::new(),
     };
     let social = social()?;
     let mut first = Vec::new();
@@ -555,9 +590,24 @@ pub fn plan_day(llm: &LlmClient, d: &Day, templates: &BTreeMap<String, Template>
     let colleagues: BTreeSet<String> = n.colleagues(&p.user).into_iter().chain(n.boss(&p.user)).collect();
     if !colleagues.is_empty() {
         user += &format!(
-            "\nMail: reply only with the given subject; a read or filed mail is one listed under Inbox on the mail server (sender is its sender's address, subject exactly as listed). Recipients are <account>@{}.",
+            "\nMail: reply only with the given subject; a read or filed mail is one listed under Inbox on the mail server (sender is its sender's address, subject exactly as listed). Recipients are <account>@{}. Never reuse a file name verbatim as an email subject; vary subjects, messages, and notes from the recent content list.",
             crate::mail::domain()
         );
+    }
+    if work.iter().any(|it| templates.get(&it.template).is_some_and(|t| t.cap() == "calendar.invite")) {
+        let max_day = (d.date + chrono::Duration::days(super::MEETING_DAYS_AHEAD)).format("%Y-%m-%d");
+        user += &format!(
+            "\nMeeting invites: date must be a weekday (Mon-Fri) strictly after {} and on or before {max_day} (YYYY-MM-DD); start and end HH:MM between {} and {} (15-120 min).",
+            d.day(),
+            super::WORK_DAY.0,
+            super::WORK_DAY.1
+        );
+    }
+    if work.iter().any(|it| templates.get(&it.template).is_some_and(|t| t.params.iter().any(|p| p == "rows"))) {
+        user += "\nExcel rows: every cell must be 1-30 chars starting with a letter (letters, digits, spaces, . , ' & / -) or a whole number — no decimals, comma-decimals, currency symbols, or empty cells/trailing tabs.";
+    }
+    if work.iter().any(|it| matches!(templates.get(&it.template).map(|t| t.app.as_str()), Some("word" | "powerpoint"))) {
+        user += "\nWord/PowerPoint text: max 120 chars per line, starting with a letter or digit; only letters, digits, spaces and , . ; : ! ? & % # + / - (no apostrophes, no quotes, no ' - ' or '--', no list prefixes); for powerpoint_short_deck set both slide2_title and bullets2 or leave both empty \"\".";
     }
 
     let people = n.people_names();
@@ -605,10 +655,64 @@ pub fn plan_day(llm: &LlmClient, d: &Day, templates: &BTreeMap<String, Template>
     let mut items = merge(llm.json(PLAN_SYSTEM, &user, 0.9, 3)?)?;
     let mut rejects = validate(&items, &ctx)?;
     let have: BTreeSet<(&str, &str)> = items.iter().map(|it| (it.at.as_str(), it.template.as_str())).collect();
-    let unwritten: Vec<String> = work.iter().filter(|it| !have.contains(&(it.at.as_str(), it.template.as_str()))).map(|it| format!("- {} {} is missing", it.at, it.template)).collect();
-    if !rejects.is_empty() || !unwritten.is_empty() {
-        let fix: Vec<String> = rejects.iter().map(|(i, why)| format!("- item {i} ({} at {}): {why}", items[*i].template, items[*i].at)).chain(unwritten).collect();
-        items = merge(llm.json(PLAN_SYSTEM, &format!("{user}\n\nThese items were rejected; return the full corrected item list:\n{}", fix.join("\n")), 0.9, 3)?)?;
+    let missing_slots: Vec<&PlanItem> = work.iter().copied().filter(|it| !have.contains(&(it.at.as_str(), it.template.as_str()))).collect();
+    if !rejects.is_empty() || !missing_slots.is_empty() {
+        // Keep items that already passed validation; only ask the LLM to fix rejected/missing slots,
+        // showing its rejected attempts so it can address the exact cause without regressing good items.
+        let bad_idx: BTreeSet<usize> = rejects.iter().map(|(i, _)| *i).collect();
+        let good: BTreeMap<(String, String), PlanItem> = items
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| !bad_idx.contains(i))
+            .map(|(_, it)| ((it.at.clone(), it.template.clone()), it.clone()))
+            .collect();
+        let mut fix_lines: Vec<String> = rejects
+            .iter()
+            .map(|(i, why)| {
+                let it = &items[*i];
+                let prev = serde_json::json!({"at": it.at, "template": it.template, "params": it.params, "context": it.context});
+                format!("- {} at {}: {why}\n  previous attempt: {prev}", it.template, it.at)
+            })
+            .collect();
+        for it in &missing_slots {
+            let given = if it.params.is_empty() { String::new() } else { format!("; given {}", serde_json::to_string(&it.params).unwrap_or_default()) };
+            fix_lines.push(format!("- {} at {} is missing{given}", it.template, it.at));
+        }
+        let mut accepted_note = String::new();
+        if !good.is_empty() {
+            let used: Vec<String> = good.values().flat_map(|it| super::check::targets(it, &ctx.templates).into_iter().map(|(_, v)| v)).collect();
+            if !used.is_empty() {
+                accepted_note = format!("\nNames already accepted today (do not reuse): {}", used.join(", "));
+            }
+        }
+        let fix_prompt = format!(
+            "{user}\n\nOnly the following items were rejected or missing (all other items are already accepted). Return JSON {{\"items\": [...]}} containing ONLY the corrected items for these slots:{accepted_note}\n{}",
+            fix_lines.join("\n")
+        );
+        let fixed_draft: Draft = llm.json(PLAN_SYSTEM, &fix_prompt, 0.7, 3)?;
+        let mut fixed_map: BTreeMap<(String, String), PlanItem> = BTreeMap::new();
+        for mut x in fixed_draft.items {
+            x.normalize()?;
+            fixed_map.insert((x.at.clone(), x.template.clone()), x);
+        }
+        let mut combined = Vec::new();
+        for it in &work {
+            let key = (it.at.clone(), it.template.clone());
+            if let Some(ok_item) = good.get(&key) {
+                combined.push(ok_item.clone());
+            } else if let Some(x) = fixed_map.remove(&key) {
+                let mut m = (*it).clone();
+                m.content = x.content.into_iter().filter(|(k, _)| !it.params.contains_key(k)).collect();
+                m.params = x.params;
+                m.params.extend(it.params.clone());
+                if !x.context.is_empty() {
+                    m.context = x.context;
+                }
+                combined.push(m);
+            }
+        }
+        fill_recipient_names(&mut combined, &people);
+        items = combined;
         rejects = validate(&items, &ctx)?;
     }
     let bad: BTreeSet<usize> = rejects.iter().map(|(i, _)| *i).collect();

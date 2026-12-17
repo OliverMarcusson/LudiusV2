@@ -15,7 +15,7 @@ use ludius::llm::LlmClient;
 use ludius::nightly::worker::personas as load_personas;
 use ludius::options::{build_options, build_state, view};
 use ludius::paths::{data, root};
-use ludius::planner::{Day, Narrative, content_values, make_narrative, plan_day};
+use ludius::planner::{Day, Narrative, content_values, make_narrative, plan_day, targets};
 use ludius::policy::Policy;
 use ludius::tasks::{Persona, Task, TaskInstance, Template, load_template, load_yaml};
 use ludius_proto::v1::{Element, Rect, Snapshot, Window, window::Kind};
@@ -397,10 +397,149 @@ fn bench_planner(key: &str, models: &[String]) -> Result<()> {
     Ok(())
 }
 
+fn bench_week(key: &str, model: &str, narrative_path: &Path) -> Result<()> {
+    let personas = load_personas()?;
+    let templates = load_templates()?;
+    let nar_date = NaiveDate::from_ymd_opt(2026, 12, 18).unwrap();
+    let narrative: Narrative = if narrative_path.is_file() {
+        serde_yaml::from_str(&std::fs::read_to_string(narrative_path)?)?
+    } else {
+        let llm = LlmClient::new(key, Some(model))?;
+        let n = make_narrative(&llm, &personas, nar_date, "")?;
+        if let Some(p) = narrative_path.parent() {
+            std::fs::create_dir_all(p)?;
+        }
+        std::fs::write(narrative_path, serde_yaml::to_string(&n)?)?;
+        eprintln!("Generated shared narrative {:?} ({} people) in {}", n.company, n.people.len(), narrative_path.display());
+        n
+    };
+    let dates = [
+        NaiveDate::from_ymd_opt(2026, 12, 21).unwrap(),
+        NaiveDate::from_ymd_opt(2026, 12, 22).unwrap(),
+        NaiveDate::from_ymd_opt(2026, 12, 23).unwrap(),
+        NaiveDate::from_ymd_opt(2026, 12, 24).unwrap(),
+        NaiveDate::from_ymd_opt(2026, 12, 25).unwrap(),
+    ];
+    let t0 = Instant::now();
+    let handles: Vec<_> = personas
+        .iter()
+        .cloned()
+        .map(|p| {
+            let (key, model, narrative, templates) = (key.to_string(), model.to_string(), narrative.clone(), templates.clone());
+            std::thread::spawn(move || -> Result<Value> {
+                let llm = LlmClient::new(&key, Some(&model))?;
+                let mut history: Vec<String> = Vec::new();
+                let mut existing: Vec<String> = Vec::new();
+                let mut owned: BTreeMap<String, String> = BTreeMap::new();
+                let mut items = 0usize;
+                let mut rejects: Vec<Value> = Vec::new();
+                let mut errors: Vec<String> = Vec::new();
+                for date in dates {
+                    let day_str = date.format("%Y-%m-%d").to_string();
+                    let d = Day {
+                        narrative: &narrative,
+                        persona: &p,
+                        date,
+                        world: format!("Workday {date} at {}.", narrative.company),
+                        history: history.clone(),
+                        policy: Policy::default(),
+                        scenario: None,
+                        followups: IndexMap::new(),
+                        existing: existing.clone(),
+                        mail_threads: BTreeMap::new(),
+                        inbox: BTreeSet::new(),
+                        replyable: BTreeSet::new(),
+                        owned: owned.clone(),
+                        invites: BTreeSet::new(),
+                        unread: BTreeSet::new(),
+                        taken: Vec::new(),
+                        attached: BTreeMap::new(),
+                    };
+                    match plan_day(&llm, &d, &templates, None) {
+                        Ok((plan, notes)) => {
+                            let w = plan.items.iter().filter(|it| it.template != "break").count();
+                            items += w;
+                            for note in &notes {
+                                rejects.push(json!({"persona": p.user, "date": day_str, "note": note}));
+                            }
+                            for it in &plan.items {
+                                history.extend(content_values(it, &templates));
+                                for (_, v) in targets(it, &templates) {
+                                    existing.push(v);
+                                }
+                                if let Some(t) = templates.get(&it.template) {
+                                    for wpath in &t.writes {
+                                        if let Ok(filled) = ludius::template::format_map(wpath, |k| it.values().get(k).cloned()) {
+                                            owned.insert(ludius::template::casefold(&filled), day_str.clone());
+                                        }
+                                    }
+                                }
+                            }
+                            eprintln!("  {:10} {date}: {w} items, {} rejects", p.user, notes.len());
+                        }
+                        Err(e) => {
+                            eprintln!("  {:10} {date}: ERROR {e}", p.user);
+                            errors.push(format!("{} {date}: {e}", p.user));
+                        }
+                    }
+                }
+                Ok(json!({
+                    "persona": p.user, "items": items, "rejects": rejects, "errors": errors,
+                    "calls": llm.calls.get(), "retries": llm.retries.get(), "cost": llm.cost.get(),
+                    "prompt_tokens": llm.prompt_tokens.get(), "completion_tokens": llm.completion_tokens.get(),
+                    "reasoning_tokens": llm.reasoning_tokens.get(),
+                }))
+            })
+        })
+        .collect();
+
+    let mut per_persona = Vec::new();
+    let (mut tot_items, mut tot_rejects, mut tot_calls, mut tot_retries, mut tot_errs) = (0usize, 0usize, 0usize, 0usize, 0usize);
+    let (mut tot_cost, mut tot_in, mut tot_out, mut tot_reas) = (0.0f64, 0u64, 0u64, 0u64);
+    let mut all_rejects = Vec::new();
+    for h in handles {
+        let r = h.join().unwrap()?;
+        tot_items += r["items"].as_u64().unwrap() as usize;
+        tot_calls += r["calls"].as_u64().unwrap() as usize;
+        tot_retries += r["retries"].as_u64().unwrap() as usize;
+        tot_errs += r["errors"].as_array().unwrap().len();
+        tot_cost += r["cost"].as_f64().unwrap();
+        tot_in += r["prompt_tokens"].as_u64().unwrap();
+        tot_out += r["completion_tokens"].as_u64().unwrap();
+        tot_reas += r["reasoning_tokens"].as_u64().unwrap();
+        for rej in r["rejects"].as_array().unwrap() {
+            tot_rejects += 1;
+            all_rejects.push(rej.clone());
+        }
+        per_persona.push(r);
+    }
+    let wall_ms = t0.elapsed().as_millis() as u64;
+    eprintln!(
+        "\nWEEK SUMMARY ({model}): 40 persona-days in {wall_ms}ms | cost=${tot_cost:.5} | calls={tot_calls} retries={tot_retries} | items={tot_items} rejects={tot_rejects} ({:.2}%) errs={tot_errs} | tok=(in:{tot_in} out:{tot_out} reas:{tot_reas})",
+        100.0 * tot_rejects as f64 / (tot_items + tot_rejects).max(1) as f64
+    );
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&json!({
+            "model": model, "wall_ms": wall_ms, "cost": tot_cost,
+            "calls": tot_calls, "retries": tot_retries,
+            "items": tot_items, "rejects_count": tot_rejects, "errors_count": tot_errs,
+            "prompt_tokens": tot_in, "completion_tokens": tot_out, "reasoning_tokens": tot_reas,
+            "rejects": all_rejects, "per_persona": per_persona,
+        }))?
+    );
+    Ok(())
+}
+
 fn main() -> Result<()> {
     let key = api_key()?;
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
+        Some("week") => {
+            let nar = args.get(1).map(Path::new).context("usage: bench_models week NARRATIVE.yaml [MODEL]")?;
+            let model = args.get(2).cloned().unwrap_or_else(|| ludius::llm::DEFAULT_MODEL.to_string());
+            bench_week(&key, &model, nar)
+        }
         Some("decisions") => {
             let models: Vec<String> = if args.len() > 1 {
                 args[1..].to_vec()

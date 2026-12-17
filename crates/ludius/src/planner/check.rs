@@ -305,11 +305,22 @@ pub fn taken_names<'a>(paths: impl IntoIterator<Item = &'a str>, with_stem: bool
     out
 }
 
-/// The item's new content (not names of existing things) long enough to compare for near-duplicates.
+/// The item's new content (not names of existing things or fixed/reused identifiers) long enough to compare for near-duplicates.
 pub fn content_values(it: &PlanItem, templates: &BTreeMap<String, Template>) -> Vec<String> {
     let Some(t) = templates.get(&it.template) else { return vec![] };
-    let skip = refers_to_existing(t.cap());
-    it.values().into_iter().filter(|(k, v)| t.params.contains(k) && !skip.contains(&k.as_str()) && v.chars().count() >= MIN_COMPARE).map(|(_, v)| v).collect()
+    let cap = t.cap();
+    let skip = refers_to_existing(cap);
+    let non_prose: &[&str] = match cap {
+        "file.download" => &["page", "file_name"],
+        "calendar.invite" => &["location"],
+        "file.reuse" | "file.organize" => &["new_name"],
+        _ => &[],
+    };
+    it.values()
+        .into_iter()
+        .filter(|(k, v)| t.params.contains(k) && !skip.contains(&k.as_str()) && !non_prose.contains(&k.as_str()) && v.chars().count() >= MIN_COMPARE)
+        .map(|(_, v)| v)
+        .collect()
 }
 
 pub(crate) fn grid(rows: &str) -> Option<String> {
@@ -320,7 +331,7 @@ pub(crate) fn grid(rows: &str) -> Option<String> {
     for (r, row) in grid.iter().enumerate() {
         for (c, cell) in row.iter().enumerate() {
             if !fullmatch(CELL, cell) || *cell != cell.trim() {
-                return Some(format!("cell {cell:?}: a short text starting with a letter, or a whole number"));
+                return Some(format!("cell {cell:?}: 1-30 chars starting with a letter (letters, digits, spaces, . , ' & / -), or a whole number (no decimals, currency symbols, or empty cells)"));
             }
             let cf = casefold(cell);
             let above = grid[..r].iter().filter_map(|g| g.get(c)).map(|a| casefold(a));

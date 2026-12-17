@@ -116,18 +116,47 @@ impl LlmClient {
 
     pub fn post(&self, body: &Value) -> Result<Value> {
         let endpoint = std::env::var("LUDIUS_PLANNER_URL").unwrap_or_else(|_| ENDPOINT.into());
-        let r = self.http.post(&endpoint).bearer_auth(&self.key).header("X-Title", "Ludius planner").json(body).send()?;
-        let status = r.status();
-        let text = r.text()?;
-        if status != 200 {
-            bail!("OpenRouter {}: {}", status.as_u16(), text.chars().take(300).collect::<String>());
+        let mut last = String::new();
+        for attempt in 0..3 {
+            if attempt > 0 {
+                std::thread::sleep(Duration::from_secs(1 << (attempt - 1)));
+            }
+            let r = match self.http.post(&endpoint).bearer_auth(&self.key).header("X-Title", "Ludius planner").json(body).send() {
+                Ok(r) => r,
+                Err(e) => {
+                    last = e.to_string();
+                    continue;
+                }
+            };
+            let status = r.status().as_u16();
+            let text = match r.text() {
+                Ok(t) => t,
+                Err(e) => {
+                    last = e.to_string();
+                    continue;
+                }
+            };
+            if status == 429 || status >= 500 {
+                last = format!("OpenRouter {status}: {}", text.chars().take(300).collect::<String>());
+                continue;
+            }
+            if status != 200 {
+                bail!("OpenRouter {status}: {}", text.chars().take(300).collect::<String>());
+            }
+            let data: Value = match serde_json::from_str(&text) {
+                Ok(d) => d,
+                Err(e) => {
+                    last = e.to_string();
+                    continue;
+                }
+            };
+            self.cost.set(self.cost.get() + data["usage"]["cost"].as_f64().unwrap_or(0.0));
+            self.prompt_tokens.set(self.prompt_tokens.get() + data["usage"]["prompt_tokens"].as_u64().unwrap_or(0));
+            self.completion_tokens.set(self.completion_tokens.get() + data["usage"]["completion_tokens"].as_u64().unwrap_or(0));
+            self.reasoning_tokens.set(self.reasoning_tokens.get() + data["usage"]["completion_tokens_details"]["reasoning_tokens"].as_u64().unwrap_or(0));
+            return Ok(data);
         }
-        let data: Value = serde_json::from_str(&text)?;
-        self.cost.set(self.cost.get() + data["usage"]["cost"].as_f64().unwrap_or(0.0));
-        self.prompt_tokens.set(self.prompt_tokens.get() + data["usage"]["prompt_tokens"].as_u64().unwrap_or(0));
-        self.completion_tokens.set(self.completion_tokens.get() + data["usage"]["completion_tokens"].as_u64().unwrap_or(0));
-        self.reasoning_tokens.set(self.reasoning_tokens.get() + data["usage"]["completion_tokens_details"]["reasoning_tokens"].as_u64().unwrap_or(0));
-        Ok(data)
+        bail!("{last}")
     }
 }
 

@@ -237,3 +237,81 @@ fn validate_rejects_opening_a_mail_filed_earlier() {
     assert_eq!(got[0].0, 1);
     assert!(got[0].1.contains("filed"), "{got:?}");
 }
+
+#[test]
+fn non_prose_identifiers_skip_dedup_but_keep_collision_checks() {
+    setup();
+    let ts = templates().unwrap();
+    // Intranet download page/file_name are fixed server picks, not LLM prose
+    let dl = item("edge_download_file", "09:00", &[("page", "Month-end close checklist and timetable"), ("file_name", "Close timetable October 2026.csv")]);
+    assert!(content_values(&dl, &ts).is_empty());
+    assert_eq!(targets(&dl, &ts), vec![("file_name".into(), "Close timetable October 2026.csv".into())]);
+    // Meeting room location is reusable across days, while subject/body are still prose-deduped
+    let inv = item("outlook_send_invite", "10:00", &[("to", "bek@ludius.test"), ("to_name", "Bo Ek"), ("subject", "Quarterly planning sync"), ("location", "Warehouse conference room"), ("date", "2026-11-02"), ("start", "10:00"), ("end", "10:30"), ("body", "Let us align on Q4 targets.")]);
+    let vals = content_values(&inv, &ts);
+    assert!(!vals.iter().any(|v| v == "Warehouse conference room"), "{vals:?}");
+    assert!(vals.iter().any(|v| v == "Quarterly planning sync"), "{vals:?}");
+    // word_save_as_copy new_name is expected to be a version of file_name, so skip near-dup but still check collisions
+    let copy = item("word_save_as_copy", "11:00", &[("file_name", "year-end close notes"), ("new_name", "year-end close notes v2"), ("body", "Added Q4 appendix items.")]);
+    let cvals = content_values(&copy, &ts);
+    assert!(!cvals.iter().any(|v| v.contains("year-end close")), "{cvals:?}");
+    assert_eq!(targets(&copy, &ts), vec![("new_name".into(), "year-end close notes v2".into())]);
+}
+
+#[test]
+fn slots_prefill_downloads_and_avoid_recycle_conflicts() {
+    setup();
+    let persona: crate::tasks::Persona = crate::tasks::load_yaml(&crate::paths::data().join("personas").join("aberg.yaml")).unwrap();
+    let narrative = Narrative {
+        company: "Acme".into(),
+        city: "Town".into(),
+        summary: "s".into(),
+        people: vec![Person { name: persona.name.clone(), role: "Clerk".into(), department: "Finance".into(), user: persona.user.clone(), manager: String::new() }],
+        channels: Default::default(),
+        shares: Default::default(),
+        projects: vec![],
+        events: vec![],
+        revised: String::new(),
+        accounts: vec![persona.user.clone()],
+        history: vec![],
+    };
+    let all = templates().unwrap();
+    let dl_only: BTreeMap<_, _> = all.iter().filter(|(_, t)| t.cap() == "file.download").map(|(k, v)| (k.clone(), v.clone())).collect();
+    let mut d = Day {
+        narrative: &narrative,
+        persona: &persona,
+        date: chrono::NaiveDate::from_ymd_opt(2026, 10, 28).unwrap(),
+        world: String::new(),
+        history: vec![],
+        policy: Default::default(),
+        scenario: None,
+        followups: Default::default(),
+        existing: vec![],
+        mail_threads: Default::default(),
+        inbox: Default::default(),
+        replyable: Default::default(),
+        owned: BTreeMap::from([(r"documents\old_note.txt".into(), "2026-10-20".into())]),
+        invites: Default::default(),
+        unread: Default::default(),
+        taken: vec![],
+        attached: Default::default(),
+    };
+    let dl_slots = make::day_slots(&d, &dl_only, vec![], &Default::default(), &Default::default(), &[]).unwrap();
+    let work: Vec<_> = dl_slots.iter().filter(|it| it.template != BREAK).collect();
+    assert!(!work.is_empty());
+    for it in &work {
+        assert!(!it.params.get("page").unwrap_or(&String::new()).is_empty());
+        assert!(!it.params.get("file_name").unwrap_or(&String::new()).is_empty());
+    }
+    // Recycling the only owned file must not conflict with another own-file slot on the same day
+    let own_only: BTreeMap<_, _> = all.iter().filter(|(k, _)| matches!(k.as_str(), "explorer_recycle_file" | "explorer_rename_move")).map(|(k, v)| (k.clone(), v.clone())).collect();
+    for day in 1..=10 {
+        d.date = chrono::NaiveDate::from_ymd_opt(2026, 11, day).unwrap();
+        let items = make::day_slots(&d, &own_only, vec![], &Default::default(), &Default::default(), &[]).unwrap();
+        let work: Vec<_> = items.iter().filter(|it| it.template != BREAK).collect();
+        if let Some(rec) = work.iter().find(|it| it.template == "explorer_recycle_file") {
+            let f = rec.params.get("file_name").unwrap();
+            assert!(!work.iter().any(|it| it.template != "explorer_recycle_file" && it.params.get("file_name") == Some(f)), "{work:?}");
+        }
+    }
+}
