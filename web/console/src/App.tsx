@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import { ArrowLeft, Pause, Play } from "lucide-react"
 import { motion } from "motion/react"
 import { toast } from "sonner"
@@ -179,15 +179,17 @@ const KIND_LABEL: Record<Interaction["kind"], string> = {
   request_done: "delivered a request for"
 }
 
-function useInteractionAlerts(list: Interaction[] | undefined, now: number): Set<string> {
-  const [seen, setSeen] = useState<Set<string> | null>(null)
+function useInteractionAlerts(now: number): Set<string> {
+  const seen = useRef<Set<string> | null>(null)
   const [lit, setLit] = useState<Record<string, number>>({})
-  useEffect(() => {
-    if (!list) return
-    if (seen === null) return setSeen(new Set(list.map((i) => i.id)))
-    const fresh = list.filter((i) => !seen.has(i.id))
+  useInteractions((list) => {
+    if (seen.current === null) {
+      seen.current = new Set(list.map((i) => i.id))
+      return
+    }
+    const fresh = list.filter((i) => !seen.current!.has(i.id))
     if (!fresh.length) return
-    setSeen(new Set([...seen, ...fresh.map((i) => i.id)]))
+    for (const i of fresh) seen.current.add(i.id)
     const until = Date.now() + HIGHLIGHT_MS
     setLit((l) => ({
       ...l,
@@ -204,7 +206,7 @@ function useInteractionAlerts(list: Interaction[] | undefined, now: number): Set
         duration: HIGHLIGHT_MS
       })
     }
-  }, [list, seen])
+  })
   return new Set(Object.keys(lit).filter((vm) => lit[vm] > now))
 }
 
@@ -216,8 +218,7 @@ export default function LiveMonitor({ catalog }: { catalog: Catalog | null }) {
   const calls = useCalls()
   const admission = useAdmission()
   const run = useRun()
-  const interactions = useInteractions()
-  const lit = useInteractionAlerts(interactions.data ?? undefined, now)
+  const lit = useInteractionAlerts(now)
   const [paused, setPaused] = useState(false)
   const [columns, setColumns] = useState(() => {
     try {

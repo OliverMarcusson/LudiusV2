@@ -1,15 +1,6 @@
-import { createContext, useContext, useState, type ReactNode } from "react"
+import { useState, type ReactNode } from "react"
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
-function initialDark() {
-  try {
-    const saved = localStorage.getItem("ludius-theme")
-    return saved !== "light"
-  } catch {
-    return true
-  }
-}
-document.documentElement.classList.toggle("dark", initialDark())
-const ThemeContext = createContext({ dark: initialDark(), toggle: () => {} })
+import { initialDark, ThemeContext, useTheme } from "@/lib/theme"
 export function ThemeProvider({ children }: { children: ReactNode }) {
   const [dark, setDark] = useState(initialDark)
   function toggle() {
@@ -23,7 +14,6 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   }
   return <ThemeContext.Provider value={{ dark, toggle }}>{children}</ThemeContext.Provider>
 }
-export const useTheme = () => useContext(ThemeContext)
 export function ThemeButton() {
   const { dark, toggle } = useTheme()
   return (

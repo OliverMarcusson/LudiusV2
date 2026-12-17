@@ -17,6 +17,11 @@ const PortraitContext = createContext<
   error: null,
   generate: async () => {}
 })
+async function fetchPortraits(): Promise<PortraitState> {
+  const response = await fetch("/api/portraits", { cache: "no-store" })
+  if (!response.ok) throw new Error("Portraits unavailable")
+  return response.json()
+}
 export function PortraitProvider({ children }: { children: ReactNode }) {
   const [state, setState] = useState<PortraitState>({
     images: {},
@@ -24,13 +29,18 @@ export function PortraitProvider({ children }: { children: ReactNode }) {
   })
   const [busy, setBusy] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
-  async function refresh() {
-    const response = await fetch("/api/portraits", { cache: "no-store" })
-    if (!response.ok) throw new Error("Portraits unavailable")
-    setState(await response.json())
-  }
   useEffect(() => {
-    void refresh().catch(() => setError("Portraits unavailable"))
+    let cancelled = false
+    void fetchPortraits()
+      .then((next) => {
+        if (!cancelled) setState(next)
+      })
+      .catch(() => {
+        if (!cancelled) setError("Portraits unavailable")
+      })
+    return () => {
+      cancelled = true
+    }
   }, [])
   async function generate(user: string, replace = false) {
     if (busy !== null) return
@@ -50,7 +60,7 @@ export function PortraitProvider({ children }: { children: ReactNode }) {
         const problem = await response.json()
         throw new Error(problem.detail || problem.error || "Image generation failed")
       }
-      await refresh()
+      setState(await fetchPortraits())
     } catch (e) {
       setError(e instanceof Error ? e.message : "Image generation failed")
     } finally {

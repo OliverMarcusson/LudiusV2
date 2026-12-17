@@ -1,4 +1,4 @@
-import { type RefObject, useEffect, useState } from "react"
+import { type RefObject, useEffect, useRef, useState } from "react"
 
 
 export type VmState = "running" | "off" | "saved" | "paused" | "starting" | "stopping" | "saving" | "other"
@@ -128,8 +128,17 @@ export function parseAdmission(data: unknown): Admission {
   return a
 }
 
-export function usePolled<T>(url: string, parse: (data: unknown) => T, intervalMs = 2000): Polled<T> {
+export function usePolled<T>(
+  url: string,
+  parse: (data: unknown) => T,
+  intervalMs = 2000,
+  onData?: (data: T) => void,
+): Polled<T> {
   const [state, setState] = useState<Polled<T>>({ status: "loading", data: null, at: null, error: null })
+  const onDataRef = useRef(onData)
+  useEffect(() => {
+    onDataRef.current = onData
+  }, [onData])
   useEffect(() => {
     let stop = false
     let timer: number | undefined
@@ -141,7 +150,10 @@ export function usePolled<T>(url: string, parse: (data: unknown) => T, intervalM
         const res = await fetch(url, { cache: "no-store", signal: ctl.signal })
         if (!res.ok) throw new Error(`host agent answered ${res.status}`)
         const data = parse(await res.json())
-        if (!stop) setState({ status: "ok", data, at: Date.now(), error: null })
+        if (!stop) {
+          setState({ status: "ok", data, at: Date.now(), error: null })
+          onDataRef.current?.(data)
+        }
       } catch (e) {
         if (stop) return
         const error = ctl.signal.aborted ? "no answer within 5 s" : e instanceof Error ? e.message : String(e)
@@ -192,7 +204,8 @@ function parseInteractions(v: unknown): Interaction[] {
 
 export const useCalls = () => usePolled("/api/calls", parseCalls)
 const parseInteractionList = (data: unknown) => parseInteractions(record(data, "interaction data").interactions)
-export const useInteractions = () => usePolled("/api/interactions", parseInteractionList, 5000)
+export const useInteractions = (onData?: (data: Interaction[]) => void) =>
+  usePolled("/api/interactions", parseInteractionList, 5000, onData)
 export const useAdmission = () => usePolled("/api/admission", parseAdmission)
 
 export interface Stream {
