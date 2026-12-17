@@ -108,19 +108,49 @@ impl Runner<'_> {
                 (step, waited, wait_why) = (step - 1, waited + w0.elapsed().as_secs_f64(), AFTER_COMMIT.into());
                 continue;
             }
-            if let Some(reason) = unreadable_foreground(&snap) {
-                // Never let taskbar controls stand in for an unreadable app. Two fresh reads tolerate
-                // transient startup failures; exhausting them abandons without an LLM detour.
-                unreadable_reads += 1;
-                if unreadable_reads >= UNREADABLE_READS {
-                    self.log.write(json!({"event": "blocked", "host_ms": now_ms(), "task": t, "subgoal": name, "reason": reason}))?;
-                    return failed(step - 1, reason);
+            if unreadable_foreground(&snap).is_some() {
+                if let Some(locator) = self.visual.as_deref()
+                    && let Some((fg_idx, fg)) = snap.windows.iter().enumerate().find(|(_, w)| w.kind() == ludius_proto::v1::window::Kind::Foreground)
+                    && crate::visual::fallback_eligible(fg)
+                    && let Ok(png) = self.agent.screenshot()
+                    && !png.is_empty()
+                {
+                    match crate::visual::locate_for_subgoal(locator, &snap, fg_idx, &png, task, sg) {
+                        Ok(res) => {
+                            self.log.write(json!({
+                                "event": "visual_box", "host_ms": now_ms(), "task": t, "subgoal": name, "step": step,
+                                "model": res.location.model, "accepted": res.accepted,
+                                "present": round3(res.location.present), "confidence": round3(res.location.confidence),
+                                "latency_ms": res.location.latency_ms, "cost": res.location.cost,
+                                "crop": [res.crop.x, res.crop.y, res.crop.width, res.crop.height],
+                                "rect": [res.rect.x, res.rect.y, res.rect.width, res.rect.height],
+                            }))?;
+                            if let Some(el) = res.element {
+                                snap = crate::visual::attach_element(&snap, fg_idx, el);
+                            }
+                        }
+                        Err(e) => {
+                            self.log.write(json!({
+                                "event": "visual_box_error", "host_ms": now_ms(), "task": t, "subgoal": name, "step": step,
+                                "error": short(&e.to_string(), 300),
+                            }))?;
+                        }
+                    }
                 }
-                self.log.write(json!({"event": "wait", "host_ms": now_ms(), "task": t, "subgoal": name, "step": step, "reason": reason}))?;
-                std::thread::sleep(HUNG_WAIT);
-                snap = self.observe(10000)?;
-                step -= 1;
-                continue;
+                if let Some(reason) = unreadable_foreground(&snap) {
+                    // Never let taskbar controls stand in for an unreadable app. Two fresh reads tolerate
+                    // transient startup failures; exhausting them abandons without an LLM detour.
+                    unreadable_reads += 1;
+                    if unreadable_reads >= UNREADABLE_READS {
+                        self.log.write(json!({"event": "blocked", "host_ms": now_ms(), "task": t, "subgoal": name, "reason": reason}))?;
+                        return failed(step - 1, reason);
+                    }
+                    self.log.write(json!({"event": "wait", "host_ms": now_ms(), "task": t, "subgoal": name, "step": step, "reason": reason}))?;
+                    std::thread::sleep(HUNG_WAIT);
+                    snap = self.observe(10000)?;
+                    step -= 1;
+                    continue;
+                }
             }
             unreadable_reads = 0;
             // Ask once per screen: a wait or a no-change step leaves the answer as it was (warp8: 430 asks, 65% "not yet").

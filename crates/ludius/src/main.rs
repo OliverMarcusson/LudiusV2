@@ -486,10 +486,8 @@ fn main() -> Result<()> {
         let owner = std::fs::read_to_string(&day).ok().and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok()).and_then(|v| v["owner"].as_str().map(String::from));
         bail!("desktop reserved by {}; resume that Temporal day first", owner.as_deref().unwrap_or("an unreadable reservation"));
     }
-    // ponytail: LUDIUS_VISUAL (the OCR fallback agent) is not ported; a planned add-on.
-    if !env("LUDIUS_VISUAL").is_empty() {
-        bail!("LUDIUS_VISUAL={:?}: the visual fallback is not in the Rust controller yet", env("LUDIUS_VISUAL"));
-    }
+    let key = env("OPENROUTER_API_KEY");
+    let visual_enabled = ludius::visual::from_env(&key)?.is_some();
 
     let persona: Persona = load_yaml(persona_file()?)?;
     let task = match &task_path {
@@ -504,7 +502,6 @@ fn main() -> Result<()> {
         None => None,
     };
     let agent = HostAgent::new(&agent_addr, &vm)?;
-    let key = env("OPENROUTER_API_KEY");
     let decider = DecisionsClient::new(&key, Some(model), None)?;
     let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
     let log_path = match &task {
@@ -540,7 +537,8 @@ fn main() -> Result<()> {
     let assist = if env("LUDIUS_ASSIST") != "0" && !key.is_empty() { Some(Assist { llm: planner_llm(&key)? }) } else { None };
     let Some(mut task) = task else {
         // the drift canaries: one admitted task per app (only `apps` when given), results to runs/health.json
-        let mut runner = Runner::new(&agent, &decider, persona, &log, Clock::Compressed, Policy::from_env()?, Some(0), assist, None);
+        let mut runner = Runner::new(&agent, &decider, persona, &log, Clock::Compressed, Policy::from_env()?, Some(0), assist, None)
+            .with_visual(if visual_enabled { ludius::visual::from_env(&key)? } else { None });
         let mut desk = ludius::day::Live { runner: &mut runner, session: &session };
         let health = runs().join("health.json");
         let apps = apps.into_iter().collect();
@@ -550,7 +548,8 @@ fn main() -> Result<()> {
     };
     let name = task.template.task.clone();
     let composer = if key.is_empty() { None } else { Some(Composer { llm: planner_llm(&key)?, narrative: runs().join("world").join("narrative.yaml"), confirm: true }) };
-    let mut runner = Runner::new(&agent, &decider, persona, &log, clock, Policy::from_env()?, Some(seed), assist, composer);
+    let mut runner = Runner::new(&agent, &decider, persona, &log, clock, Policy::from_env()?, Some(seed), assist, composer)
+        .with_visual(if visual_enabled { ludius::visual::from_env(&key)? } else { None });
     let out = run_task(&mut runner, &session, &mut task, None, true, &Default::default())?;
     let reason = if out.reason.is_empty() { String::new() } else { format!(" - {}", out.reason) };
     println!("{name} (variant {}, seed {seed}): {} in {} steps{reason}", task.variant, out.status, out.steps);

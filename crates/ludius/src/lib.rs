@@ -37,6 +37,7 @@ pub mod share;
 pub mod tasks;
 pub mod template;
 pub mod timeline;
+pub mod visual;
 pub mod warp;
 pub mod world_state;
 

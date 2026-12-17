@@ -13,11 +13,13 @@ csv = "1"
 fancy-regex = "0.14"
 fs2 = "0.4"
 indexmap = { version = "2", features = ["serde"] }
+jpeg-encoder = "0.7.1"
 ludius-proto = { version = "0.1.0", path = "../ludius-proto" }
 ludius-intranet = { path = "../ludius-intranet", optional = true }
 ludius-chat = { path = "../ludius-chat", default-features = false }
 ludius-mail = { path = "../ludius-mail", default-features = false }
 ludius-share = { path = "../ludius-share", optional = true }
+png = "0.17"
 rand = "0.10.3"
 regex = "1.13.1"
 reqwest = { version = "0.13.5", default-features = false, features = ["json", "blocking", "rustls"] }

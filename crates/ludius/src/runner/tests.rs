@@ -10,10 +10,12 @@ use crate::options::Opt;
 #[derive(Default)]
 struct Fake {
     snapshot: RefCell<Option<Snapshot>>,
+    shot: RefCell<Vec<u8>>,
     size: Cell<(i32, i32)>,
     pos: Cell<(i32, i32)>,
     offset: Cell<i32>,
     chords: RefCell<Vec<Vec<u32>>>,
+    clicks: Cell<usize>,
 }
 
 impl Agent for Fake {
@@ -25,6 +27,12 @@ impl Agent for Fake {
         Ok(0)
     }
     fn click(&self, _: u32) -> Result<i64> {
+        self.clicks.set(self.clicks.get() + 1);
+        if let Some(s) = self.snapshot.borrow_mut().as_mut()
+            && s.windows.iter().any(|w| w.no_tree && !w.elevated_unreadable)
+        {
+            s.windows.clear();
+        }
         Ok(0)
     }
     fn chord(&self, vks: Vec<u32>) -> Result<i64> {
@@ -48,7 +56,7 @@ impl Agent for Fake {
         Ok(Snapshot { screen_width: w, screen_height: h, dpi: 96, cursor_x: x, cursor_y: y, ..Default::default() })
     }
     fn screenshot(&self) -> Result<Vec<u8>> {
-        Ok(vec![])
+        Ok(self.shot.borrow().clone())
     }
 }
 
@@ -222,4 +230,67 @@ fn a_commit_is_an_allowlisted_click_or_the_subgoals_key() {
     assert!(steps::closed(Some(7), &snap(&[3])), "the dialog in front closed");
     assert!(!steps::closed(Some(7), &snap(&[7, 9])), "Send to opened a submenu, Explorer still there");
     assert!(!steps::closed(Some(7), &snap(&[])), "unreadable is not closed");
+}
+
+#[test]
+fn visual_box_fallback_clicks_no_tree_target_and_skips_elevated() {
+    use crate::decisions::{BoxLocation, BoxLocator};
+    use ludius_proto::v1::{Window, window::Kind};
+
+    struct PickFirstVisual;
+    impl Decider for PickFirstVisual {
+        fn decide(&self, _: &Value, opts: &Options, _: bool, _: Option<&[u8]>) -> Result<Decision> {
+            let pick = opts.iter().find(|(_, t)| t.starts_with("click [")).or_else(|| opts.first()).unwrap().0.clone();
+            Ok(Decision { choice: pick, confidence: 0.95, ..Default::default() })
+        }
+    }
+    struct StubBox(BoxLocation);
+    impl BoxLocator for StubBox {
+        fn locate(&self, _: &[u8], _: &str, _: &str, _: Option<&str>) -> Result<BoxLocation> {
+            Ok(self.0.clone())
+        }
+    }
+
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let ledger_png = std::fs::read(root.join("fixtures/ledger-drawn/client.png")).unwrap();
+    let tpl = crate::tasks::load_template(&root.join("data/templates/notepad_write_note.yaml")).unwrap();
+    let inst = crate::tasks::TaskInstance { template: tpl.task.clone(), params: tpl.example.clone(), variant: Some(0), ..Default::default() };
+
+    // 1. Custom-drawn no_tree window -> visual fallback synthesizes element and Runner clicks inside its bounds
+    let (agent, gt_log) = (Fake::default(), log());
+    *agent.shot.borrow_mut() = ledger_png.clone();
+    *agent.snapshot.borrow_mut() = Some(Snapshot {
+        screen_width: 780,
+        screen_height: 610,
+        windows: vec![Window { title: "Ledger".into(), process_name: "notepad.exe".into(), kind: Kind::Foreground as i32, no_tree: true, bounds: Some(Rect { x: 0, y: 0, width: 780, height: 610 }), ..Default::default() }],
+        ..Default::default()
+    });
+    let mut task = Task::new(tpl.clone(), inst.clone(), &mut StdRng::seed_from_u64(0)).unwrap();
+    let sg: Subgoal = serde_json::from_value(json!({"goal": "Click the blue Save button", "allow_destructive": ["Save"], "done": {"window": {"process": "notepad.exe", "absent": true}}})).unwrap();
+    let persona = || -> Persona { serde_yaml::from_str("{name: t, user: t}").unwrap() };
+    let decider = PickFirstVisual;
+    let mut r = Runner::new(&agent, &decider, persona(), &gt_log, Clock::Compressed, Policy::default(), Some(1), None, None)
+        .with_visual(Some(Box::new(StubBox(BoxLocation { present: 0.99, left: 0.72, top: 0.91, right: 0.85, bottom: 0.96, confidence: 0.97, model: "typesafe/jev-1.16".into(), ..Default::default() }))));
+    let (ok, steps, why) = r.subgoal_steps(&mut task, "save_ledger", &sg, 3, Instant::now(), false, None).unwrap();
+    assert!(ok, "expected visual click to succeed, got {why}");
+    assert_eq!(steps, 1);
+    assert_eq!(agent.clicks.get(), 1);
+    let (cx, cy) = agent.pos.get();
+    assert!((560..=665).contains(&cx) && (555..=590).contains(&cy), "clicked outside Save box: ({cx}, {cy})");
+
+    // 2. Elevated UAC window must NEVER use visual fallback even when no_tree is set
+    let (agent2, gt_log2) = (Fake::default(), log());
+    *agent2.shot.borrow_mut() = ledger_png;
+    *agent2.snapshot.borrow_mut() = Some(Snapshot {
+        screen_width: 780,
+        screen_height: 610,
+        windows: vec![Window { title: "Elevated".into(), process_name: "notepad.exe".into(), kind: Kind::Foreground as i32, no_tree: true, elevated_unreadable: true, bounds: Some(Rect { x: 0, y: 0, width: 780, height: 610 }), ..Default::default() }],
+        ..Default::default()
+    });
+    let mut task2 = Task::new(tpl, inst, &mut StdRng::seed_from_u64(0)).unwrap();
+    let mut r2 = Runner::new(&agent2, &decider, persona(), &gt_log2, Clock::Compressed, Policy::default(), Some(1), None, None)
+        .with_visual(Some(Box::new(StubBox(BoxLocation { present: 0.99, left: 0.72, top: 0.91, right: 0.85, bottom: 0.96, confidence: 0.97, ..Default::default() }))));
+    let (ok2, _, why2) = r2.subgoal_steps(&mut task2, "elevated", &sg, 2, Instant::now(), false, None).unwrap();
+    assert!(!ok2 && why2.starts_with("foreground unreadable:"), "{why2}");
+    assert_eq!(agent2.clicks.get(), 0);
 }

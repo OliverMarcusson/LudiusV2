@@ -189,9 +189,10 @@ fn day_thread(cfg: &Config, inp: &DayInput, ready: &mpsc::Sender<Result<()>>, jo
         let planner = (planner(env("LUDIUS_ASSIST") != "0")?, planner(true)?);
         let react = if cfg.key.is_empty() || (!crate::chat::available() && !crate::mail::available()) { None } else { Some((llm("LUDIUS_REACT_MODEL")?, DecisionsClient::new(&cfg.key, None, None)?)) };
         let digest = Sha256::digest(format!("{}/{user}/{}", cfg.vm, inp.plan.date));
-        Ok((decider, log, planner, react, u32::from_be_bytes(digest[..4].try_into()?) as u64, crate::planner::templates()?, crate::policy::Policy::from_env()?))
+        let visual = crate::visual::from_env(&cfg.key)?;
+        Ok((decider, log, planner, react, visual, u32::from_be_bytes(digest[..4].try_into()?) as u64, crate::planner::templates()?, crate::policy::Policy::from_env()?))
     })();
-    let (decider, log, planner, react, seed, templates, policy) = match built {
+    let (decider, log, planner, react, visual, seed, templates, policy) = match built {
         Ok(b) => b,
         Err(e) => {
             let _ = ready.send(Err(e));
@@ -204,7 +205,7 @@ fn day_thread(cfg: &Config, inp: &DayInput, ready: &mpsc::Sender<Result<()>>, jo
     let assist = planner.0.map(|llm| Assist { llm });
     let composer = planner.1.map(|llm| Composer { llm, narrative: cfg.runs.join("world").join("narrative.yaml"), confirm: true });
     let pacing = if inp.clock == Clock::TimeJump { Clock::Compressed } else { inp.clock };
-    let mut runner = Runner::new(&agent, &decider, cfg.persona.clone(), &log, pacing, policy.clone(), Some(seed), assist, composer);
+    let mut runner = Runner::new(&agent, &decider, cfg.persona.clone(), &log, pacing, policy.clone(), Some(seed), assist, composer).with_visual(visual);
     let world = World::new(&cfg.runs);
     let mut reactor = react.as_ref().map(|(llm, d)| {
         let mut r = crate::react::Reactor::new(cfg.persona.clone(), templates.clone(), policy.clone(), llm, cfg.runs.join("world").join("narrative.yaml"), &log).with_decider(d);

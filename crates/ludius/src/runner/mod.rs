@@ -213,6 +213,7 @@ pub struct Runner<'a> {
     pub policy: Policy,
     pub assist: Option<Assist>,
     pub composer: Option<Composer>,
+    pub visual: Option<Box<dyn crate::decisions::BoxLocator>>,
     rng: StdRng,
     snap: Snapshot,
     display: Option<(i32, i32, i32)>,
@@ -246,6 +247,7 @@ impl<'a> Runner<'a> {
             policy,
             assist,
             composer,
+            visual: None,
             rng: seed.map(StdRng::seed_from_u64).unwrap_or_else(|| StdRng::from_rng(&mut rand::rng())),
             snap: Snapshot::default(),
             display: None,
@@ -256,6 +258,11 @@ impl<'a> Runner<'a> {
             focus_shared: false,
             observe_ms: 0,
         }
+    }
+
+    pub fn with_visual(mut self, visual: Option<Box<dyn crate::decisions::BoxLocator>>) -> Self {
+        self.visual = visual;
+        self
     }
 
     fn gauss(&mut self, mu: f64, sigma: f64) -> f64 {
