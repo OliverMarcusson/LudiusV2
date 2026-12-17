@@ -1621,6 +1621,7 @@ dependencies = [
 name = "ludius-host-agent"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "hyper",
  "jpeg-encoder",
  "libc",
@@ -1629,6 +1630,7 @@ dependencies = [
  "rand 0.10.3",
  "regex",
  "reqwest",
+ "serde",
  "serde_json",
  "tokio",
  "tokio-vsock",
