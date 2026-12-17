@@ -28,13 +28,16 @@
 
 - name: Grommunio packages
   ansible.builtin.apt:
-    name: [mariadb-server, nginx, gromox, grommunio-common, grommunio-admin-api, grommunio-admin-web]
+    name: [mariadb-server, nginx, libnginx-mod-http-brotli-filter, gromox, grommunio-common, grommunio-admin-api]
+    install_recommends: false
   failed_when: false
 
-- name: Nginx modules enabled, default site off
+- name: Nginx minimal config (single worker, no admin vhost or VTS)
   ansible.builtin.shell: |
-    for m in /usr/share/nginx/modules-available/*.conf; do ln -sf "$m" "/etc/nginx/modules-enabled/50-$(basename "$m")"; done
-    rm -f /etc/nginx/sites-enabled/default
+    set -e
+    ln -sf /usr/share/nginx/modules-available/mod-http-brotli-filter.conf /etc/nginx/modules-enabled/50-mod-http-brotli-filter.conf
+    rm -f /etc/nginx/sites-enabled/default /etc/nginx/conf.d/grommunio-admin.conf /etc/nginx/modules-enabled/*vhost-traffic-status*
+    sed -i -e 's/^worker_processes .*/worker_processes 1;/' -e 's/worker_connections .*/worker_connections 256;/' /etc/nginx/nginx.conf
   changed_when: false
 
 - name: Range CA and server certificate
@@ -68,22 +71,48 @@
       ssl_certificate_key /etc/grommunio-common/ssl/server.key;
     mode: "0644"
 
-- name: Admin web uses the same certificate
-  ansible.builtin.file:
-    src: /etc/grommunio-common/nginx/ssl_certificate.conf
-    dest: /etc/grommunio-admin-common/nginx-ssl.conf
-    state: link
-    force: true
+- name: Finish package configuration and clean apt cache
+  ansible.builtin.shell: |
+    set -e
+    dpkg --configure -a
+    apt-get clean
+  changed_when: false
 
-- name: Finish package configuration
-  ansible.builtin.command: dpkg --configure -a
+- name: MariaDB low-memory configuration (grommunio metadata DB is under 1 MB)
+  ansible.builtin.copy:
+    dest: /etc/mysql/mariadb.conf.d/90-ludius.cnf
+    content: |
+      [mariadbd]
+      innodb_buffer_pool_size = 8M
+      innodb_log_buffer_size = 1M
+      innodb_log_file_size = 8M
+      aria_pagecache_buffer_size = 1M
+      key_buffer_size = 1M
+      tmp_table_size = 2M
+      max_heap_table_size = 2M
+      table_open_cache = 64
+      table_definition_cache = 64
+      max_connections = 32
+      thread_cache_size = 4
+      performance_schema = OFF
+      skip-name-resolve = ON
+    mode: "0644"
+
+- name: Curb glibc malloc arenas on MariaDB and active Gromox services
+  ansible.builtin.shell: |
+    set -e
+    for s in mariadb gromox-http gromox-delivery gromox-delivery-queue; do
+      install -d -m 0755 "/etc/systemd/system/${s}.service.d"
+      printf '[Service]\nEnvironment=MALLOC_ARENA_MAX=2\n' >"/etc/systemd/system/${s}.service.d/malloc.conf"
+    done
+    systemctl daemon-reload
   changed_when: false
 
 - name: MariaDB and nginx
   ansible.builtin.systemd_service:
     name: "{{ item }}"
     enabled: true
-    state: started
+    state: restarted
   loop: [mariadb, nginx]
 
 - name: Grommunio database
@@ -91,14 +120,20 @@
     set -e
     DBPW=$(openssl rand -hex 16)
     mariadb -e "CREATE DATABASE IF NOT EXISTS grommunio; CREATE USER IF NOT EXISTS 'grommunio'@'localhost' IDENTIFIED BY '$DBPW'; ALTER USER 'grommunio'@'localhost' IDENTIFIED BY '$DBPW'; GRANT ALL ON grommunio.* TO 'grommunio'@'localhost';"
-    printf 'mysql_username=grommunio\nmysql_password=%s\nmysql_dbname=grommunio\nschema_upgrade=host:srv01\n' "$DBPW" >/etc/gromox/mysql_adaptor.cfg
+    printf 'mysql_username=grommunio\nmysql_password=%s\nmysql_dbname=grommunio\nschema_upgrade=host:srv01\nconnection_num=2\n' "$DBPW" >/etc/gromox/mysql_adaptor.cfg
     printf "DB:\n  host: 'localhost'\n  user: 'grommunio'\n  pass: '%s'\n  database: 'grommunio'\n" "$DBPW" >/etc/grommunio-admin-api/conf.d/database.yaml
     if ! gromox-dbop -C >/dev/null; then rm -f /etc/gromox/mysql_adaptor.cfg; echo 'gromox-dbop -C failed' >&2; exit 1; fi
   args:
     creates: /etc/gromox/mysql_adaptor.cfg
   no_log: true
 
-- name: Gromox listeners (LDA on IPv6 loopback only) and HTTP
+- name: Limit Gromox MySQL connection pool (also on existing srv01)
+  ansible.builtin.lineinfile:
+    path: /etc/gromox/mysql_adaptor.cfg
+    regexp: '^connection_num='
+    line: 'connection_num=2'
+
+- name: Gromox listeners (LDA on IPv6 loopback only), in-process istore, and right-sized pools
   ansible.builtin.copy:
     dest: "/etc/gromox/{{ item.file }}"
     content: "{{ item.content }}"
@@ -112,6 +147,8 @@
         http_listen_tls = [::]:10443
         lda_listen = [::1]:25
         outgoing_smtp_url = smtp://[::1]:25
+        istore_standalone = 0
+        daemons_fd_limit = 4096
     - file: http.cfg
       content: |
         host_id=mail.{{ domain }}
@@ -119,6 +156,32 @@
         http_support_tls=true
         http_certificate_path=/etc/grommunio-common/ssl/chain.pem
         http_private_key_path=/etc/grommunio-common/ssl/server.key
+        context_num=64
+        context_average_mem=64K
+        http_thread_init_num=2
+        http_thread_charge_num=16
+    - file: smtp.cfg
+      content: |
+        context_num=16
+        context_average_mem=64K
+        lda_thread_init_num=1
+        lda_thread_charge_num=16
+    - file: delivery.cfg
+      content: |
+        free_context_num=16
+        work_threads_min=1
+        work_threads_max=2
+        dequeue_max_mem=64M
+    - file: exmdb_provider.cfg
+      content: |
+        table_size=64
+        populating_threads_num=1
+        exmdb_fts_index=no
+        cache_interval=30s
+    - file: exchange_emsmdb.cfg
+      content: |
+        async_threads_num=2
+        emsmdb_max_obh_per_session=4096
   loop_control:
     label: "{{ item.file }}"
 
@@ -129,14 +192,22 @@
     chmod 0640 /etc/grommunio-admin-api/conf.d/database.yaml
   changed_when: false
 
-- name: Gromox and admin API services
+- name: Disable unused Grommunio services (IMAP/POP3/PHP/admin-API/separate istore)
+  # Stopping gromox-istore before starting gromox-http frees [::1]:5000 for in-process exmdb_provider (istore_standalone=0).
+  # grommunio-admin CLI talks to MariaDB and exmdb directly without the uWSGI admin API daemon.
+  ansible.builtin.shell: |
+    for u in grommunio-admin-api.service grommunio-admin-api.socket gromox-istore.service gromox-midb.service \
+             gromox-event.service gromox-zcore.service php8.4-fpm.service phpsessionclean.timer; do
+      systemctl disable --now "$u" >/dev/null 2>&1 || true
+    done
+  changed_when: false
+
+- name: Active Gromox and nginx services
   ansible.builtin.systemd_service:
     name: "{{ item }}"
     enabled: true
     state: restarted
-  # gromox-istore serves exmdb on [::1]:5000 (domain create needs it); 3.14 has no gromox-timer
-  loop: [gromox-event, gromox-istore, gromox-http, gromox-midb, gromox-zcore, gromox-delivery, gromox-delivery-queue,
-         php8.4-fpm, grommunio-admin-api, nginx]
+  loop: [gromox-http, gromox-delivery-queue, gromox-delivery, nginx]
 
 - name: Grommunio admin password and range domain
   ansible.builtin.shell: |

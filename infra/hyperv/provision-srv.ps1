@@ -93,10 +93,11 @@ fi
 (
 __GROMMUNIO_INDEX__
 )
-# nginx fails its first start (the VTS module and the certificate are not in place yet): finish afterwards.
-apt-get -qq install -y mariadb-server nginx gromox grommunio-common grommunio-admin-api grommunio-admin-web >/dev/null 2>&1 || true
-for m in /usr/share/nginx/modules-available/*.conf; do ln -sf "$m" "/etc/nginx/modules-enabled/50-$(basename "$m")"; done
-rm -f /etc/nginx/sites-enabled/default
+# nginx fails its first start (the brotli module and certificate are not in place yet): finish afterwards.
+apt-get -qq install -y --no-install-recommends mariadb-server nginx libnginx-mod-http-brotli-filter gromox grommunio-common grommunio-admin-api >/dev/null 2>&1 || true
+ln -sf /usr/share/nginx/modules-available/mod-http-brotli-filter.conf /etc/nginx/modules-enabled/50-mod-http-brotli-filter.conf
+rm -f /etc/nginx/sites-enabled/default /etc/nginx/conf.d/grommunio-admin.conf /etc/nginx/modules-enabled/*vhost-traffic-status*
+sed -i -e 's/^worker_processes .*/worker_processes 1;/' -e 's/worker_connections .*/worker_connections 256;/' /etc/nginx/nginx.conf
 SSL=/etc/grommunio-common/ssl
 install -d -m 0755 $SSL
 if [ ! -f $SSL/chain.pem ]; then
@@ -108,23 +109,52 @@ if [ ! -f $SSL/chain.pem ]; then
 fi
 chmod 0600 $SSL/ca.key; chgrp gromox $SSL/server.key; chmod 0640 $SSL/server.key
 printf 'ssl_certificate %s/chain.pem;\nssl_certificate_key %s/server.key;\n' $SSL $SSL >/etc/grommunio-common/nginx/ssl_certificate.conf
-ln -sf /etc/grommunio-common/nginx/ssl_certificate.conf /etc/grommunio-admin-common/nginx-ssl.conf
 dpkg --configure -a >/dev/null
-systemctl enable --now mariadb nginx >/dev/null 2>&1
+apt-get clean
+cat >/etc/mysql/mariadb.conf.d/90-ludius.cnf <<'CNF'
+[mariadbd]
+innodb_buffer_pool_size = 8M
+innodb_log_buffer_size = 1M
+innodb_log_file_size = 8M
+aria_pagecache_buffer_size = 1M
+key_buffer_size = 1M
+tmp_table_size = 2M
+max_heap_table_size = 2M
+table_open_cache = 64
+table_definition_cache = 64
+max_connections = 32
+thread_cache_size = 4
+performance_schema = OFF
+skip-name-resolve = ON
+CNF
+for s in mariadb gromox-http gromox-delivery gromox-delivery-queue; do
+  install -d -m 0755 "/etc/systemd/system/${s}.service.d"
+  printf '[Service]\nEnvironment=MALLOC_ARENA_MAX=2\n' >"/etc/systemd/system/${s}.service.d/malloc.conf"
+done
+systemctl daemon-reload
+systemctl enable mariadb nginx >/dev/null 2>&1; systemctl restart mariadb nginx
 
 if ! grep -q '^mysql_password' /etc/gromox/mysql_adaptor.cfg 2>/dev/null; then
   DBPW=$(openssl rand -hex 16)
   mariadb -e "CREATE DATABASE IF NOT EXISTS grommunio; CREATE USER IF NOT EXISTS 'grommunio'@'localhost' IDENTIFIED BY '$DBPW'; ALTER USER 'grommunio'@'localhost' IDENTIFIED BY '$DBPW'; GRANT ALL ON grommunio.* TO 'grommunio'@'localhost';"
-  printf 'mysql_username=grommunio\nmysql_password=%s\nmysql_dbname=grommunio\nschema_upgrade=host:srv01\n' "$DBPW" >/etc/gromox/mysql_adaptor.cfg
+  printf 'mysql_username=grommunio\nmysql_password=%s\nmysql_dbname=grommunio\nschema_upgrade=host:srv01\nconnection_num=2\n' "$DBPW" >/etc/gromox/mysql_adaptor.cfg
   printf "DB:\n  host: 'localhost'\n  user: 'grommunio'\n  pass: '%s'\n  database: 'grommunio'\n" "$DBPW" >/etc/grommunio-admin-api/conf.d/database.yaml
   # The config doubles as the done marker: drop it if the schema init fails, so a rerun tries again.
   if ! gromox-dbop -C >/dev/null; then rm -f /etc/gromox/mysql_adaptor.cfg; echo 'gromox-dbop -C failed' >&2; exit 1; fi
 fi
-printf 'http_listen = [::]:10080\nhttp_listen_tls = [::]:10443\nlda_listen = [::1]:25\noutgoing_smtp_url = smtp://[::1]:25\n' >/etc/gromox/gromox.cfg
-printf 'host_id=mail.corp.ludius.test\ndefault_domain=corp.ludius.test\nhttp_support_tls=true\nhttp_certificate_path=%s/chain.pem\nhttp_private_key_path=%s/server.key\n' $SSL $SSL >/etc/gromox/http.cfg
+grep -q '^connection_num=' /etc/gromox/mysql_adaptor.cfg || echo 'connection_num=2' >>/etc/gromox/mysql_adaptor.cfg
+printf 'http_listen = [::]:10080\nhttp_listen_tls = [::]:10443\nlda_listen = [::1]:25\noutgoing_smtp_url = smtp://[::1]:25\nistore_standalone = 0\ndaemons_fd_limit = 4096\n' >/etc/gromox/gromox.cfg
+printf 'host_id=mail.corp.ludius.test\ndefault_domain=corp.ludius.test\nhttp_support_tls=true\nhttp_certificate_path=%s/chain.pem\nhttp_private_key_path=%s/server.key\ncontext_num=64\ncontext_average_mem=64K\nhttp_thread_init_num=2\nhttp_thread_charge_num=16\n' $SSL $SSL >/etc/gromox/http.cfg
+printf 'context_num=16\ncontext_average_mem=64K\nlda_thread_init_num=1\nlda_thread_charge_num=16\n' >/etc/gromox/smtp.cfg
+printf 'free_context_num=16\nwork_threads_min=1\nwork_threads_max=2\ndequeue_max_mem=64M\n' >/etc/gromox/delivery.cfg
+printf 'table_size=64\npopulating_threads_num=1\nexmdb_fts_index=no\ncache_interval=30s\n' >/etc/gromox/exmdb_provider.cfg
+printf 'async_threads_num=2\nemsmdb_max_obh_per_session=4096\n' >/etc/gromox/exchange_emsmdb.cfg
 chown -R grommunio:gromoxcf /etc/gromox; chmod 0750 /etc/gromox; chmod 0640 /etc/gromox/*.cfg
 chown grommunio:grommunio /etc/grommunio-admin-api/conf.d/database.yaml; chmod 0640 /etc/grommunio-admin-api/conf.d/database.yaml
-GX='gromox-event gromox-istore gromox-http gromox-midb gromox-zcore gromox-delivery gromox-delivery-queue php8.4-fpm grommunio-admin-api'
+for u in grommunio-admin-api.service grommunio-admin-api.socket gromox-istore.service gromox-midb.service gromox-event.service gromox-zcore.service php8.4-fpm.service phpsessionclean.timer; do
+  systemctl disable --now "$u" >/dev/null 2>&1 || true
+done
+GX='gromox-http gromox-delivery-queue gromox-delivery'
 systemctl enable $GX >/dev/null 2>&1; systemctl restart $GX nginx
 grommunio-admin passwd --password 'Admin2026' >/dev/null
 grommunio-admin domain list 2>/dev/null | grep -q 'corp.ludius.test' || grommunio-admin domain create -u 100 corp.ludius.test >/dev/null

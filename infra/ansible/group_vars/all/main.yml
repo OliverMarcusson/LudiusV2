@@ -32,6 +32,7 @@ storage: local-lvm
 template_vmid: 9000
 srv01_vmid: 110
 srv01_ip: "{{ range_net }}.11"
+srv01_memory_mb: 1536
 range_pool: ludius
 srv01_build_mac: "BC:24:11:4C:55:01"
 persona_cores: 4

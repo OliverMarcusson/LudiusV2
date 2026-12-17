@@ -93,7 +93,7 @@ if ($LASTEXITCODE) { throw "could not clear the sparse flag on $fixed" }
 Convert-VHD -Path $fixed -DestinationPath $vhd -VHDType Dynamic
 Resize-VHD -Path $vhd -SizeBytes 24GB
 
-$new = New-VM -Name $VMName -Generation 2 -MemoryStartupBytes 3GB -VHDPath $vhd -SwitchName 'Default Switch'
+$new = New-VM -Name $VMName -Generation 2 -MemoryStartupBytes 1536MB -VHDPath $vhd -SwitchName 'Default Switch'
 Set-Content -Encoding ascii (Join-Path $build 'vm-id') "$($new.Id)"
 Set-VM $VMName -ProcessorCount 2 -StaticMemory -AutomaticCheckpointsEnabled $false -CheckpointType Standard
 Set-VMNetworkAdapter -VMName $VMName -StaticMacAddress $macNat
