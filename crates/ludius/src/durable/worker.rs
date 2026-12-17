@@ -160,6 +160,7 @@ fn day_thread(cfg: &Config, inp: &DayInput, ready: &mpsc::Sender<Result<()>>, jo
     use crate::session::Session;
     let env = |k: &str| std::env::var(k).unwrap_or_default();
     let user = cfg.persona.user.clone();
+    crate::progress::write(&cfg.runs, &user, "preparing", "connecting", "Connecting to desktop", &inp.plan.date);
     let agent = match (|| -> Result<HostAgent> {
         if inp.plan.persona != user {
             bail!(Final("worker cannot drive another persona's plan".into()));
@@ -215,6 +216,7 @@ fn day_thread(cfg: &Config, inp: &DayInput, ready: &mpsc::Sender<Result<()>>, jo
     });
     let mut day = DayRunner::new(templates, &log, inp.clock, seed);
     day.reactor = reactor.as_mut().map(|r| r as &mut dyn crate::day::React);
+    crate::progress::write(&cfg.runs, &user, "preparing", "ready", "Desktop connected, starting day", &inp.plan.date);
     let _ = ready.send(Ok(()));
     let mut desk = Live { runner: &mut runner, session: &session };
     for (beat, job) in jobs {
@@ -241,6 +243,7 @@ impl DayActivities {
                 bail!(Final("plan date/persona differs from its workflow id".into()));
             }
             me.owner.claim(&i.key, &inp)?;
+            crate::progress::write(&me.cfg.runs, &me.cfg.persona.user, "preparing", "starting", "Preparing desktop & starting day", &inp.plan.date);
             me.on_day(&i.key, beat, move |day, _| day.start(&inp.plan))
         })
         .await

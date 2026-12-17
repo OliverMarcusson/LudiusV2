@@ -113,6 +113,9 @@ fn rejected(items: &[PlanItem], i: usize, c: &Context) -> Result<Option<String>>
 /// the persona's Inbox, write the day with the LLM and merge the mapped requests in.
 pub fn generate_day(llm: &LlmClient, world: &World, persona: &Persona, src: &Sources, date: NaiveDate, shared: &Shared) -> Result<Generated> {
     let user = persona.user.as_str();
+    let day_str = date.format("%Y-%m-%d").to_string();
+    let stage = |code: &str, detail: &str| crate::progress::write(&world.root, user, "planning", code, detail, &day_str);
+    stage("world", "Loading narrative & world state");
     let (auto, state, summary) = shared.hold("", || {
         let auto = revise_if_due(&mut |u| llm.json::<Revision>(planner::make::NARRATIVE_SYSTEM, u, 0.9, 2), world, &src.personas, date)?;
         let state = world_state::build(world, &auto.narrative.events, &src.personas, date)?;
@@ -125,23 +128,40 @@ pub fn generate_day(llm: &LlmClient, world: &World, persona: &Persona, src: &Sou
     let mut notes = vec![];
     let mut mapped: Vec<PlanItem> = vec![];
     let boss = requests::manager_of(n, user);
+    let mut cached_inbox: Option<Option<Vec<Message>>> = None;
     match &boss {
         Err(why) => notes.push(format!("requests: {why}")),
         // requests are mails: without a mail backend none could be delivered
         Ok(_) if !mail::available() => notes.push("requests: no mail backend".into()),
         Ok(boss) => {
+            stage("requests", &format!("Checking manager requests ({})", boss.name));
             let reports: Vec<&str> = src.personas.iter().map(|p| p.user.as_str()).filter(|u| *u == user || requests::manager_of(n, u).as_ref() == Ok(boss)).collect();
             let briefs = reports.iter().map(|u| (u.to_string(), world_state::brief(&state, u, date))).collect();
-            let inboxes = reports.iter().map(|u| (u.to_string(), (src.inbox)(u))).collect();
+            let inboxes: BTreeMap<String, Option<Vec<Message>>> = if reports.len() <= 1 {
+                reports.iter().map(|u| (u.to_string(), (src.inbox)(u))).collect()
+            } else {
+                std::thread::scope(|s| {
+                    let handles: Vec<_> = reports.iter().map(|u| (*u, s.spawn(move || (src.inbox)(u)))).collect();
+                    handles.into_iter().map(|(u, h)| (u.to_string(), h.join().ok().flatten())).collect()
+                })
+            };
             let send = |a: &str, b: &str, c: &str, d: &str, e: &str, f: &str, g: &str| mail::deliver(a, b, c, d, e, f, g);
             let day = shared.hold(&boss.user, || {
                 requests::ensure(&mut |u| llm.json::<Asks>(SYSTEM, u, 0.8, 1), &send, world, n, &briefs, &src.personas, &src.templates, &src.policy, date, boss, &inboxes)
             })?;
+            let sent_to_me = day.requests.iter().any(|r| r.to == user && r.status.as_deref() == Some("sent"));
+            if !sent_to_me {
+                cached_inbox = inboxes.get(user).cloned();
+            }
             notes.extend(day.rejects.iter().map(|r| format!("requests by {}: {r}", boss.user)));
             notes.extend(day.requests.iter().map(|r| format!("requests by {}: {} to {} {}", boss.user, r.status.as_deref().unwrap_or("None"), r.to, reply::py_repr(&r.subject))));
         }
     }
-    let inbox_mails = (src.inbox)(user);
+    stage("inbox", "Reading inbox & mapping requests");
+    let inbox_mails = match cached_inbox {
+        Some(got) => got,
+        None => (src.inbox)(user),
+    };
     let decider = src.decider.map(|d| d()).transpose()?;
     let role = role_templates(&src.templates, persona);
     if let (Ok(boss), Some(decider)) = (&boss, &decider) {
@@ -187,7 +207,21 @@ pub fn generate_day(llm: &LlmClient, world: &World, persona: &Persona, src: &Sou
     let existing = world_state::existing_files(world, user)?;
     let owned = owned_files(&world.root, user, &date.format("%Y-%m-%d").to_string())?;
     let inbox: BTreeSet<(String, String)> = inbox.into_iter().collect();
-    let replyable = mails.iter().filter(|m| inbox.contains(&(account(&m.sender), m.subject.clone())) && reply::unanswered(m, mail::matching(user, "sent", &m.subject, false).as_deref())).map(|m| (account(&m.sender), m.subject.clone())).collect();
+    // Fetch Sent Items once instead of one mail server roundtrip per inbox message; only fall back to per-subject matching when Sent Items hits the newest() page cap.
+    let sent_recent = if inbox.is_empty() { None } else { mail::newest(user, "sent") };
+    let sent_full = sent_recent.as_ref().is_some_and(|s| s.len() >= 50);
+    let replyable = mails
+        .iter()
+        .filter(|m| {
+            inbox.contains(&(account(&m.sender), m.subject.clone()))
+                && if sent_full {
+                    reply::unanswered(m, mail::matching(user, "sent", &m.subject, false).as_deref())
+                } else {
+                    reply::unanswered(m, sent_recent.as_deref())
+                }
+        })
+        .map(|m| (account(&m.sender), m.subject.clone()))
+        .collect();
     let invites: BTreeSet<(String, String)> = invites.into_iter().collect();
     let d = planner::Day {
         narrative: n,
@@ -208,7 +242,7 @@ pub fn generate_day(llm: &LlmClient, world: &World, persona: &Persona, src: &Sou
         taken: mapped.iter().map(|it| it.at.clone()).collect(),
         attached: files,
     };
-    let (mut plan, mut rejects) = planner::plan_day(llm, &d, &src.templates, decider.as_ref())?;
+    let (mut plan, mut rejects) = planner::plan_day_with_progress(llm, &d, &src.templates, decider.as_ref(), &stage)?;
 
     // a planned read of a mail that is not unread (any more) would fail: drop it
     let (stale, keep): (Vec<PlanItem>, Vec<PlanItem>) = plan.items.into_iter().partition(|x| {
@@ -236,7 +270,7 @@ pub fn generate_day(llm: &LlmClient, world: &World, persona: &Persona, src: &Sou
         shares: if full { member(&n.shares, user) } else { vec![] },
         invites: if full { invites.clone() } else { BTreeSet::new() },
     };
-    let colleagues = n.colleagues(user);
+    let colleagues: BTreeSet<String> = n.colleagues(user).into_iter().chain(n.boss(user)).collect();
     for mut it in mapped {
         let dups = requests::duplicates(&plan.items, &it, &world.root)?;
         let rest: Vec<PlanItem> = plan.items.iter().filter(|x| !dups.contains(x)).cloned().collect();
@@ -339,15 +373,25 @@ pub fn check_existing(world: &World, persona: &Persona, date: NaiveDate, src: &S
 
 /// Plan `persona`'s `date` once: an existing plan is checked and kept (its history repaired), never regenerated.
 pub fn ensure_day(generate: Generate, world: &World, persona: &Persona, src: &Sources, date: NaiveDate, shared: &Shared) -> Result<Planned> {
-    let path = world.plan_path(&persona.user, &date.format("%Y-%m-%d").to_string());
+    let day = date.format("%Y-%m-%d").to_string();
+    let path = world.plan_path(&persona.user, &day);
     let planned = |date: &str, generated, items, rejects, note| Planned { persona: persona.user.clone(), date: date.to_string(), path: path.display().to_string(), generated, items, rejects, note };
     if path.exists() {
+        crate::progress::write(&world.root, &persona.user, "planning", "checking", "Checking existing plan", &day);
         let plan = check_existing(world, persona, date, src)?;
         world.repair_history(&plan, &src.templates).map_err(|e| PlanConflict(format!("cannot restore the content history of {}: {e:#}", path.display())))?;
+        crate::progress::write(&world.root, &persona.user, "planning", "planned", &format!("Plan ready ({} items)", plan.items.len()), &day);
         return Ok(planned(&plan.date, false, plan.items.len(), vec![], String::new()));
     }
-    let g = generate(persona, date, shared)?;
+    let g = match generate(persona, date, shared) {
+        Ok(g) => g,
+        Err(e) => {
+            crate::progress::write(&world.root, &persona.user, "planning", "failed", &format!("Plan failed: {e}"), &day);
+            return Err(e);
+        }
+    };
     world.save_plan(&g.plan, &src.templates, true)?;
+    crate::progress::write(&world.root, &persona.user, "planning", "planned", &format!("Plan ready ({} items)", g.plan.items.len()), &day);
     Ok(planned(&g.plan.date, true, g.plan.items.len(), g.rejects, g.note))
 }
 

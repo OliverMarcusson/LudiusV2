@@ -129,13 +129,38 @@ fn main() -> Result<()> {
             }
             Some("day") => {
                 // ponytail: plans the day only when it is missing (nightly.ensure_days); --scenario is not ported
-                let Some(user) = persona_flag.as_deref().map(|p| p.trim_end_matches(".yaml").rsplit(['/', '\\']).next().unwrap_or(p).to_string()) else { bail!("plan day needs --persona USER") };
-                for (u, got) in ludius::warp::ensure(&runs(), std::slice::from_ref(&user), &key, Some(&planner_model()), date) {
-                    let p = got.with_context(|| format!("{u}: no plan for {date}"))?;
-                    println!("{u} {}: {} items{}{} -> {}", p.date, p.items, if p.generated { "" } else { " (existing)" }, if p.note.is_empty() { String::new() } else { format!(", {}", p.note) }, p.path);
-                    for r in p.rejects {
-                        println!("  rejected {r}");
+                let users: Vec<String> = match persona_flag.as_deref() {
+                    Some(raw) => raw
+                        .split(',')
+                        .map(|p| p.trim().trim_end_matches(".yaml").rsplit(['/', '\\']).next().unwrap_or(p).to_string())
+                        .filter(|u| !u.is_empty())
+                        .collect(),
+                    None => ludius::nightly::worker::personas()?.into_iter().map(|p| p.user).collect(),
+                };
+                anyhow::ensure!(!users.is_empty(), "plan day found no personas in {}", ludius::paths::personas().display());
+                let t0 = std::time::Instant::now();
+                let mut errors = Vec::new();
+                for (u, got) in ludius::warp::ensure(&runs(), &users, &key, Some(&planner_model()), date) {
+                    match got {
+                        Ok(p) => {
+                            println!(
+                                "{u} {}: {} items{}{} -> {} ({:.1}s)",
+                                p.date,
+                                p.items,
+                                if p.generated { "" } else { " (existing)" },
+                                if p.note.is_empty() { String::new() } else { format!(", {}", p.note) },
+                                p.path,
+                                t0.elapsed().as_secs_f64()
+                            );
+                            for r in p.rejects {
+                                println!("  rejected {r}");
+                            }
+                        }
+                        Err(e) => errors.push(format!("{u}: no plan for {date}: {e:#}")),
                     }
+                }
+                if !errors.is_empty() {
+                    bail!("{}", errors.join("\n"));
                 }
             }
             // ponytail: `plan revise` (the nightly revises when due) and `plan template` (needs the dropped validate) are not ported

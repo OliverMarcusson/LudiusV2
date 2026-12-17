@@ -108,10 +108,19 @@ export interface RunPersona {
   user: string
   status: "waiting" | "running" | "done" | "failed" | "blocked" | "unplanned" | "stopped"
   detail?: string
+  stage?: string
+  stageAgeMs?: number
   items: number
   done: number
 }
-export function personaStatus(p: RunPersona): string {
+export function personaStatus(p: RunPersona, phase?: RunPhase): string {
+  if (phase === "planning") {
+    if (p.status === "done") return "Plan ready"
+    if (p.status === "running") return "Planning"
+  }
+  if (phase === "preparing" && p.stage) {
+    return "Preparing"
+  }
   return ({ waiting: "Waiting", running: "Working", done: "Day finished", failed: "Day failed", blocked: "Blocked", unplanned: "No plan", stopped: "Stopped" })[p.status]
 }
 export interface RunStatus {
@@ -119,6 +128,7 @@ export interface RunStatus {
   day?: number
   date?: string
   ageMs?: number
+  phaseAgeMs?: number
   clock?: { ms: number; offset: number } | null
   unplanned?: string[]
   plans?: number

@@ -285,6 +285,31 @@ const ENDED: Record<string, string> = {
   failed: "The warp failed.",
 };
 
+const STAGE_PROGRESS: Record<string, number> = {
+  clock: 8,
+  queued: 12,
+  world: 22,
+  requests: 38,
+  inbox: 54,
+  slots: 68,
+  draft: 84,
+  repair: 92,
+  checking: 65,
+  planned: 100,
+  stagger: 25,
+  starting: 50,
+  connecting: 75,
+  ready: 100,
+};
+
+function fmtElapsed(ms: number): string {
+  const s = Math.max(0, Math.round(ms / 1000));
+  if (s < 60) return `${s}s`;
+  const m = Math.floor(s / 60);
+  const rem = s % 60;
+  return rem ? `${m}m ${rem}s` : `${m}m`;
+}
+
 function Status({ catalog }: { catalog: Catalog | null }) {
   const state = useRun();
   const now = useNow(1000);
@@ -377,8 +402,10 @@ function Status({ catalog }: { catalog: Catalog | null }) {
               </div>
               <p className="relative mt-1 text-sm text-muted-foreground">
                 {s.key === "planning" && run.phase === "planning"
-                  ? `${run.plans ?? 0} of ${names.size || "?"} plans written`
-                  : s.note}
+                  ? `${run.plans ?? 0} of ${names.size || "?"} plans written${run.phaseAgeMs ? ` · ${fmtElapsed(run.phaseAgeMs + Math.max(0, now - (state.at ?? now)))}` : ""}`
+                  : s.key === "preparing" && run.phase === "preparing"
+                    ? `${run.personas?.find((p) => p.detail)?.detail || s.note}${run.phaseAgeMs ? ` · ${fmtElapsed(run.phaseAgeMs + Math.max(0, now - (state.at ?? now)))}` : ""}`
+                    : s.note}
               </p>
             </li>
           ))}
@@ -424,7 +451,7 @@ function Status({ catalog }: { catalog: Catalog | null }) {
                       {names.get(p.user)?.name ?? p.user}
                     </span>
                     <span className="text-muted-foreground tabular-nums">
-                      {personaStatus(p)}{p.items > 0 && ` · ${p.done} / ${p.items}`}
+                      {personaStatus(p, run.phase)}{p.items > 0 && ` · ${p.done} / ${p.items}`}
                     </span>
                   </div>
                   <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-muted">
@@ -435,12 +462,19 @@ function Status({ catalog }: { catalog: Catalog | null }) {
                       )}
                       initial={false}
                       animate={{
-                        width: `${p.items ? Math.min(100, (p.done / p.items) * 100) : 0}%`,
+                        width: `${p.items ? Math.min(100, (p.done / p.items) * 100) : (p.stage ? (STAGE_PROGRESS[p.stage] ?? 15) : 0)}%`,
                       }}
                       transition={{ duration: 0.6, ease: "easeOut" }}
                     />
                   </div>
-                  {p.detail && <p className="mt-1 break-words text-xs text-muted-foreground">{p.detail}</p>}
+                  {p.detail && (
+                    <p className="mt-1 break-words text-xs text-muted-foreground tabular-nums">
+                      {p.detail}
+                      {p.stageAgeMs !== undefined && p.stage !== "planned" && p.stage !== "ready" && (
+                        <span> · {fmtElapsed(p.stageAgeMs + Math.max(0, now - (state.at ?? now)))}</span>
+                      )}
+                    </p>
+                  )}
                 </div>
               </motion.li>
             ))}
@@ -448,8 +482,8 @@ function Status({ catalog }: { catalog: Catalog | null }) {
         </Section>
       )}
       {run.ops && <Ops ops={run.ops} />}
-      <p className="text-xs text-muted-foreground">
-        Last journal entry {Math.round((run.ageMs ?? 0) / 60_000)} min ago.
+      <p className="text-xs text-muted-foreground tabular-nums">
+        Last journal entry {fmtElapsed((run.ageMs ?? 0) + Math.max(0, now - (state.at ?? now)))} ago.
       </p>
     </div>
   );

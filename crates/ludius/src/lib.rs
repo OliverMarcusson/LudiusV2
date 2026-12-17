@@ -21,6 +21,7 @@ pub mod options;
 pub mod paths;
 pub mod planner;
 pub mod policy;
+pub mod progress;
 pub mod rangeclock;
 pub mod rangerun;
 #[cfg(feature = "store")]

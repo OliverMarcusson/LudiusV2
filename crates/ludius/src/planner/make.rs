@@ -530,6 +530,17 @@ pub(crate) fn day_slots(d: &Day, templates: &BTreeMap<String, Template>, channel
 
 /// Write one day's plan; returns the plan and why any planned item or follow-up was dropped.
 pub fn plan_day(llm: &LlmClient, d: &Day, templates: &BTreeMap<String, Template>, decider: Option<&DecisionsClient>) -> Result<(DayPlan, Vec<String>)> {
+    plan_day_with_progress(llm, d, templates, decider, &|_, _| {})
+}
+
+/// Write one day's plan while reporting coarse sub-steps (`stage`, `detail`) for live UI progress.
+pub fn plan_day_with_progress(
+    llm: &LlmClient,
+    d: &Day,
+    templates: &BTreeMap<String, Template>,
+    decider: Option<&DecisionsClient>,
+    on_stage: &dyn Fn(&str, &str),
+) -> Result<(DayPlan, Vec<String>)> {
     let (p, n) = (d.persona, d.narrative);
     let templates = role_templates(templates, p);
     let window = d.window();
@@ -540,6 +551,7 @@ pub fn plan_day(llm: &LlmClient, d: &Day, templates: &BTreeMap<String, Template>
     names.truncate(SHOWN_EXISTING);
     let open: Vec<String> = templates.iter().filter(|(_, t)| t.resembles.is_empty() && SETTLES.contains(&t.cap())).map(|(k, _)| k.clone()).collect();
     let choose: IndexMap<String, String> = d.followups.iter().filter(|(f, _)| !d.mail_threads.contains_key(*f)).map(|(f, a)| (f.clone(), a.clone())).collect();
+    on_stage("slots", "Scoring task fit & picking slots");
     let (weights, settle) = match fit(decider, d, &templates, &choose, &open) {
         Ok(x) => x,
         Err(e) if e.is::<CapReached>() => return Err(e),
@@ -652,6 +664,7 @@ pub fn plan_day(llm: &LlmClient, d: &Day, templates: &BTreeMap<String, Template>
         invites: d.invites.clone(),
     };
 
+    on_stage("draft", "Writing day plan with LLM");
     let mut items = merge(llm.json(PLAN_SYSTEM, &user, 0.9, 3)?)?;
     let mut rejects = validate(&items, &ctx)?;
     let have: BTreeSet<(&str, &str)> = items.iter().map(|it| (it.at.as_str(), it.template.as_str())).collect();
@@ -689,6 +702,7 @@ pub fn plan_day(llm: &LlmClient, d: &Day, templates: &BTreeMap<String, Template>
             "{user}\n\nOnly the following items were rejected or missing (all other items are already accepted). Return JSON {{\"items\": [...]}} containing ONLY the corrected items for these slots:{accepted_note}\n{}",
             fix_lines.join("\n")
         );
+        on_stage("repair", &format!("Fixing {} rejected item(s) with LLM", rejects.len() + missing_slots.len()));
         let fixed_draft: Draft = llm.json(PLAN_SYSTEM, &fix_prompt, 0.7, 3)?;
         let mut fixed_map: BTreeMap<(String, String), PlanItem> = BTreeMap::new();
         for mut x in fixed_draft.items {

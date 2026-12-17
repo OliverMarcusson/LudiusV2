@@ -366,6 +366,44 @@ fn ops(runs: &FsPath) -> Rd<Value> {
     }))
 }
 
+#[derive(Debug, Clone)]
+struct StageInfo {
+    stage: String,
+    detail: String,
+    date: String,
+    at_ms: i64,
+}
+
+fn read_stages(runs: &FsPath, since_ms: i64, want_phase: &str) -> HashMap<String, StageInfo> {
+    let mut out = HashMap::new();
+    let Ok(rd) = std::fs::read_dir(runs.join("range")) else { return out };
+    for entry in rd.flatten() {
+        let path = entry.path();
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else { continue };
+        let Some(user) = name.strip_prefix("stage-").and_then(|s| s.strip_suffix(".json")) else { continue };
+        if !USER.is_match(user) {
+            continue;
+        }
+        let Ok(raw) = std::fs::read_to_string(&path) else { continue };
+        let Ok(Value::Object(obj)) = serde_json::from_str::<Value>(&raw) else { continue };
+        let at_ms = obj.get("at_ms").and_then(Value::as_i64).unwrap_or(0);
+        let phase = text(&obj, "phase");
+        if at_ms < since_ms.saturating_sub(5_000) || phase != want_phase {
+            continue;
+        }
+        out.insert(
+            user.to_string(),
+            StageInfo {
+                stage: text(&obj, "stage").to_string(),
+                detail: text(&obj, "detail").to_string(),
+                date: text(&obj, "date").to_string(),
+                at_ms,
+            },
+        );
+    }
+    out
+}
+
 /// The warp journal: phase, day, the range clock now, and per-persona progress; plus the last pre-flight or rollback.
 pub fn run(runs: &FsPath, now: i64) -> Rd<Value> {
     let ops = ops(runs)?;
@@ -432,6 +470,17 @@ pub fn run(runs: &FsPath, now: i64) -> Rd<Value> {
         }
     }
     users.extend(unplanned.iter().filter(|u| !users.contains(u)).cloned().collect::<Vec<_>>());
+    let live_stages = if matches!(phase, "planning" | "preparing") { read_stages(runs, set_at, phase) } else { HashMap::new() };
+    if phase == "planning" && users.is_empty() && !live_stages.is_empty() {
+        let mut staged_users: Vec<String> = live_stages.keys().cloned().collect();
+        staged_users.sort();
+        users = staged_users;
+        if date.is_empty()
+            && let Some(d) = live_stages.values().find(|s| valid_date(&s.date)).map(|s| s.date.clone())
+        {
+            date = d;
+        }
+    }
     let personas: Vec<Value> = users
         .iter()
         .map(|user| {
@@ -447,6 +496,7 @@ pub fn run(runs: &FsPath, now: i64) -> Rd<Value> {
             let has = |ev: &str| run.iter().any(|x| text(x, "event") == ev);
             let activity = run.iter().rev().find(|x| matches!(text(x, "event"), "wait" | "blocked" | "step" | "task_start" | "task_end" | "subgoal_done" | "item_start" | "item_end" | "break"));
             let blocked = activity.is_some_and(|e| text(e, "event") == "blocked" || (text(e, "event") == "wait" && text(e, "reason").starts_with("foreground unreadable:")));
+            let st = live_stages.get(user);
             let status = match results.get(user) {
                 _ if plan_errors.contains_key(user) => "unplanned",
                 Some((s, at)) if started <= *at => *s,
@@ -456,13 +506,27 @@ pub fn run(runs: &FsPath, now: i64) -> Rd<Value> {
                 _ if blocked => "blocked",
                 _ if activity.is_some_and(|e| text(e, "event") == "wait") => "waiting",
                 _ if !run.is_empty() => "running",
+                _ if phase == "planning" && st.is_some_and(|s| s.stage == "planned") => "done",
+                _ if phase == "planning" && st.is_some_and(|s| s.stage == "failed") => "unplanned",
+                _ if phase == "planning" && st.is_some_and(|s| !matches!(s.stage.as_str(), "queued" | "clock")) => "running",
                 _ => "waiting",
             };
             let detail = match status {
-                "unplanned" => plan_errors.get(user).cloned().unwrap_or_default(),
+                "unplanned" => plan_errors
+                    .get(user)
+                    .cloned()
+                    .or_else(|| st.map(|s| s.detail.clone()))
+                    .unwrap_or_default(),
+                "done" if phase == "planning" => st.map(|s| s.detail.clone()).unwrap_or_else(|| "Plan ready".into()),
                 "done" => "Day finished".into(),
                 "stopped" => "Stopped before the day finished".into(),
-                "blocked" | "waiting" => activity.map(|e| text(e, "reason").to_string()).unwrap_or_default(),
+                "blocked" => activity.map(|e| text(e, "reason").to_string()).unwrap_or_default(),
+                "waiting" => activity
+                    .map(|e| text(e, "reason").to_string())
+                    .filter(|s| !s.is_empty())
+                    .or_else(|| st.map(|s| s.detail.clone()))
+                    .unwrap_or_default(),
+                _ if phase == "planning" => st.map(|s| s.detail.clone()).unwrap_or_default(),
                 _ => activity.map(|e| {
                     let task = text(e, "task");
                     let task = if task.is_empty() { text(e, "template") } else { task };
@@ -470,7 +534,12 @@ pub fn run(runs: &FsPath, now: i64) -> Rd<Value> {
                 }).unwrap_or_default(),
             };
             let items = run.first().and_then(|x| x.get("items")).and_then(Value::as_i64).unwrap_or(0);
-            Ok(json!({ "user": user, "status": status, "detail": detail, "items": items, "done": run.iter().filter(|x| text(x, "event") == "item_end" && text(x, "status") == "done").count() }))
+            let mut rec = json!({ "user": user, "status": status, "detail": detail, "items": items, "done": run.iter().filter(|x| text(x, "event") == "item_end" && text(x, "status") == "done").count() });
+            if let Some(s) = st.filter(|_| run.is_empty()) {
+                rec["stage"] = json!(s.stage);
+                rec["stageAgeMs"] = json!((now - s.at_ms).max(0));
+            }
+            Ok(rec)
         })
         .collect::<Rd<_>>()?;
     if phase == "preparing" && personas.iter().any(|p| matches!(p["status"].as_str(), Some("running" | "blocked" | "done" | "failed"))) {
@@ -496,7 +565,8 @@ pub fn run(runs: &FsPath, now: i64) -> Rd<Value> {
         }
         _ => 0,
     };
-    Ok(json!({ "phase": phase, "day": day, "date": date, "ageMs": (now - last).max(0), "clock": clock, "unplanned": unplanned, "plans": plans, "personas": personas, "error": error, "ops": ops }))
+    let phase_age_ms = if active && set_at > 0 { (now - set_at).max(0) } else { 0 };
+    Ok(json!({ "phase": phase, "day": day, "date": date, "ageMs": (now - last).max(0), "phaseAgeMs": phase_age_ms, "clock": clock, "unplanned": unplanned, "plans": plans, "personas": personas, "error": error, "ops": ops }))
 }
 
 // --- admission ----------------------------------------------------------------------------------
@@ -711,5 +781,38 @@ mod tests {
         let o = &run(&runs, now_ms()).unwrap()["ops"];
         assert_eq!((o["kind"].as_str(), o["status"].as_str(), o["summary"].as_str()), (Some("rollback"), Some("failed"), Some("3 servers")));
         assert_eq!(o["steps"], json!([{ "step": "idle", "status": "ok", "detail": "" }, { "step": "rollback", "status": "failed", "detail": "failed on: 121" }]));
+    }
+
+    #[test]
+    fn warp_live_stages() {
+        let runs = tmp("stages");
+        std::fs::create_dir_all(runs.join("range")).unwrap();
+        let set_ts = parse_time("2026-10-30T23:09:13").unwrap().timestamp_millis();
+        std::fs::write(
+            runs.join("range/warp.jsonl"),
+            "{\"at\":\"2026-10-30T23:09:13\",\"event\":\"clock_set\",\"logical\":\"2027-02-01T22:00:00+01:00\"}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            runs.join("range/stage-aberg.json"),
+            json!({"user":"aberg","phase":"planning","stage":"draft","detail":"Writing day plan with LLM","date":"2027-02-02","at_ms":set_ts + 2000}).to_string(),
+        )
+        .unwrap();
+        std::fs::write(
+            runs.join("range/stage-lnord.json"),
+            json!({"user":"lnord","phase":"planning","stage":"planned","detail":"Plan ready (7 items)","date":"2027-02-02","at_ms":set_ts + 3000}).to_string(),
+        )
+        .unwrap();
+        let r = run(&runs, set_ts + 5000).unwrap();
+        assert_eq!(r["phase"], "planning");
+        assert_eq!(r["date"], "2027-02-02");
+        assert_eq!(r["phaseAgeMs"], 5000);
+        assert_eq!(r["personas"][0]["user"], "aberg");
+        assert_eq!(r["personas"][0]["status"], "running");
+        assert_eq!(r["personas"][0]["stage"], "draft");
+        assert_eq!(r["personas"][0]["detail"], "Writing day plan with LLM");
+        assert_eq!(r["personas"][1]["user"], "lnord");
+        assert_eq!(r["personas"][1]["status"], "done");
+        assert_eq!(r["personas"][1]["stage"], "planned");
     }
 }

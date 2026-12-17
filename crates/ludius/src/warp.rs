@@ -174,7 +174,14 @@ impl Warp<'_> {
         self.sup.step()?;
         for &d in dates {
             self.halt()?;
+            let day_str = d.format("%Y-%m-%d").to_string();
+            for u in &self.users {
+                crate::progress::write(&self.runs, u, "planning", "clock", "Jumping range clocks for planning", &day_str);
+            }
             self.jump(self.local(d.pred_opt().context("date")?, self.plan_at)?)?;
+            for u in &self.users {
+                crate::progress::write(&self.runs, u, "planning", "queued", "Queued for day planning", &day_str);
+            }
             let mut plans = BTreeMap::new();
             let mut why = vec![];
             for (u, got) in self.days.plan(d) {
@@ -281,21 +288,26 @@ pub fn ensure(runs: &Path, users: &[String], key: &str, model: Option<&str>, dat
     let world = World::new(runs);
     let decider = || crate::decisions::DecisionsClient::new(key, None, None);
     let inbox = |u: &str| crate::mail::newest(u, "inbox");
-    let src = (|| -> Result<Sources> {
-        Ok(Sources {
-            personas: personas()?.into_iter().filter(|p| users.contains(&p.user)).collect(),
-            templates: crate::planner::templates()?,
-            policy: crate::policy::Policy::from_env()?,
-            inbox: &inbox,
-            decider: (!key.is_empty()).then_some(&decider as _),
-        })
+    let src = (|| -> Result<(Sources, Vec<crate::tasks::Persona>)> {
+        let all = personas()?;
+        let target = all.iter().filter(|p| users.contains(&p.user)).cloned().collect();
+        Ok((
+            Sources {
+                personas: all,
+                templates: crate::planner::templates()?,
+                policy: crate::policy::Policy::from_env()?,
+                inbox: &inbox,
+                decider: (!key.is_empty()).then_some(&decider as _),
+            },
+            target,
+        ))
     })();
-    let src = match src {
+    let (src, target) = match src {
         Ok(s) => s,
         Err(e) => return users.iter().map(|u| (u.clone(), Err(anyhow!("plan sources: {e:#}")))).collect(),
     };
     let generate = generator(key, model, &world, &src);
-    ensure_days(&generate, &world, &src.personas, &src, date)
+    ensure_days(&generate, &world, &target, &src, date)
 }
 
 /// The gap between personas' day starts in a warp, so their first apps do not all start at once.
@@ -312,9 +324,15 @@ impl Days for Live {
             let one = |(i, plan): (usize, &DayPlan)| {
                 let client = client.clone();
                 let plan = plan.clone();
+                let runs = self.runs.clone();
                 async move {
                     // staggered starts: 8 personas opening Outlook at once after the clock jump hung it on 7 (warp 2026-11-02)
-                    tokio::time::sleep(START_STAGGER * i as u32).await;
+                    if i > 0 {
+                        let wait_s = START_STAGGER.as_secs() * i as u64;
+                        crate::progress::write(&runs, &plan.persona, "preparing", "stagger", &format!("Waiting {wait_s}s staggered start"), &plan.date);
+                        tokio::time::sleep(START_STAGGER * i as u32).await;
+                    }
+                    crate::progress::write(&runs, &plan.persona, "preparing", "starting", "Starting day workflow", &plan.date);
                     Ok::<Value, anyhow::Error>(match crate::schedules::play(&client, plan, self.tz, crate::runner::Clock::Compressed, canary).await? {
                         Ok(done) => json!(done.iter().map(|d| format!("{} {} {}", d.at, d.template, d.status)).collect::<Vec<_>>()),
                         Err(e) => json!(format!("failed: {e}")),

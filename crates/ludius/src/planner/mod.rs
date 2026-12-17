@@ -18,7 +18,7 @@ mod world;
 
 pub use check::{asked_files, content_values, item_problem, owned_problem, taken_names, targets};
 pub use load::load_plan;
-pub use make::{Day, catalog, fill_recipient_names, installed, make_narrative, plan_day, role_templates};
+pub use make::{Day, catalog, fill_recipient_names, installed, make_narrative, plan_day, plan_day_with_progress, role_templates};
 pub use validate::{Context, near_duplicate, validate};
 pub use world::{World, day_records, done_slots, dump, owned_files, started_slots};
 pub(crate) use world::{sorted_glob, stem_of};

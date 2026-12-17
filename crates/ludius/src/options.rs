@@ -20,7 +20,7 @@ const BASE_KEYS: [&str; 9] = ["Enter", "Esc", "Tab", "Shift+Tab", "Up", "Down", 
 pub const MAX_ELEMENT_LINES: usize = 120;
 const COPY_SOURCES: [&str; 6] = ["text", "hyperlink", "list item", "data item", "heading", "tree item"];
 const MAX_COPY: usize = 12;
-pub const LAUNCH_PROCESSES: [&str; 3] = ["searchapp.exe", "searchui.exe", "startmenuexperiencehost.exe"];
+pub const LAUNCH_PROCESSES: [&str; 4] = ["searchapp.exe", "searchhost.exe", "searchui.exe", "startmenuexperiencehost.exe"];
 pub const REASON_OTHER_FIELD: &str = "that field belongs to another step of this task (e.g. the address bar): click into the page first";
 
 #[derive(Debug, Clone, Default)]
@@ -331,5 +331,64 @@ mod tests {
         assert_eq!(describe(&e), "[7] button 'Save' focused");
         assert_eq!(crate::assist::dumps(&json!({"a": [1], "b": "å"})), "{\n \"a\": [\n  1\n ],\n \"b\": \"å\"\n}");
         assert!(copyable("abc") && !copyable("ab") && !copyable("abc\u{e5}"));
+    }
+
+    #[test]
+    fn win11_search_host_allows_launch_typing() {
+        let snap = Snapshot {
+            windows: vec![Window {
+                kind: Kind::Foreground as i32,
+                process_name: "SearchHost.exe".into(),
+                title: "Search".into(),
+                ..Default::default()
+            }],
+            elements: vec![
+                Element {
+                    id: 197,
+                    window: 0,
+                    role: "edit".into(),
+                    name: "Search box".into(),
+                    enabled: true,
+                    bounds: Some(Rect { x: 760, y: 1030, width: 220, height: 32 }),
+                    ..Default::default()
+                },
+                Element {
+                    id: 250,
+                    window: 0,
+                    role: "list item".into(),
+                    name: "Outlook, Search the web".into(),
+                    enabled: true,
+                    bounds: Some(Rect { x: 800, y: 300, width: 300, height: 40 }),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        let tpl: crate::tasks::Template = serde_yaml::from_str(
+            r#"
+task: outlook_read_mail
+app: outlook
+variants: [[open_outlook]]
+subgoals:
+  open_outlook:
+    goal: Open Outlook
+    launch: true
+    text: launch_query
+"#,
+        )
+        .unwrap();
+        let sg = tpl.subgoals["open_outlook"].clone();
+        use rand::SeedableRng as _;
+        let mut rng = rand::rngs::StdRng::seed_from_u64(1);
+        let mut task = Task::new(tpl, crate::tasks::TaskInstance::default(), &mut rng).unwrap();
+        task.values.insert(LAUNCH_TEXT.into(), "outlook".into());
+        let policy = Policy::default();
+        let v = view(&snap, &task, &sg, &policy);
+        assert_eq!(v.allowed.len(), 2, "SearchHost.exe elements should be visible during launch");
+        assert!(launch_target(Some(&snap.elements[0]), &snap));
+        assert!(off_range_result(&snap.elements[1], &snap));
+        let opts = build_options(&v, &task, &sg, &policy).unwrap();
+        assert!(opts.iter().any(|o| o.kind == "type" && o.element.as_ref().is_some_and(|e| e.id == 197)));
+        assert!(!opts.iter().any(|o| o.element.as_ref().is_some_and(|e| e.id == 250)));
     }
 }
