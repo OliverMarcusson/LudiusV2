@@ -1,0 +1,50 @@
+task: outlook_delete_mail
+app: outlook
+capability: mail.delete
+params: [targets]
+defaults: {targets: "", sender_name: "", subject: ""}
+about: "Clean out the Outlook Inbox: delete 0 to 5 already-read colleague emails the persona no longer needs in one sitting (moves each to Deleted Items). targets: 0 to 5 newline-separated '<sender>@${MAIL_DOMAIN}|<exact subject>' entries from Inbox, or empty when nothing needs deleting."
+example: {targets: "mvellinga@${MAIL_DOMAIN}|Points for tomorrow's ERP cost policy review"}
+variants:
+  - [open_outlook, select_mail, delete_mail]
+  - [open_outlook, select_mail, delete_mail_keys]
+weights: [1, 0.25]
+budget_steps: 26
+budget_minutes: 8
+on_abandon: close_without_saving
+subgoals:
+  open_outlook:
+    goal: "Bring Outlook to the foreground (click Outlook on the taskbar if it is running, or open it from the Start menu)"
+    launch: true
+    keys: [Win]
+    text: launch_query
+    steps: 8
+    done: {foreground: {process: outlook.exe, title: " - Outlook$"}}
+  select_mail:
+    goal: "In the Inbox, click the mail from {sender_name} with the subject {subject} once to select it, even if it already looks selected (do not open it)"
+    steps: 10
+    done:
+      element: {name: 'From {sender_name}, Subject (?:\w+:\s*)*{subject}, ', selected: true}
+      clicked_on: {role: data item, name: 'From {sender_name}, Subject (?:\w+:\s*)*{subject}, '}
+  delete_mail:
+    goal: "Click the Delete button on the Home tab to move the selected mail to Deleted Items"
+    steps: 6
+    in_window: {process: outlook.exe, title: " - Outlook$"}
+    require: [{name: 'From {sender_name}, Subject (?:\w+:\s*)*{subject}, ', selected: true}]
+    forbid:
+      - {role: data item, name: '^(?!.*From {sender_name}, Subject (?:\w+:\s*)*{subject}, )', selected: true}
+      - {name: '(?i)permanently delete'}
+    avoid: [{role: split button, name: '^Delete$'}]
+    allow_destructive: ["Delete"]
+    done: {deleted: true}
+  delete_mail_keys:
+    goal: "Press Delete to move the selected mail to Deleted Items"
+    keys: [Delete]
+    steps: 4
+    in_window: {process: outlook.exe, title: " - Outlook$"}
+    require: [{name: 'From {sender_name}, Subject (?:\w+:\s*)*{subject}, ', selected: true}]
+    forbid:
+      - {role: data item, name: '^(?!.*From {sender_name}, Subject (?:\w+:\s*)*{subject}, )', selected: true}
+      - {name: '(?i)permanently delete'}
+    allow_destructive: ["Delete"]
+    done: {deleted: true}

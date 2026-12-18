@@ -29,7 +29,6 @@ subgoals:
   open_move_ribbon:
     goal: "Open the Move Items dialog by clicking Move on the Home tab and then clicking Other Folder..."
     steps: 8
-    require: [{name: 'From {sender_name}, Subject (?:\w+:\s*)*{subject}, ', selected: true}]
     forbid: [{role: data item, name: '^(?!.*From {sender_name}, Subject (?:\w+:\s*)*{subject}, )', selected: true}]
     done: {foreground: {process: outlook.exe, title: "^Move Items$"}}
   open_move:

@@ -215,6 +215,117 @@ pub fn prepare_file(task: &mut Task, policy: &Policy, narrative: &Path) -> Prepa
     (None, rec(json!({"mail_id": m.id, "sender": m.sender, "subject": m.subject, "msgid": m.msgid})))
 }
 
+pub const MAX_CLEAN_BATCH: usize = 5;
+
+/// Parse 0..=MAX_CLEAN_BATCH newline-separated `sender|subject` mail cleanup targets.
+pub fn parse_mail_targets(raw: &str) -> Result<Vec<(String, String)>, String> {
+    let mut out = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+    for line in raw.lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let Some((sender, subject)) = line.split_once('|') else {
+            return Err(format!("targets: expected 'sender|subject' per line, got {line:?}"));
+        };
+        let (sender, subject) = (sender.trim().to_string(), subject.trim().to_string());
+        if sender.is_empty() || subject.is_empty() {
+            return Err(format!("targets: empty sender or subject in {line:?}"));
+        }
+        let key = (sender.to_lowercase(), subject.clone());
+        if !seen.insert(key) {
+            return Err(format!("targets: duplicate mail {subject:?}"));
+        }
+        out.push((sender, subject));
+        if out.len() > MAX_CLEAN_BATCH {
+            return Err(format!("targets: at most {MAX_CLEAN_BATCH} mails per cleanup"));
+        }
+    }
+    Ok(out)
+}
+
+fn prepare_clean_mail(task: &mut Task, policy: &Policy, narrative: &Path, dest: &str, folder: &str) -> Prepared {
+    let people = match people(narrative) {
+        Ok(p) => p,
+        Err(e) => return (Some(e), Map::new()),
+    };
+    let parsed = match parse_mail_targets(&get(task, "targets")) {
+        Ok(v) => v,
+        Err(e) => return (Some(e), Map::new()),
+    };
+    let mut eligible: Vec<(Message, String)> = Vec::new();
+    let mut skipped: Vec<Value> = Vec::new();
+    for (sender, subject) in parsed {
+        let m = match to_file(&task.owner, &sender, &subject, &people, policy) {
+            Ok(m) => m,
+            Err(e) if e.contains("scenario-reserved") || e.contains("unreadable") => return (Some(e), Map::new()),
+            Err(e) => {
+                skipped.push(json!({"sender": sender, "subject": subject, "reason": e}));
+                continue;
+            }
+        };
+        match mail::read_state(&task.owner, m.id, "inbox") {
+            None => return (Some("read state unreadable on the server".into()), Map::new()),
+            Some(false) => {
+                skipped.push(json!({"sender": m.sender, "subject": m.subject, "reason": "unread"}));
+                continue;
+            }
+            Some(true) => {}
+        }
+        match mail::placed(&task.owner, &m.msgid, folder) {
+            None => return (Some(format!("{dest} unreadable on the server")), Map::new()),
+            Some((1, 0)) => {
+                let sname = sender_name(&people, &m);
+                eligible.push((m, sname));
+            }
+            Some(other) => {
+                skipped.push(json!({"sender": m.sender, "subject": m.subject, "reason": format!("not once in Inbox and absent from {dest}: {other:?}")}));
+            }
+        }
+    }
+
+    // Expand the variant's [open_outlook, select_mail, <action>] into 0..N per-mail pairs.
+    let base_names = task.subgoal_names.clone();
+    let Some(open_name) = base_names.first().cloned() else {
+        return (Some("cleanup template missing opening subgoal".into()), Map::new());
+    };
+    let mut new_names = vec![open_name];
+    if !eligible.is_empty() {
+        let (Some(select_name), Some(action_name)) = (base_names.get(1).cloned(), base_names.get(2).cloned()) else {
+            return (Some("cleanup template missing select/action subgoals".into()), Map::new());
+        };
+        let (Some(select_sg), Some(action_sg)) = (task.template.subgoals.get(&select_name).cloned(), task.template.subgoals.get(&action_name).cloned()) else {
+            return (Some("cleanup template subgoals missing".into()), Map::new());
+        };
+        for (idx, (m, sname)) in eligible.iter().enumerate() {
+            let k = idx + 1;
+            let sel_k = format!("{select_name}_{k}");
+            let act_k = format!("{action_name}_{k}");
+            task.template.subgoals.insert(sel_k.clone(), select_sg.clone());
+            task.template.subgoals.insert(act_k.clone(), action_sg.clone());
+            let vars = vec![("sender_name".into(), sname.clone()), ("subject".into(), m.subject.clone())];
+            task.step_vars.insert(sel_k.clone(), vars.clone());
+            task.step_vars.insert(act_k.clone(), vars);
+            task.step_msgids.insert(act_k.clone(), m.msgid.clone());
+            new_names.push(sel_k);
+            new_names.push(act_k);
+        }
+    }
+    task.subgoal_names = new_names;
+    task.template.budget_steps = (14 + 12 * eligible.len() as u32).min(80);
+    let summary: Vec<Value> = eligible.iter().map(|(m, _)| json!({"mail_id": m.id, "sender": m.sender, "subject": m.subject, "msgid": m.msgid})).collect();
+    (None, rec(json!({"count": eligible.len(), "targets": summary, "skipped": skipped})))
+}
+
+pub fn prepare_delete(task: &mut Task, policy: &Policy, narrative: &Path) -> Prepared {
+    prepare_clean_mail(task, policy, narrative, "Deleted Items", mail::DELETED_FOLDER)
+}
+
+pub fn prepare_archive(task: &mut Task, policy: &Policy, narrative: &Path) -> Prepared {
+    prepare_clean_mail(task, policy, narrative, "Archive", mail::ARCHIVE_FOLDER)
+}
+
 /// (sender user, subject) of inbox mail a planner may refer to; if `day_ms` is given, delivered in the recent window up
 /// to that day (later mail is left over from an earlier run at a later range date).
 pub fn hints(inbox: Option<&[Message]>, owner: &str, people: &People, policy: &Policy, cls: &str, day_ms: Option<i64>) -> Vec<(String, String)> {

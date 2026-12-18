@@ -46,6 +46,18 @@ fn outside(done: &Done, task: &mut Task) -> Result<Option<bool>> {
             return Ok(Some(false));
         }
     }
+    if done.deleted {
+        let gone = if task.owner.is_empty() { Some(false) } else { mail::deleted(&task.owner, &task.file_msgid).map(|p| p == (0, 1)) };
+        if failed(gone) {
+            return Ok(Some(false));
+        }
+    }
+    if done.archived {
+        let gone = if task.owner.is_empty() { Some(false) } else { mail::archived(&task.owner, &task.file_msgid).map(|p| p == (0, 1)) };
+        if failed(gone) {
+            return Ok(Some(false));
+        }
+    }
     if let Some(c) = &done.chat_file
         && failed(chat_file_ok(c, task)?)
     {

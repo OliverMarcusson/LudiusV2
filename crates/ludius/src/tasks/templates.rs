@@ -161,6 +161,16 @@ impl Template {
             files == (self.cap() == "mail.file") && (!files || params == BTreeSet::from(["sender", "subject", "folder"])),
             "{t}: mail.file needs a filed done check and params sender, subject, folder"
         );
+        let deletes = self.dones().any(|d| d.deleted);
+        ensure!(
+            deletes == (self.cap() == "mail.delete") && (!deletes || params == BTreeSet::from(["targets"])),
+            "{t}: mail.delete needs a deleted done check and param targets"
+        );
+        let archives = self.dones().any(|d| d.archived);
+        ensure!(
+            archives == (self.cap() == "mail.archive") && (!archives || params == BTreeSet::from(["targets"])),
+            "{t}: mail.archive needs an archived done check and param targets"
+        );
         let chats = self.dones().any(|d| d.chat_file.as_ref().is_some_and(|c| c.posted));
         ensure!(chats == (self.cap() == "chat.file"), "{t}: chat.file needs a chat_file done check (only it)");
         // _writes_declared

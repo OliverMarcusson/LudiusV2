@@ -25,6 +25,8 @@ fn folder_id(folder: &str) -> Option<&'static str> {
         "inbox" => Some("inbox"),
         "sent" => Some("sentitems"),
         "calendar" => Some("calendar"),
+        crate::DELETED_FOLDER => Some("deleteditems"),
+        crate::ARCHIVE_FOLDER => Some("archive"),
         _ => None,
     }
 }
@@ -276,26 +278,28 @@ pub fn query(mailbox: &str, folder: &str, subject: Option<&str>, with_attachment
 }
 
 pub fn msgids(mailbox: &str, folder: &str) -> Option<Vec<String>> {
-    let mut parent = String::new();
-    if folder != "inbox" {
-        let text = call(mailbox, &format!(
-            r#"<m:FindFolder Traversal="Deep"><m:FolderShape><t:BaseShape>IdOnly</t:BaseShape></m:FolderShape><m:Restriction><t:IsEqualTo><t:FieldURI FieldURI="folder:DisplayName"/><t:FieldURIOrConstant><t:Constant Value={}/></t:FieldURIOrConstant></t:IsEqualTo></m:Restriction><m:ParentFolderIds><t:DistinguishedFolderId Id="inbox"/></m:ParentFolderIds></m:FindFolder>"#,
-            quoteattr(folder)))?;
-        let doc = Document::parse(&text).ok()?;
-        let root = child(*messages(&doc).first()?, M, "RootFolder")?;
-        if root.attribute("IncludesLastItemInRange") != Some("true") {
-            return None;
-        }
-        let ids: Vec<&str> = root.descendants().filter(|n| is(n, T, "FolderId")).map(|f| f.attribute("Id").unwrap_or("")).collect();
-        if ids.is_empty() {
-            return Some(vec![]);
-        }
-        if ids.len() != 1 || ids[0].is_empty() {
-            return None;
-        }
-        parent = format!("<t:FolderId Id={}/>", quoteattr(ids[0]));
-    }
     let fields = r#"<t:AdditionalProperties><t:FieldURI FieldURI="message:InternetMessageId"/></t:AdditionalProperties>"#;
+    if folder_id(folder).is_some() {
+        let text = find(mailbox, folder, None, fields, true, "")?;
+        let doc = Document::parse(&text).ok()?;
+        return Some(found_items(&doc).iter().map(|el| text_trim(*el, "InternetMessageId")).collect());
+    }
+    let text = call(mailbox, &format!(
+        r#"<m:FindFolder Traversal="Deep"><m:FolderShape><t:BaseShape>IdOnly</t:BaseShape></m:FolderShape><m:Restriction><t:IsEqualTo><t:FieldURI FieldURI="folder:DisplayName"/><t:FieldURIOrConstant><t:Constant Value={}/></t:FieldURIOrConstant></t:IsEqualTo></m:Restriction><m:ParentFolderIds><t:DistinguishedFolderId Id="inbox"/></m:ParentFolderIds></m:FindFolder>"#,
+        quoteattr(folder)))?;
+    let doc = Document::parse(&text).ok()?;
+    let root = child(*messages(&doc).first()?, M, "RootFolder")?;
+    if root.attribute("IncludesLastItemInRange") != Some("true") {
+        return None;
+    }
+    let ids: Vec<&str> = root.descendants().filter(|n| is(n, T, "FolderId")).map(|f| f.attribute("Id").unwrap_or("")).collect();
+    if ids.is_empty() {
+        return Some(vec![]);
+    }
+    if ids.len() != 1 || ids[0].is_empty() {
+        return None;
+    }
+    let parent = format!("<t:FolderId Id={}/>", quoteattr(ids[0]));
     let text = find(mailbox, "inbox", None, fields, true, &parent)?;
     let doc = Document::parse(&text).ok()?;
     Some(found_items(&doc).iter().map(|el| text_trim(*el, "InternetMessageId")).collect())

@@ -43,7 +43,7 @@ const SHOWN_EXISTING: usize = 80;
 /// Capabilities that can settle a follow-up ("" is a template without one).
 const SETTLES: [&str; 5] = ["", "file.write", "mail.send", "chat.dm", "calendar.invite"];
 const TO_SOMEONE: [&str; 5] = ["mail.send", "chat.dm", "chat.file", "chat.read", "calendar.invite"];
-pub(crate) const NEEDS_INBOX: [&str; 4] = ["mail.read", "mail.file", "mail.save", "mail.reply"];
+pub(crate) const NEEDS_INBOX: [&str; 6] = ["mail.read", "mail.file", "mail.delete", "mail.archive", "mail.save", "mail.reply"];
 const DERIVED: [&str; 1] = ["to_name"];
 
 /// Everything a day plan is written from.
@@ -177,12 +177,12 @@ pub fn fill_recipient_names(items: &mut [PlanItem], people: &BTreeMap<String, St
     }
 }
 
-/// LUDIUS_SOCIAL: how much chat and gossip a day has (1 = normal).
-fn social() -> Result<f64> {
+/// LUDIUS_SOCIAL: how much chat and gossip a day has (0 = off, 1 = normal).
+pub(crate) fn social() -> Result<f64> {
     let raw = std::env::var("LUDIUS_SOCIAL").unwrap_or_else(|_| "1".into());
     match raw.trim().parse::<f64>() {
-        Ok(v) if v.is_finite() && v > 0.0 => Ok(v),
-        _ => bail!("LUDIUS_SOCIAL must be a positive number, got {raw:?}"),
+        Ok(v) if v.is_finite() && v >= 0.0 => Ok(v),
+        _ => bail!("LUDIUS_SOCIAL must be a non-negative number, got {raw:?}"),
     }
 }
 
@@ -232,6 +232,7 @@ struct Slots<'a> {
     channels: Vec<String>,
     shares: Vec<String>,
     mails: Vec<(String, String)>,
+    cleanable: Vec<(String, String)>,
     replies: Vec<(String, String)>,
     saves: Vec<((String, String), String)>,
     fresh: Vec<(String, String)>,
@@ -325,8 +326,28 @@ impl Slots<'_> {
             }
             "mail.file" => {
                 if let Some((u, subject)) = self.mails.choose(&mut self.rng).cloned() {
+                    let key = (u.clone(), subject.clone());
+                    self.mails.retain(|m| m != &key);
+                    self.cleanable.retain(|m| m != &key);
+                    self.replies.retain(|m| m != &key);
+                    self.saves.retain(|(m, _)| m != &key);
                     it.params.extend([("sender".into(), format!("{u}@{domain}")), ("subject".into(), subject)]);
                 }
+            }
+            "mail.delete" | "mail.archive" => {
+                let cap_n = self.cleanable.len().min(4);
+                let n = if cap_n == 0 { 0 } else { self.rng.random_range(0..=cap_n) };
+                let mut lines = Vec::with_capacity(n);
+                for _ in 0..n {
+                    if let Some((u, subject)) = self.cleanable.pop() {
+                        let key = (u.clone(), subject.clone());
+                        self.mails.retain(|m| m != &key);
+                        self.replies.retain(|m| m != &key);
+                        self.saves.retain(|(m, _)| m != &key);
+                        lines.push(format!("{u}@{domain}|{subject}"));
+                    }
+                }
+                it.params.insert("targets".into(), lines.join("\n"));
             }
             "chat.post" => {
                 if let Some(c) = self.channels.choose(&mut self.rng) {
@@ -353,7 +374,7 @@ impl Slots<'_> {
         t.resembles.is_empty()
             && cap != "calendar.respond"
             && (!TO_SOMEONE.contains(&cap) || !self.colleagues.is_empty())
-            && (!NEEDS_INBOX.contains(&cap) || !self.mails.is_empty())
+            && (!matches!(cap, "mail.read" | "mail.file" | "mail.save" | "mail.reply") || !self.mails.is_empty())
             && (cap != "mail.read" || !self.fresh.is_empty())
             && (cap != "mail.reply" || !self.replies.is_empty())
             && (cap != "mail.save" || !self.saves.is_empty())
@@ -386,6 +407,11 @@ pub(crate) fn day_slots(d: &Day, templates: &BTreeMap<String, Template>, channel
         }
     }
     let fresh = shuffled(&d.unread.intersection(&d.inbox).cloned().collect::<Vec<_>>(), &mut rng);
+    let threads: BTreeSet<&(String, String)> = d.mail_threads.values().collect();
+    let cleanable = shuffled(
+        &d.inbox.difference(&d.unread).filter(|m| !threads.contains(m)).cloned().collect::<Vec<_>>(),
+        &mut rng,
+    );
     let replies = shuffled(&d.replyable.intersection(&d.inbox).cloned().collect::<Vec<_>>(), &mut rng);
     let taken_existing = taken_names(d.existing.iter().map(String::as_str), true);
     let downloads = shuffled(
@@ -406,6 +432,7 @@ pub(crate) fn day_slots(d: &Day, templates: &BTreeMap<String, Template>, channel
         channels,
         shares: d.narrative.team_shares(&d.persona.user),
         mails,
+        cleanable,
         replies,
         saves,
         fresh,

@@ -1,0 +1,52 @@
+task: explorer_recycle_download
+app: explorer
+capability: file.recycle
+processes: [explorer.exe]
+removes: ['Downloads\{file_name}.{file_ext}']
+params: [file_name, file_ext]
+about: "Clean out the Downloads folder: move one of the persona's own old downloaded files (in Downloads under Own recent files, untouched for at least 3 days) to the Recycle Bin. file_name: the file's name without folder and extension; file_ext: its extension without the dot (csv, pdf, docx, xlsx, pptx, txt or zip)."
+example: {file_name: admission test rates, file_ext: csv}
+variants:
+  - [open_explorer_taskbar, go_downloads, show_extensions, select_file, recycle_keys, close_explorer]
+  - [open_explorer_keys, go_downloads, show_extensions, select_file, recycle_keys, close_explorer]
+weights: [1, 0.25]
+budget_steps: 40
+budget_minutes: 6
+subgoals:
+  open_explorer_taskbar:
+    goal: "Open File Explorer from its taskbar button"
+    launch: true
+    done: {foreground: {process: explorer.exe, class_name: CabinetWClass}}
+  open_explorer_keys:
+    goal: "Open File Explorer with Win+E"
+    launch: true
+    keys: [Win+E]
+    done: {foreground: {process: explorer.exe, class_name: CabinetWClass}}
+  go_downloads:
+    goal: "Go to the Downloads folder"
+    avoid: [{role: edit}, {role: menu item}]
+    done: {foreground: {process: explorer.exe, class_name: CabinetWClass, title: "^Downloads( - File Explorer)?$"}}
+  show_extensions:
+    goal: "Turn on File name extensions on File Explorer's View tab, so the file shows as {file_name}.{file_ext}"
+    steps: 8
+    avoid: [{role: edit}, {name: '(?i)^(hidden items|item check boxes|hide selected items|options)$'}]
+    done: {element: {role: check box, name: '^File name extensions$', value: '^on$'}}
+  select_file:
+    goal: "Click the file {file_name}.{file_ext} once to select it"
+    in_window: &downloads {process: explorer.exe, class_name: CabinetWClass, title: "^Downloads( - File Explorer)?$"}
+    avoid: [{role: edit}]
+    done: {element: {role: list item, name: '^{file_name}\.{file_ext}$', selected: true}}
+  recycle_keys:
+    goal: "Press Delete to move the selected file {file_name}.{file_ext} to the Recycle Bin"
+    keys: [Delete]
+    steps: 6
+    in_window: *downloads
+    require: [{role: list item, name: '^{file_name}\.{file_ext}$', selected: true}]
+    forbid:
+      - {role: list item, name: '^(?!{file_name}\.{file_ext}$)', selected: true}
+      - {name: '(?i)permanently delete'}
+    avoid: [{role: edit}, {role: menu item}]
+    done: {file: {path: 'Downloads\{file_name}.{file_ext}', recycled: true}}
+  close_explorer:
+    goal: "Close File Explorer"
+    done: {window: {process: explorer.exe, class_name: CabinetWClass, absent: true}}

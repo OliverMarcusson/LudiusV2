@@ -218,14 +218,17 @@ impl Imap {
             .collect()
     }
 
-    /// The server folder for a check folder: inbox, sent (the \Sent special-use mailbox); None for anything else.
+    /// The server folder for a check folder: inbox, sent, deleted (\Trash), archive (\Archive); None for anything else.
     fn folder(&mut self, folder: &str) -> Option<String> {
+        let special = |c: &mut Self, attr: &str| {
+            let hit: Vec<String> = c.list("(SPECIAL-USE) ")?.into_iter().filter(|(a, _, _)| a.split(' ').any(|x| x == attr)).map(|x| x.2).collect();
+            (hit.len() == 1).then(|| hit[0].clone())
+        };
         match folder {
             "inbox" => Some("INBOX".into()),
-            "sent" => {
-                let sent: Vec<String> = self.list("(SPECIAL-USE) ")?.into_iter().filter(|(a, _, _)| a.split(' ').any(|x| x == "\\Sent")).map(|x| x.2).collect();
-                (sent.len() == 1).then(|| sent[0].clone())
-            }
+            "sent" => special(self, "\\Sent"),
+            crate::DELETED_FOLDER => special(self, "\\Trash"),
+            crate::ARCHIVE_FOLDER => special(self, "\\Archive"),
             _ => None,
         }
     }
@@ -359,11 +362,13 @@ pub fn mutf7(s: &str) -> Option<String> {
     Some(out)
 }
 
-/// Message-ids in the inbox, or in the one folder named `folder` anywhere under it (none there: empty).
+/// Message-ids in a distinguished folder (inbox, deleted, archive), or in the one folder named `folder` under Inbox.
 pub fn msgids(mailbox: &str, folder: &str) -> Option<Vec<String>> {
     let mut c = Imap::open(mailbox)?;
-    let name = if folder == "inbox" {
-        "INBOX".to_string()
+    let name = if let Some(special) = c.folder(folder) {
+        special
+    } else if matches!(folder, crate::DELETED_FOLDER | crate::ARCHIVE_FOLDER) {
+        return None;
     } else {
         let all = c.list("")?;
         let under: Vec<String> = all

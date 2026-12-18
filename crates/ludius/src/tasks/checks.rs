@@ -295,6 +295,8 @@ pub struct Done {
     pub file: Option<FileCheck>,
     pub read: bool,
     pub filed: bool,
+    pub deleted: bool,
+    pub archived: bool,
     pub chat_file: Option<ChatFileCheck>,
     pub chat_post: Option<ChatPostCheck>,
     pub ask: Option<String>,
@@ -331,6 +333,8 @@ impl Done {
             || self.file.is_some()
             || self.read
             || self.filed
+            || self.deleted
+            || self.archived
             || self.chat_file.is_some()
             || self.chat_post.is_some()
     }
@@ -419,8 +423,8 @@ impl Subgoal {
 }
 
 pub const RECIPIENT: &str = r"^({to}|{to_name}|[^;<>,\r\n]+ <{to}>);?\s*$";
-pub const CAPABILITIES: [&str; 21] = [
-    "mail.send", "mail.reply", "mail.read", "mail.save", "mail.file", "calendar.invite", "calendar.respond", "file.move",
+pub const CAPABILITIES: [&str; 23] = [
+    "mail.send", "mail.reply", "mail.read", "mail.save", "mail.file", "mail.delete", "mail.archive", "calendar.invite", "calendar.respond", "file.move",
     "file.write", "file.edit", "file.reuse", "file.export", "file.recycle", "file.share", "file.organize", "file.download",
     "chat.post", "chat.dm", "chat.read", "chat.read_channel", "chat.file",
 ];
@@ -439,6 +443,7 @@ pub fn refers_to_existing(cap: &str) -> &'static [&'static str] {
         "mail.send" => &["to", "to_name", "file_name"],
         "mail.reply" => &["to", "to_name", "subject"],
         "mail.read" | "mail.save" | "mail.file" => &["sender", "subject"],
+        "mail.delete" | "mail.archive" => &["targets"],
         "calendar.invite" | "chat.dm" | "chat.read" => &["to", "to_name"],
         "calendar.respond" => &["to", "to_name", "subject", "response"],
         "file.move" => &["file_name", "folder_name"],

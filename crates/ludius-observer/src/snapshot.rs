@@ -204,8 +204,14 @@ struct Ctx<'a> {
     sparse_document: bool,
     /// some of the tree could not be read: the window is reported incomplete, never as all there is
     incomplete: bool,
+    budget_hit: bool,
+    skipped_gone: u32,
     started: Instant,
     nodes: usize,
+}
+
+fn transient_gone(e: &windows::core::Error) -> bool {
+    e.code() == UIA_E_ELEMENTNOTAVAILABLE || e.code() == E_INVALIDARG
 }
 
 impl Snapshotter {
@@ -318,7 +324,7 @@ impl Snapshotter {
                 return self.read_java(h, w, index, keys);
             }
             // A retry starts from the same keys, so its elements keep the keys the first pass would have given.
-            let mut cx = Ctx { w, index, found: vec![], keys: keys.clone(), sparse_document: false, incomplete: false, started: Instant::now(), nodes: 0 };
+            let mut cx = Ctx { w, index, found: vec![], keys: keys.clone(), sparse_document: false, incomplete: false, budget_hit: false, skipped_gone: 0, started: Instant::now(), nodes: 0 };
             let mut stage = "ElementFromHandle";
             let r = unsafe { self.uia.ElementFromHandle(h) }.and_then(|e| {
                 stage = "BuildUpdatedCache";
@@ -329,13 +335,18 @@ impl Snapshotter {
                 let clip = R { x: cx.w.bounds.unwrap_or_default().x, ..rect_of(cx.w) };
                 self.walk(&root, "", clip, false, None, &mut cx).map(|()| framework)
             });
-            let (found, sparse, new_keys, incomplete) = (cx.found, cx.sparse_document, cx.keys, cx.incomplete);
+            let (found, sparse, new_keys, incomplete, budget_hit, skipped_gone) =
+                (cx.found, cx.sparse_document, cx.keys, cx.incomplete, cx.budget_hit, cx.skipped_gone);
             w.incomplete = incomplete;
             w.read_error.clear();
             if let Err(e) = &r {
                 w.read_error = format!("{stage}: {e}");
-            } else if incomplete {
+            } else if budget_hit {
                 w.read_error = "UIA tree read budget reached".into();
+            } else if skipped_gone > 0 {
+                w.read_error = format!("skipped {skipped_gone} unavailable UIA element(s)");
+            } else if incomplete {
+                w.read_error = "UIA tree depth limit reached".into();
             }
             match r {
                 Ok(framework) => {
@@ -362,13 +373,31 @@ impl Snapshotter {
             return Ok(());
         }
         let mut last_text = String::new();
-        for (sibling, child) in kids(e)?.iter().enumerate() {
-            if cx.nodes >= 3000 || cx.started.elapsed() >= Duration::from_secs(2) {
+        let children = match kids(e) {
+            Ok(v) => v,
+            Err(err) if transient_gone(&err) => {
                 cx.incomplete = true;
+                cx.skipped_gone += 1;
+                return Ok(());
+            }
+            Err(err) => return Err(err),
+        };
+        for (sibling, child) in children.iter().enumerate() {
+            if cx.nodes >= 4000 || cx.started.elapsed() >= Duration::from_secs(5) {
+                cx.incomplete = true;
+                cx.budget_hit = true;
                 return Ok(());
             }
             cx.nodes += 1;
-            let cached = unsafe { child.BuildUpdatedCache(&self.cache) }?;
+            let cached = match unsafe { child.BuildUpdatedCache(&self.cache) } {
+                Ok(v) => v,
+                Err(err) if transient_gone(&err) => {
+                    cx.incomplete = true;
+                    cx.skipped_gone += 1;
+                    continue;
+                }
+                Err(err) => return Err(err),
+            };
             let c = &cached;
             let role = role(c);
             let row = in_list || (content.is_some() && role != "header");
@@ -376,11 +405,19 @@ impl Snapshotter {
                 Some(v) if role != "header" => v,
                 _ => clip,
             };
-            let raw = self.describe(c, &role, path, row_clip, row, &last_text, sibling, cx)?;
+            let raw = match self.describe(c, &role, path, row_clip, row, &last_text, sibling, cx) {
+                Ok(v) => v,
+                Err(err) if transient_gone(&err) => {
+                    cx.incomplete = true;
+                    cx.skipped_gone += 1;
+                    continue;
+                }
+                Err(err) => return Err(err),
+            };
             let mut child_clip = row_clip;
             if role == "document" && s(c, UIA_FrameworkIdPropertyId) == "Chrome" {
                 child_clip = rect(raw.e.bounds);
-                if kids(c)?.is_empty() {
+                if kids(c).map(|k| k.is_empty()).unwrap_or(false) {
                     cx.sparse_document = true;
                 }
             }
@@ -393,7 +430,14 @@ impl Snapshotter {
             if rect(raw.e.bounds).w > 0 || raw.e.focused {
                 cx.found.push(raw);
             }
-            self.walk(c, &child_path, child_clip, row, raw_content, cx)?;
+            if let Err(err) = self.walk(c, &child_path, child_clip, row, raw_content, cx) {
+                if transient_gone(&err) {
+                    cx.incomplete = true;
+                    cx.skipped_gone += 1;
+                    continue;
+                }
+                return Err(err);
+            }
         }
         Ok(())
     }
@@ -492,7 +536,7 @@ impl Snapshotter {
             w.incomplete = true;
             return vec![];
         };
-        let mut cx = Ctx { w, index, found: vec![], keys: std::mem::take(keys), sparse_document: false, incomplete: false, started: Instant::now(), nodes: 0 };
+        let mut cx = Ctx { w, index, found: vec![], keys: std::mem::take(keys), sparse_document: false, incomplete: false, budget_hit: false, skipped_gone: 0, started: Instant::now(), nodes: 0 };
         let mut budget = 3000;
         match java::info(vm, root).and_then(|info| java::children(vm, root, info.children_count, false)) {
             Some(kids) => {

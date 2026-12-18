@@ -64,11 +64,33 @@ pub fn validate(items: &[PlanItem], c: &Context) -> Result<Vec<(usize, String)>>
             (cap == "mail.save" && !ATTACHABLE.iter().any(|x| name.ends_with(x))).then(|| format!("file_name: the attachment's exact name, a {} file", ATTACHABLE.join(", ")))
         });
         next(&|| ["mail.read", "mail.save", "mail.file"].contains(&cap).then(|| read_mail(it, &c.colleagues, &c.inbox, &items[..i])).flatten());
+        next(&|| matches!(cap, "mail.delete" | "mail.archive").then(|| clean_targets(it, &c.colleagues, &c.inbox)).flatten());
         next(&|| {
-            // a filed mail has left the Inbox, where the mail templates open it
-            let key = |x: &PlanItem| (account(x.value("sender").or(x.value("to")).map(String::as_str).unwrap_or("")), x.value("subject").cloned());
-            let filed = |x: &PlanItem| c.templates.get(&x.template).is_some_and(|t| t.cap() == "mail.file");
-            (NEEDS_INBOX.contains(&cap) && items[..i].iter().any(|x| filed(x) && key(x) == key(it))).then(|| "that mail is filed out of the Inbox earlier in the plan".into())
+            // a filed, deleted, or archived mail has left the Inbox, where the mail templates open it
+            let removed_by = |x: &PlanItem| -> Vec<(String, String)> {
+                match c.templates.get(&x.template).map(|t| t.cap()).unwrap_or("") {
+                    "mail.file" => vec![(account(x.value("sender").map(String::as_str).unwrap_or("")), x.value("subject").cloned().unwrap_or_default())],
+                    "mail.delete" | "mail.archive" => crate::reply::parse_mail_targets(x.value("targets").map(String::as_str).unwrap_or(""))
+                        .unwrap_or_default()
+                        .into_iter()
+                        .map(|(s, subj)| (account(&s), subj))
+                        .collect(),
+                    _ => vec![],
+                }
+            };
+            let needed: Vec<(String, String)> = match cap {
+                "mail.delete" | "mail.archive" => crate::reply::parse_mail_targets(it.value("targets").map(String::as_str).unwrap_or(""))
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|(s, subj)| (account(&s), subj))
+                    .collect(),
+                _ if NEEDS_INBOX.contains(&cap) => {
+                    vec![(account(it.value("sender").or(it.value("to")).map(String::as_str).unwrap_or("")), it.value("subject").cloned().unwrap_or_default())]
+                }
+                _ => vec![],
+            };
+            (!needed.is_empty() && items[..i].iter().flat_map(removed_by).any(|r| needed.contains(&r)))
+                .then(|| "that mail is filed or removed out of the Inbox earlier in the plan".into())
         });
         next(&|| {
             let t = t.filter(|t| uses_own_file(t))?;
@@ -141,6 +163,25 @@ fn read_mail(it: &PlanItem, colleagues: &BTreeSet<String>, inbox: &BTreeSet<(Str
         .iter()
         .any(|x| x.template == it.template && x.value("subject") == Some(&key.1))
         .then(|| format!("the mail {:?} is already read earlier in the plan", key.1))
+}
+
+fn clean_targets(it: &PlanItem, colleagues: &BTreeSet<String>, inbox: &BTreeSet<(String, String)>) -> Option<String> {
+    let raw = it.value("targets").map(String::as_str).unwrap_or("");
+    let parsed = match crate::reply::parse_mail_targets(raw) {
+        Ok(v) => v,
+        Err(e) => return Some(e),
+    };
+    let domain = crate::mail::domain();
+    for (from, subject) in parsed {
+        let (u, dom) = from.trim().to_lowercase().split_once('@').map(|(a, b)| (a.to_string(), b.to_string())).unwrap_or((from.trim().to_lowercase(), String::new()));
+        if dom != domain || !colleagues.contains(&u) {
+            return Some(format!("targets: sender {from:?} is not a colleague's address"));
+        }
+        if !inbox.contains(&(u, subject.clone())) {
+            return Some(format!("targets: {subject:?} from {from} is not listed under Inbox on the mail server"));
+        }
+    }
+    None
 }
 
 /// The first earlier text whose normalized form is at least NEAR_DUPLICATE similar (difflib ratio, no autojunk).

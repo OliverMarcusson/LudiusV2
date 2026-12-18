@@ -66,6 +66,8 @@ pub struct Task {
     pub files_present: BTreeSet<String>,
     pub read_id: u64,
     pub file_msgid: String,
+    pub step_vars: HashMap<String, Vec<(String, String)>>,
+    pub step_msgids: HashMap<String, String>,
     pub added_base: Option<usize>,
     pub marks: HashMap<String, (ElementCheck, usize)>,
 }
@@ -176,6 +178,8 @@ impl Task {
             files_present: BTreeSet::new(),
             read_id: 0,
             file_msgid: String::new(),
+            step_vars: HashMap::new(),
+            step_msgids: HashMap::new(),
             added_base: None,
             marks: HashMap::new(),
         })

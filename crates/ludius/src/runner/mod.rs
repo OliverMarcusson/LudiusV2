@@ -20,7 +20,7 @@ use crate::calls::CapReached;
 use crate::decisions::Decider;
 use crate::hostagent::HostAgent;
 use crate::policy::Policy;
-use crate::reply::{Composer, prepare_answer, prepare_file, prepare_read};
+use crate::reply::{Composer, prepare_answer, prepare_archive, prepare_delete, prepare_file, prepare_read};
 use crate::requests;
 use crate::tasks::{Done, Persona, Subgoal, Task, file_baseline, mail_baseline, pixels_window};
 
@@ -385,6 +385,8 @@ impl<'a> Runner<'a> {
             }),
             "mail.read" => Some(prepare_read(task, &self.policy, &narrative)),
             "mail.file" => Some(prepare_file(task, &self.policy, &narrative)),
+            "mail.delete" => Some(prepare_delete(task, &self.policy, &narrative)),
+            "mail.archive" => Some(prepare_archive(task, &self.policy, &narrative)),
             "calendar.respond" => Some(prepare_answer(task, &self.policy, &narrative)),
             _ => None,
         };
@@ -414,6 +416,14 @@ impl<'a> Runner<'a> {
         let names = task.subgoal_names.clone();
         let budget_steps = i64::from(task.template.budget_steps);
         for (i, name) in names.iter().enumerate() {
+            if let Some(vars) = task.step_vars.get(name) {
+                for (k, v) in vars {
+                    task.values.insert(k.clone(), v.clone());
+                }
+            }
+            if let Some(msgid) = task.step_msgids.get(name) {
+                task.file_msgid = msgid.clone();
+            }
             let sg = task.subgoal(name)?;
             let mut carry: Option<Carry> = None;
             let may = self.assist.is_some();

@@ -236,6 +236,31 @@ fn validate_rejects_opening_a_mail_filed_earlier() {
     assert_eq!(got.len(), 1, "{got:?}");
     assert_eq!(got[0].0, 1);
     assert!(got[0].1.contains("filed"), "{got:?}");
+
+    // Deleting or archiving 0..N mails: 0 is valid, 2 in one sitting is valid, and later items cannot open any removed mail.
+    let s = format!("bek@{}", crate::mail::domain());
+    let ctx2 = Context {
+        templates: templates().unwrap(),
+        colleagues: ["bek".to_string()].into(),
+        inbox: [("bek".to_string(), "Lead times".to_string()), ("bek".to_string(), "Stock sheet".to_string())].into(),
+        ..Default::default()
+    };
+    for cleaner in ["outlook_delete_mail", "outlook_archive_mail"] {
+        // 0 targets is valid (inbox check with nothing to clean).
+        let zero = [item(cleaner, "09:00", &[("targets", "")])];
+        assert!(validate(&zero, &ctx2).unwrap().is_empty(), "{cleaner} 0-target should pass");
+
+        // 2 targets in one sitting is valid, and reading either later is rejected.
+        let batch = format!("{s}|Lead times\n{s}|Stock sheet");
+        let ok_batch = [item(cleaner, "09:00", &[("targets", batch.as_str())])];
+        assert!(validate(&ok_batch, &ctx2).unwrap().is_empty(), "{cleaner} 2-target should pass");
+
+        let clash = [item(cleaner, "09:00", &[("targets", batch.as_str())]), mail("outlook_read_mail", "14:40", &[])];
+        let got = validate(&clash, &ctx2).unwrap();
+        assert_eq!(got.len(), 1, "{cleaner}: {got:?}");
+        assert_eq!(got[0].0, 1);
+        assert!(got[0].1.contains("Inbox"), "{cleaner}: {got:?}");
+    }
 }
 
 #[test]

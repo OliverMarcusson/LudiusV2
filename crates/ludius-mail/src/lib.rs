@@ -71,6 +71,9 @@ fn casefold(s: &str) -> String {
 pub const MINUTE_MS: i64 = 60_000;
 pub const MEETING_REQUEST: &str = "IPM.Schedule.Meeting.Request";
 pub const APPOINTMENT: &str = "IPM.Appointment";
+/// Sentinel folder names for Exchange/IMAP special-use folders (never collide with custom Inbox subfolders).
+pub const DELETED_FOLDER: &str = "\0deleted";
+pub const ARCHIVE_FOLDER: &str = "\0archive";
 
 /// (user, folder, item id) seen before a task ran.
 pub type Seen = BTreeSet<(String, String, u64)>;
@@ -144,6 +147,14 @@ pub fn placed(user: &str, msgid: &str, folder: &str) -> Option<(usize, usize)> {
     let inbox = (b.msgids)(&address(user), "inbox")?;
     let there = (b.msgids)(&address(user), folder)?;
     Some((inbox.iter().filter(|m| *m == msgid).count(), there.iter().filter(|m| *m == msgid).count()))
+}
+
+pub fn deleted(user: &str, msgid: &str) -> Option<(usize, usize)> {
+    placed(user, msgid, DELETED_FOLDER)
+}
+
+pub fn archived(user: &str, msgid: &str) -> Option<(usize, usize)> {
+    placed(user, msgid, ARCHIVE_FOLDER)
 }
 
 fn query(user: &str, folder: &str, subject: Option<&str>, attachments: bool) -> Option<Vec<Message>> {
