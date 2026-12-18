@@ -33,12 +33,20 @@ pub const MEETING_MINUTES: (i64, i64) = (15, 120);
 pub const MEETING_DAYS_AHEAD: i64 = 14;
 /// Read only when a chat message really came in: a planned read scripts a message nobody sent.
 pub const REACTION_ONLY: [&str; 2] = ["chat.read_channel", "chat.read"];
-/// The add-on a capability needs that this build or range lacks (chat.*, mail.*, calendar.*, file.share), if any.
+pub fn intranet_available() -> bool {
+    #[cfg(feature = "intranet")]
+    return crate::intranet::available();
+    #[cfg(not(feature = "intranet"))]
+    false
+}
+
+/// The add-on a capability needs that this build or range lacks (chat.*, mail.*, calendar.*, file.share, intranet), if any.
 /// Such templates are never offered and fail plan load: their outcome checks could only read unknown.
 pub fn missing_addon(cap: &str) -> Option<&'static str> {
     let (need, ok) = match cap.split('.').next().unwrap_or("") {
-        _ if cap == "file.share" => ("the share add-on (feature share)", cfg!(feature = "share")),
-        "chat" => ("the chat add-on (feature chat)", cfg!(feature = "chat")),
+        _ if cap == "file.share" => ("the share add-on (feature share, LUDIUS_SHARE_HOST)", crate::share::available()),
+        _ if matches!(cap, "file.download" | "web.lookup") => ("the intranet add-on (feature intranet, LUDIUS_INTRANET)", intranet_available()),
+        "chat" => ("the chat add-on (feature chat, LUDIUS_CHAT_HOST or LUDIUS_CHAT_API)", crate::chat::available()),
         "mail" => ("a mail backend (feature mail, LUDIUS_MAIL_BACKEND)", crate::mail::available()),
         "calendar" => ("a calendar backend (Exchange: feature mail, LUDIUS_MAIL_BACKEND=exchange)", crate::mail::calendar()),
         _ => return None,
@@ -274,7 +282,7 @@ pub fn templates() -> Result<BTreeMap<String, Template>> {
 /// The intranet downloads (file, page title) a plan may name; none without the intranet add-on or when unreadable.
 pub(crate) fn downloads(policy: &crate::policy::Policy) -> Vec<(String, String)> {
     #[cfg(feature = "intranet")]
-    return crate::intranet::downloads(&crate::intranet::dir(), |t| policy.page_reserved(t)).unwrap_or_default();
+    return if intranet_available() { crate::intranet::downloads(&crate::intranet::dir(), |t| policy.page_reserved(t)).unwrap_or_default() } else { vec![] };
     #[cfg(not(feature = "intranet"))]
     {
         let _ = policy;
@@ -284,7 +292,7 @@ pub(crate) fn downloads(policy: &crate::policy::Policy) -> Vec<(String, String)>
 
 pub(crate) fn intranet_index(policy: &crate::policy::Policy) -> String {
     #[cfg(feature = "intranet")]
-    return crate::intranet::index(&crate::intranet::dir(), |t| policy.page_reserved(t)).unwrap_or_default();
+    return if intranet_available() { crate::intranet::index(&crate::intranet::dir(), |t| policy.page_reserved(t)).unwrap_or_default() } else { String::new() };
     #[cfg(not(feature = "intranet"))]
     {
         let _ = policy;

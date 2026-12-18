@@ -423,9 +423,9 @@ impl Subgoal {
 }
 
 pub const RECIPIENT: &str = r"^({to}|{to_name}|[^;<>,\r\n]+ <{to}>);?\s*$";
-pub const CAPABILITIES: [&str; 23] = [
+pub const CAPABILITIES: [&str; 24] = [
     "mail.send", "mail.reply", "mail.read", "mail.save", "mail.file", "mail.delete", "mail.archive", "calendar.invite", "calendar.respond", "file.move",
-    "file.write", "file.edit", "file.reuse", "file.export", "file.recycle", "file.share", "file.organize", "file.download",
+    "file.write", "file.edit", "file.reuse", "file.export", "file.recycle", "file.share", "file.organize", "file.download", "web.lookup",
     "chat.post", "chat.dm", "chat.read", "chat.read_channel", "chat.file",
 ];
 pub fn sends(cap: &str) -> Option<&'static str> {

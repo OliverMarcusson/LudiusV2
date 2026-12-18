@@ -218,8 +218,10 @@ fn validate_rejects_collisions_and_repeats() {
 #[test]
 fn addons_gate_their_templates() {
     setup();
-    assert_eq!(super::missing_addon("file.share").is_none(), cfg!(feature = "share"));
-    assert_eq!(super::missing_addon("chat.dm").is_none(), cfg!(feature = "chat"));
+    assert_eq!(super::missing_addon("file.share").is_none(), crate::share::available());
+    assert_eq!(super::missing_addon("chat.dm").is_none(), crate::chat::available());
+    assert_eq!(super::missing_addon("file.download").is_none(), super::intranet_available());
+    assert_eq!(super::missing_addon("web.lookup").is_none(), super::intranet_available());
     assert_eq!(super::missing_addon("mail.send").is_none(), cfg!(feature = "mail"));
     assert_eq!(super::missing_addon("calendar.invite").is_none(), cfg!(feature = "mail"));
     assert_eq!(super::missing_addon("file.edit"), None);

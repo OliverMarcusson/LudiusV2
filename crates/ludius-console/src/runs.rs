@@ -305,7 +305,15 @@ pub fn validate_start(req: &StartRequest, available: &[String], today: NaiveDate
     })
 }
 
-pub fn build_start_command(mode: &RunnerMode, run: &ValidatedRun) -> Result<(PathBuf, Vec<String>, Vec<(String, String)>), String> {
+fn lifetime_calls(runs_dir: &Path) -> (u32, u32) {
+    let Ok(text) = std::fs::read_to_string(runs_dir.join("openrouter-calls.json")) else { return (0, 0) };
+    let Ok(v) = serde_json::from_str::<Value>(&text) else { return (0, 0) };
+    let dec = v.get("decision").and_then(Value::as_u64).and_then(|n| u32::try_from(n).ok()).unwrap_or(0);
+    let llm = v.get("llm").and_then(Value::as_u64).and_then(|n| u32::try_from(n).ok()).unwrap_or(0);
+    (dec, llm)
+}
+
+pub fn build_start_command(mode: &RunnerMode, run: &ValidatedRun, base_calls: (u32, u32)) -> Result<(PathBuf, Vec<String>, Vec<(String, String)>), String> {
     let date_s = run.date.format("%Y-%m-%d").to_string();
     let days_s = run.days.to_string();
 
@@ -316,13 +324,14 @@ pub fn build_start_command(mode: &RunnerMode, run: &ValidatedRun) -> Result<(Pat
         ("LUDIUS_NO_ESCALATE".into(), if run.escalate { "0".into() } else { "1".into() }),
     ];
     let n = u32::try_from(run.users.len().max(1)).unwrap_or(1);
+    let d = u32::try_from(run.days.max(1)).unwrap_or(1);
     if let Some(cap) = run.decision_cap {
         envs.push(("LUDIUS_CAP_PERSONA_DECISION".into(), cap.to_string()));
-        envs.push(("LUDIUS_CAP_DECISION".into(), cap.saturating_mul(n).to_string()));
+        envs.push(("LUDIUS_CAP_DECISION".into(), base_calls.0.saturating_add(cap.saturating_mul(n).saturating_mul(d)).to_string()));
     }
     if let Some(cap) = run.llm_cap {
         envs.push(("LUDIUS_CAP_PERSONA_LLM".into(), cap.to_string()));
-        envs.push(("LUDIUS_CAP_LLM".into(), cap.saturating_mul(n).to_string()));
+        envs.push(("LUDIUS_CAP_LLM".into(), base_calls.1.saturating_add(cap.saturating_mul(n).saturating_mul(d)).to_string()));
     }
 
     match mode {
@@ -496,7 +505,8 @@ async fn start(State(app): State<App>, headers: HeaderMap, Json(req): Json<Start
         Ok(v) => v,
         Err(why) => return problem(StatusCode::BAD_REQUEST, &why),
     };
-    let (program, args, envs) = match build_start_command(&app.runs.mode, &run) {
+    let base_calls = lifetime_calls(&app.cfg.runs);
+    let (program, args, envs) = match build_start_command(&app.runs.mode, &run, base_calls) {
         Ok(v) => v,
         Err(why) => return problem(StatusCode::FORBIDDEN, &why),
     };
@@ -643,7 +653,7 @@ mod tests {
         req.llm_cap = Some(50);
         let run = validate_start(&req, &avail, today).unwrap();
 
-        let (p, a, e) = build_start_command(&RunnerMode::Script(PathBuf::from("/tmp/w.sh")), &run).unwrap();
+        let (p, a, e) = build_start_command(&RunnerMode::Script(PathBuf::from("/tmp/w.sh")), &run, (800, 70)).unwrap();
         assert_eq!(p, PathBuf::from("/tmp/w.sh"));
         assert_eq!(a, vec!["start", "--mode", "warp", "--clock", "compressed", "--start", "2026-12-21", "--days", "2", "--users", "aberg,lnord"]);
         assert!(e.contains(&("LUDIUS_SOCIAL".into(), "1.75".into())));
@@ -651,16 +661,16 @@ mod tests {
         assert!(e.contains(&("LUDIUS_VISUAL".into(), "decisions".into())));
         assert!(e.contains(&("LUDIUS_NO_ESCALATE".into(), "1".into())));
         assert!(e.contains(&("LUDIUS_CAP_PERSONA_DECISION".into(), "300".into())));
-        assert!(e.contains(&("LUDIUS_CAP_DECISION".into(), "600".into())));
+        assert!(e.contains(&("LUDIUS_CAP_DECISION".into(), "2000".into())));
         assert!(e.contains(&("LUDIUS_CAP_PERSONA_LLM".into(), "50".into())));
-        assert!(e.contains(&("LUDIUS_CAP_LLM".into(), "100".into())));
+        assert!(e.contains(&("LUDIUS_CAP_LLM".into(), "270".into())));
 
         let mut live_req = base_req();
         live_req.warp = false;
         live_req.start.clear();
         live_req.clock = "realtime".into();
         let live_run = validate_start(&live_req, &avail, today).unwrap();
-        let (p, a, e) = build_start_command(&RunnerMode::RangeWarp(PathBuf::from("/usr/bin/ludius")), &live_run).unwrap();
+        let (p, a, e) = build_start_command(&RunnerMode::RangeWarp(PathBuf::from("/usr/bin/ludius")), &live_run, (0, 0)).unwrap();
         assert_eq!(p, PathBuf::from("/usr/bin/ludius"));
         assert_eq!(a, vec!["range", "up", "--today", "--clock", "realtime", "aberg", "lnord"]);
         assert!(e.contains(&("LUDIUS_SOCIAL".into(), "1".into())));

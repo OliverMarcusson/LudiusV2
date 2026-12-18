@@ -24,6 +24,16 @@ pub fn dir() -> PathBuf {
     data.join("intranet")
 }
 
+/// Whether the range has an intranet: false when LUDIUS_INTRANET is `none`/`0`/`off`/`false` or the directory is missing.
+pub fn available() -> bool {
+    if let Ok(v) = std::env::var("LUDIUS_INTRANET")
+        && matches!(v.trim().to_ascii_lowercase().as_str(), "" | "0" | "none" | "off" | "false")
+    {
+        return false;
+    }
+    dir().is_dir()
+}
+
 fn fullmatch(pattern: &str, text: &str) -> bool {
     regex::Regex::new(&format!(r"\A(?:{pattern})\z")).is_ok_and(|r| r.is_match(text))
 }

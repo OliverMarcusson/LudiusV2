@@ -294,3 +294,67 @@ fn visual_box_fallback_clicks_no_tree_target_and_skips_elevated() {
     assert!(!ok2 && why2.starts_with("foreground unreadable:"), "{why2}");
     assert_eq!(agent2.clicks.get(), 0);
 }
+
+#[test]
+fn off_track_recovery_dismisses_unexpected_popup_and_detour_acts_before_done_ask() {
+    use ludius_proto::v1::{Element, Window, window::Kind};
+
+    struct PopupDecider;
+    impl Decider for PopupDecider {
+        fn decide(&self, _: &Value, opts: &Options, progress: bool, _: Option<&[u8]>) -> Result<Decision> {
+            // decider_says_done asks a yes/no choice: simulate a false-positive yes=0.90 before acting.
+            if opts.len() == 2 && opts[0].0 == "yes" {
+                let mut probs = std::collections::BTreeMap::new();
+                probs.insert("yes".into(), 0.90);
+                probs.insert("no".into(), 0.10);
+                return Ok(Decision { choice: "yes".into(), confidence: 0.90, probabilities: probs, ..Default::default() });
+            }
+            let pick = opts
+                .iter()
+                .find(|(_, t)| t.contains("Start without your data"))
+                .or_else(|| opts.first())
+                .unwrap()
+                .0
+                .clone();
+            // On the normal step (progress=true), report off_track=0.90 just like Edge's welcome modal.
+            Ok(Decision { choice: pick, confidence: 0.8, off_track: if progress { 0.90 } else { 0.0 }, ..Default::default() })
+        }
+    }
+
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let tpl = crate::tasks::load_template(&root.join("data/templates/edge_web_lookup.yaml")).unwrap();
+    let inst = crate::tasks::TaskInstance { template: tpl.task.clone(), params: tpl.example.clone(), variant: Some(0), ..Default::default() };
+    let popup_snap = Snapshot {
+        screen_width: 1920,
+        screen_height: 1080,
+        windows: vec![Window { title: String::new(), process_name: "msedge.exe".into(), kind: Kind::Foreground as i32, bounds: Some(Rect { x: 0, y: 0, width: 1920, height: 1080 }), ..Default::default() }],
+        elements: vec![
+            Element { id: 371, key: "k1".into(), role: "button".into(), name: "Sign in to sync data".into(), enabled: true, window: 0, bounds: Some(Rect { x: 500, y: 500, width: 200, height: 40 }), ..Default::default() },
+            Element { id: 373, key: "k2".into(), role: "button".into(), name: "Start without your data".into(), enabled: true, window: 0, bounds: Some(Rect { x: 500, y: 560, width: 200, height: 40 }), ..Default::default() },
+        ],
+        ..Default::default()
+    };
+
+    // 1. off_track=0.90 enters recovery, which now exposes the safe popup button and clicks it (1 click!).
+    let (agent, gt_log) = (Fake::default(), log());
+    *agent.snapshot.borrow_mut() = Some(popup_snap.clone());
+    let mut task = Task::new(tpl.clone(), inst.clone(), &mut StdRng::seed_from_u64(0)).unwrap();
+    let sg: Subgoal = serde_json::from_value(json!({"goal": "Open intranet page", "done": {"clicked_on": {"role": "button", "name": "^Start without your data$"}}})).unwrap();
+    let persona = || -> Persona { serde_yaml::from_str("{name: t, user: t}").unwrap() };
+    let decider = PopupDecider;
+    let mut r = Runner::new(&agent, &decider, persona(), &gt_log, Clock::Compressed, Policy::default(), Some(1), None, None);
+    let (ok, steps, why) = r.subgoal_steps(&mut task, "open_page", &sg, 4, Instant::now(), false, None).unwrap();
+    assert!(ok, "expected recovery to click 'Start without your data', got {why}");
+    assert_eq!(agent.clicks.get(), 1, "must click the popup dismiss button during recovery");
+    assert_eq!(steps, 2, "step 1 off_track -> recovery, step 2 clicks popup button");
+
+    // 2. An LLM detour must never exit at step 0 on a false-positive done.ask before taking an action.
+    let (agent2, gt_log2) = (Fake::default(), log());
+    *agent2.snapshot.borrow_mut() = Some(popup_snap);
+    let mut task2 = Task::new(tpl, inst, &mut StdRng::seed_from_u64(0)).unwrap();
+    let detour_sg = helper("Click 'Start without your data' to dismiss the Edge welcome screen", false).unwrap();
+    let mut r2 = Runner::new(&agent2, &decider, persona(), &gt_log2, Clock::Compressed, Policy::default(), Some(1), None, None);
+    let (ok2, steps2, why2) = r2.subgoal_steps(&mut task2, "open_page/detour", &detour_sg, 4, Instant::now(), false, None).unwrap();
+    assert!(ok2, "detour should succeed after clicking: {why2}");
+    assert!(steps2 >= 1 && agent2.clicks.get() >= 1, "detour exited in {steps2} steps / {} clicks without acting!", agent2.clicks.get());
+}

@@ -603,7 +603,10 @@ pub fn plan_day_with_progress(
         catalog(&work.iter().map(|it| (it.template.clone(), templates[&it.template].clone())).collect(), ""),
     );
     if templates.contains_key("edge_web_lookup") {
-        user += &format!("Intranet pages (a lookup's search_query should find one of them):\n{}\n\n", super::intranet_index(&d.policy));
+        let idx = super::intranet_index(&d.policy);
+        if !idx.is_empty() {
+            user += &format!("Intranet pages (a lookup's search_query should find one of them):\n{idx}\n\n");
+        }
     }
     if templates.values().any(|t| t.cap() == "file.download") {
         let list: Vec<String> = super::downloads(&d.policy).into_iter().map(|(f, page)| format!("- {page}: {f}")).collect();

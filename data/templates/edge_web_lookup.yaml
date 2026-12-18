@@ -1,5 +1,6 @@
 task: edge_web_lookup
 app: edge
+capability: web.lookup
 processes: [msedge.exe]
 params: [search_query]
 about: "Look something up on the company intranet in Edge (policies, procedures, supplier and product notes, IT help) and open one result. search_query: what the persona types into the search box."

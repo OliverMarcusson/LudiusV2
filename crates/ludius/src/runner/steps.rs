@@ -33,7 +33,7 @@ impl Runner<'_> {
         let mut verifications = 0;
         let mut last_result = "start of subgoal".to_string();
         let mut no_change = 0;
-        let (mut typed_ok, mut pressed_ok, mut clicked_ok) = (false, false, false);
+        let (mut typed_ok, mut pressed_ok, mut clicked_ok, mut acted) = (false, false, false, false);
         let mut typed_front: Option<i64> = None;
         let mut last_click: Option<Element> = None;
         let mut recovering = false;
@@ -53,6 +53,7 @@ impl Runner<'_> {
             }
         }
         let mut seen: HashSet<Fingerprint> = HashSet::from([fingerprint(&snap)]);
+        let mut off_track_seen: HashSet<Fingerprint> = HashSet::new();
         let (mut escs, mut ladders, mut blocks) = (0, 0, 0);
         let mut sat: Vec<String> = Vec::new();
         let mut shot_why: Option<&'static str> = None;
@@ -155,7 +156,10 @@ impl Runner<'_> {
             }
             unreadable_reads = 0;
             // Ask once per screen: a wait or a no-change step leaves the answer as it was (warp8: 430 asks, 65% "not yet").
-            if let Some(q) = &ask
+            // Never skip an LLM detour before taking at least one real action: the detour was triggered on this exact screen.
+            let skip_detour_before_act = name.ends_with("/detour") && !acted;
+            if !skip_detour_before_act
+                && let Some(q) = &ask
                 && asked.as_ref() != Some(&fingerprint(&snap))
             {
                 asked = Some(fingerprint(&snap));
@@ -266,7 +270,7 @@ impl Runner<'_> {
                     return Ok((true, step - 1, String::new()));
                 }
             }
-            if !recovering && decision.off_track >= OFF_TRACK_THRESHOLD {
+            if !recovering && decision.off_track >= OFF_TRACK_THRESHOLD && off_track_seen.insert(here.clone()) {
                 recovering = true;
                 last_result = "screen looked unrelated to the goal".into();
                 self.log_step(task, name, &snap, &chosen, &decision, "off_track -> recovery", step, 0, &options, None, code_done, image)?;
@@ -283,6 +287,9 @@ impl Runner<'_> {
             let (host_ms, w0) = (now_ms(), Instant::now());
             let refused = self.act(&chosen, task, Some(sg))?;
             let rescan = chosen.kind == "rescan";
+            if !rescan && refused.is_none() {
+                acted = true;
+            }
             let guarded = !sg.require.is_empty() && refused.is_none() && !rescan;
             snap = self.observe(if rescan { 10000 } else { 5000 })?;
             if rescan {
@@ -441,6 +448,7 @@ fn outlook_compose_foreground(snap: &Snapshot) -> bool {
 
 fn recovery_options(v: &StepView) -> Vec<Opt> {
     let mut opts = Vec::new();
+    let mut added_ids = HashSet::new();
     // In Outlook Classic compose/meeting windows, Esc closes the window and triggers a discard prompt.
     if !outlook_compose_foreground(&v.snapshot) {
         opts.push(Opt { keys: "Esc".into(), ..opt(opts.len() + 1, "key", "press Esc".into()) });
@@ -448,6 +456,32 @@ fn recovery_options(v: &StepView) -> Vec<Opt> {
     opts.push(Opt { keys: "Alt+Left".into(), ..opt(opts.len() + 1, "key", "press Alt+Left (back)".into()) });
     for e in &v.allowed {
         if e.hints.iter().any(|h| h == "closes dialog") || ["close", "cancel", "back"].contains(&e.name.to_lowercase().as_str()) {
+            added_ids.insert(e.id);
+            opts.push(Opt { element: Some(e.clone()), ..opt(opts.len() + 1, "click", format!("click {}", describe(e))) });
+        }
+    }
+    // Include safe, non-destructive foreground/dialog buttons so unexpected modals (e.g. first-run,
+    // consent, "Start without your data", "Not now") can be dismissed directly during recovery.
+    let mut dialog_buttons = 0usize;
+    for e in &v.allowed {
+        if dialog_buttons >= 12 {
+            break;
+        }
+        if added_ids.contains(&e.id) || e.role != "button" || !e.enabled || e.name.trim().is_empty() {
+            continue;
+        }
+        if e.hints.iter().any(|h| h == "destructive") || crate::policy::commits(e) {
+            continue;
+        }
+        let non_shell = v.snapshot.windows.get(e.window as usize).is_some_and(|w| {
+            matches!(
+                w.kind(),
+                ludius_proto::v1::window::Kind::Foreground | ludius_proto::v1::window::Kind::Owned | ludius_proto::v1::window::Kind::Popup
+            ) && !crate::policy::SHELL_PROCESSES.contains(&w.process_name.to_lowercase().as_str())
+        });
+        if non_shell {
+            added_ids.insert(e.id);
+            dialog_buttons += 1;
             opts.push(Opt { element: Some(e.clone()), ..opt(opts.len() + 1, "click", format!("click {}", describe(e))) });
         }
     }

@@ -2,6 +2,11 @@
 use crate::guestfile::GuestFile;
 
 #[cfg(feature = "share")]
+pub fn available() -> bool {
+    !ludius_share::unc("x", "").is_empty()
+}
+
+#[cfg(feature = "share")]
 pub fn unc(share: &str, name: &str) -> String {
     ludius_share::unc(share, name)
 }
@@ -15,6 +20,11 @@ pub fn read(share: &str, name: &str) -> Option<GuestFile> {
 }
 
 /// Without the share add-on there is no share path, so a share check refuses to start.
+#[cfg(not(feature = "share"))]
+pub fn available() -> bool {
+    false
+}
+
 #[cfg(not(feature = "share"))]
 pub fn unc(_share: &str, _name: &str) -> String {
     String::new()
