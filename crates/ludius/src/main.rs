@@ -403,7 +403,8 @@ fn main() -> Result<()> {
                     raised.store(true, std::sync::atomic::Ordering::SeqCst);
                 });
                 let model = Some(std::env::var("LUDIUS_PLANNER_MODEL").unwrap_or_else(|_| PLANNER_MODEL.into()));
-                let live = ludius::warp::Live { rt, temporal, runs: runs(), users: users.clone(), tz, key: env("OPENROUTER_API_KEY"), model };
+                let warp_clock: Clock = clock_flag.as_deref().unwrap_or("compressed").parse()?;
+                let live = ludius::warp::Live { rt, temporal, runs: runs(), users: users.clone(), tz, clock: warp_clock, key: env("OPENROUTER_API_KEY"), model };
                 let lease = ludius::clocklease::Lease::new(&lease, "range");
                 let w = ludius::warp::Warp { runs: runs(), users, tz, plan_at, clock, lease, sup, days: &live, stop: &stop };
                 std::process::exit(w.run(&dates)?);

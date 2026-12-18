@@ -1,0 +1,674 @@
+//! Opt-in run control API for ludius-console: start/stop warp or live runs and unwarp clocks.
+//! Disabled by default (read-only console) unless `CONSOLE_RUN_SCRIPT` or `CONSOLE_RUN_CONTROL=1` is set.
+use axum::extract::State;
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use chrono::{Datelike, Local, NaiveDate, Weekday};
+use regex::Regex;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::collections::VecDeque;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::{Arc, LazyLock, Mutex};
+use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::process::Command;
+
+use crate::{App, now_ms, origin_ok, problem};
+
+const LOG_LIMIT: usize = 120;
+
+static USER_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[a-z0-9_]{1,32}$").unwrap());
+
+#[derive(Clone, Debug)]
+pub enum RunnerMode {
+    Disabled,
+    /// Custom launcher script: `<script> start --mode warp|live --clock compressed|realtime --start YYYY-MM-DD --days N --users a,b` / `<script> unwarp`.
+    Script(PathBuf),
+    /// Standard Proxmox range: `<ludius> range warp ...` or `<ludius> range up --today ...` / `<ludius> range unwarp`.
+    RangeWarp(PathBuf),
+}
+
+impl RunnerMode {
+    pub fn from_env() -> Result<Self, String> {
+        if let Ok(script) = std::env::var("CONSOLE_RUN_SCRIPT")
+            && !script.trim().is_empty()
+        {
+            return Ok(Self::Script(PathBuf::from(script.trim())));
+        }
+        let enabled = std::env::var("CONSOLE_RUN_CONTROL")
+            .ok()
+            .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"));
+        if !enabled {
+            return Ok(Self::Disabled);
+        }
+        let bin = std::env::var("LUDIUS_BIN")
+            .ok()
+            .filter(|v| !v.trim().is_empty())
+            .map(PathBuf::from)
+            .or_else(|| std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.join("ludius"))))
+            .unwrap_or_else(|| PathBuf::from("ludius"));
+        Ok(Self::RangeWarp(bin))
+    }
+
+    pub fn enabled(&self) -> bool {
+        !matches!(self, Self::Disabled)
+    }
+
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::Disabled => "disabled",
+            Self::Script(_) => "script",
+            Self::RangeWarp(_) => "range-warp",
+        }
+    }
+}
+
+#[derive(Default)]
+struct RunState {
+    /// Active managed subprocess PID (also its process group leader on Unix).
+    pid: Option<u32>,
+    kind: String, // "warp" | "live" | "unwarp" | ""
+    stopping: bool,
+    started_at: Option<i64>,
+    ended_at: Option<i64>,
+    exit_code: Option<i32>,
+    params: Option<Value>,
+    error: Option<String>,
+    logs: VecDeque<String>,
+}
+
+#[derive(Clone)]
+pub struct Controller {
+    mode: RunnerMode,
+    state: Arc<Mutex<RunState>>,
+}
+
+impl Controller {
+    pub fn new(mode: RunnerMode) -> Self {
+        Self { mode, state: Arc::new(Mutex::new(RunState::default())) }
+    }
+
+    pub fn enabled(&self) -> bool {
+        self.mode.enabled()
+    }
+
+    /// Best-effort graceful stop of any active managed run (used on console shutdown).
+    pub fn stop_if_running(&self) {
+        let pid = self.state.lock().unwrap().pid;
+        if let Some(pid) = pid {
+            signal_group(pid, false);
+        }
+    }
+
+    fn push_log(&self, line: String) {
+        let mut st = self.state.lock().unwrap();
+        if st.logs.len() >= LOG_LIMIT {
+            st.logs.pop_front();
+        }
+        st.logs.push_back(line);
+    }
+
+    fn snapshot(&self) -> Value {
+        let st = self.state.lock().unwrap();
+        let active = st.pid.is_some();
+        let today = Local::now().date_naive();
+        json!({
+            "enabled": self.mode.enabled(),
+            "mode": self.mode.label(),
+            "active": active,
+            "kind": if st.kind.is_empty() { Value::Null } else { json!(st.kind) },
+            "stopping": st.stopping,
+            "startedAt": st.started_at,
+            "endedAt": st.ended_at,
+            "exitCode": st.exit_code,
+            "params": st.params,
+            "error": st.error,
+            "today": today.format("%Y-%m-%d").to_string(),
+            "defaultStart": next_weekday(today).format("%Y-%m-%d").to_string(),
+            "logs": st.logs.iter().cloned().collect::<Vec<_>>(),
+        })
+    }
+}
+
+pub fn routes() -> Router<App> {
+    Router::new()
+        .route("/runs/control", get(status))
+        .route("/runs/start", post(start))
+        .route("/runs/stop", post(stop))
+        .route("/runs/unwarp", post(unwarp))
+}
+
+/// First weekday (Mon-Fri) strictly after `today`.
+pub fn next_weekday(today: NaiveDate) -> NaiveDate {
+    let mut d = today.succ_opt().unwrap_or(today);
+    while matches!(d.weekday(), Weekday::Sat | Weekday::Sun) {
+        d = d.succ_opt().unwrap_or(d);
+    }
+    d
+}
+
+fn known_personas(dir: &Path) -> Vec<String> {
+    let Ok(rd) = std::fs::read_dir(dir) else { return vec![] };
+    let mut users: Vec<String> = rd
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|ext| ext == "yaml"))
+        .filter_map(|p| p.file_stem().and_then(|s| s.to_str()).map(String::from))
+        .filter(|u| USER_RE.is_match(u))
+        .collect();
+    users.sort();
+    users
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StartRequest {
+    #[serde(default = "default_true")]
+    pub warp: bool,
+    #[serde(default = "default_clock")]
+    pub clock: String,
+    #[serde(default)]
+    pub start: String,
+    #[serde(default = "default_days")]
+    pub days: usize,
+    #[serde(default)]
+    pub users: Vec<String>,
+    #[serde(default = "default_social")]
+    pub social: f64,
+    #[serde(default = "default_true")]
+    pub assist: bool,
+    #[serde(default)]
+    pub visual: bool,
+    #[serde(default = "default_true")]
+    pub escalate: bool,
+    #[serde(default)]
+    pub decision_cap: Option<u32>,
+    #[serde(default)]
+    pub llm_cap: Option<u32>,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_clock() -> String {
+    "compressed".into()
+}
+
+fn default_days() -> usize {
+    1
+}
+
+fn default_social() -> f64 {
+    1.0
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ValidatedRun {
+    pub warp: bool,
+    pub clock: String,
+    pub date: NaiveDate,
+    pub days: usize,
+    pub users: Vec<String>,
+    pub social: f64,
+    pub assist: bool,
+    pub visual: bool,
+    pub escalate: bool,
+    pub decision_cap: Option<u32>,
+    pub llm_cap: Option<u32>,
+}
+
+fn format_social(v: f64) -> String {
+    let rounded = (v * 100.0).round() / 100.0;
+    let s = format!("{rounded:.2}");
+    s.trim_end_matches('0').trim_end_matches('.').to_string()
+}
+
+pub fn validate_start(req: &StartRequest, available: &[String], today: NaiveDate) -> Result<ValidatedRun, String> {
+    let clock = req.clock.trim().to_ascii_lowercase();
+    if clock != "compressed" && clock != "realtime" {
+        return Err("Clock pacing must be compressed or realtime".into());
+    }
+
+    let (date, days) = if req.warp {
+        let date = NaiveDate::parse_from_str(req.start.trim(), "%Y-%m-%d").map_err(|_| "Start date must be YYYY-MM-DD".to_string())?;
+        if date <= today {
+            return Err("Warp is forward only: choose a date after today".into());
+        }
+        if !(1..=7).contains(&req.days) {
+            return Err("Days must be between 1 and 7".into());
+        }
+        (date, req.days)
+    } else {
+        if !req.start.trim().is_empty() {
+            let parsed = NaiveDate::parse_from_str(req.start.trim(), "%Y-%m-%d").map_err(|_| "Start date must be YYYY-MM-DD".to_string())?;
+            if parsed != today {
+                return Err("Live (no-warp) mode runs today without jumping clocks".into());
+            }
+        }
+        (today, 1)
+    };
+
+    if !req.social.is_finite() || !(0.0..=3.0).contains(&req.social) {
+        return Err("Gossip level must be between 0 and 3".into());
+    }
+    let social = (req.social * 100.0).round() / 100.0;
+
+    if let Some(cap) = req.decision_cap
+        && !(10..=5000).contains(&cap)
+    {
+        return Err("Per-persona decision cap must be between 10 and 5000".into());
+    }
+    if let Some(cap) = req.llm_cap
+        && !(5..=1000).contains(&cap)
+    {
+        return Err("Per-persona LLM cap must be between 5 and 1000".into());
+    }
+
+    let chosen: Vec<String> = if req.users.is_empty() {
+        available.to_vec()
+    } else {
+        let mut dedup = Vec::new();
+        for u in &req.users {
+            let u = u.trim();
+            if !USER_RE.is_match(u) {
+                return Err(format!("Invalid persona id: {u:?}"));
+            }
+            if !available.is_empty() && !available.iter().any(|k| k == u) {
+                return Err(format!("Unknown persona: {u}"));
+            }
+            if !dedup.iter().any(|x| x == u) {
+                dedup.push(u.to_string());
+            }
+        }
+        dedup
+    };
+    if chosen.is_empty() {
+        return Err("Select at least one persona".into());
+    }
+
+    Ok(ValidatedRun {
+        warp: req.warp,
+        clock,
+        date,
+        days,
+        users: chosen,
+        social,
+        assist: req.assist,
+        visual: req.visual,
+        escalate: req.escalate,
+        decision_cap: req.decision_cap,
+        llm_cap: req.llm_cap,
+    })
+}
+
+pub fn build_start_command(mode: &RunnerMode, run: &ValidatedRun) -> Result<(PathBuf, Vec<String>, Vec<(String, String)>), String> {
+    let date_s = run.date.format("%Y-%m-%d").to_string();
+    let days_s = run.days.to_string();
+
+    let mut envs = vec![
+        ("LUDIUS_SOCIAL".into(), format_social(run.social)),
+        ("LUDIUS_ASSIST".into(), if run.assist { "1".into() } else { "0".into() }),
+        ("LUDIUS_VISUAL".into(), if run.visual { "decisions".into() } else { "0".into() }),
+        ("LUDIUS_NO_ESCALATE".into(), if run.escalate { "0".into() } else { "1".into() }),
+    ];
+    let n = u32::try_from(run.users.len().max(1)).unwrap_or(1);
+    if let Some(cap) = run.decision_cap {
+        envs.push(("LUDIUS_CAP_PERSONA_DECISION".into(), cap.to_string()));
+        envs.push(("LUDIUS_CAP_DECISION".into(), cap.saturating_mul(n).to_string()));
+    }
+    if let Some(cap) = run.llm_cap {
+        envs.push(("LUDIUS_CAP_PERSONA_LLM".into(), cap.to_string()));
+        envs.push(("LUDIUS_CAP_LLM".into(), cap.saturating_mul(n).to_string()));
+    }
+
+    match mode {
+        RunnerMode::Disabled => Err("Run controls are disabled on this read-only console".into()),
+        RunnerMode::Script(script) => Ok((
+            script.clone(),
+            vec![
+                "start".into(),
+                "--mode".into(),
+                if run.warp { "warp".into() } else { "live".into() },
+                "--clock".into(),
+                run.clock.clone(),
+                "--start".into(),
+                date_s,
+                "--days".into(),
+                days_s,
+                "--users".into(),
+                run.users.join(","),
+            ],
+            envs,
+        )),
+        RunnerMode::RangeWarp(bin) => {
+            let mut args = if run.warp {
+                vec!["range".into(), "warp".into(), "--clock".into(), run.clock.clone(), "--start".into(), date_s, "--days".into(), days_s]
+            } else {
+                vec!["range".into(), "up".into(), "--today".into(), "--clock".into(), run.clock.clone()]
+            };
+            args.extend(run.users.iter().cloned());
+            Ok((bin.clone(), args, envs))
+        }
+    }
+}
+
+fn build_unwarp_command(mode: &RunnerMode) -> Result<(PathBuf, Vec<String>), String> {
+    match mode {
+        RunnerMode::Disabled => Err("Run controls are disabled on this read-only console".into()),
+        RunnerMode::Script(script) => Ok((script.clone(), vec!["unwarp".into()])),
+        RunnerMode::RangeWarp(bin) => Ok((bin.clone(), vec!["range".into(), "unwarp".into()])),
+    }
+}
+
+#[cfg(unix)]
+fn signal_group(pid: u32, force: bool) {
+    let sig = if force { "-KILL" } else { "-TERM" };
+    // Negative PID targets the entire process group created with process_group(0).
+    let _ = std::process::Command::new("kill")
+        .args([sig, &format!("-{pid}")])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+}
+
+#[cfg(not(unix))]
+fn signal_group(_pid: u32, _force: bool) {}
+
+fn spawn_managed(
+    app: &App,
+    kind: &str,
+    program: PathBuf,
+    args: Vec<String>,
+    envs: Vec<(String, String)>,
+    params: Value,
+) -> Result<(), (StatusCode, String)> {
+    let mut cmd = Command::new(&program);
+    cmd.args(&args).envs(envs.iter().cloned()).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    #[cfg(unix)]
+    cmd.process_group(0);
+
+    let mut st = app.runs.state.lock().unwrap();
+    if st.pid.is_some() {
+        return Err((StatusCode::CONFLICT, "A run operation is already in progress".into()));
+    }
+    let mut child = cmd.spawn().map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("Failed to start {}: {e}", program.display())))?;
+    let Some(pid) = child.id() else {
+        return Err((StatusCode::INTERNAL_SERVER_ERROR, "Spawned process exited immediately".into()));
+    };
+    st.pid = Some(pid);
+    st.kind = kind.into();
+    st.stopping = false;
+    st.started_at = Some(now_ms());
+    st.ended_at = None;
+    st.exit_code = None;
+    st.params = Some(params);
+    st.error = None;
+    st.logs.clear();
+    let env_prefix = if envs.is_empty() {
+        String::new()
+    } else {
+        format!("{} ", envs.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join(" "))
+    };
+    st.logs.push_back(format!("$ {env_prefix}{} {}", program.display(), args.join(" ")));
+    drop(st);
+
+    let ctrl = app.runs.clone();
+    let log_file = app.cfg.runs.join("range").join("console-runner.log");
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+
+    tokio::spawn(async move {
+        let _ = std::fs::create_dir_all(log_file.parent().unwrap_or_else(|| Path::new(".")));
+        let out_ctrl = ctrl.clone();
+        let out_path = log_file.clone();
+        let out_task = tokio::spawn(async move {
+            if let Some(s) = stdout {
+                let mut lines = BufReader::new(s).lines();
+                while let Ok(Some(line)) = lines.next_line().await {
+                    append_log(&out_path, &line);
+                    out_ctrl.push_log(line);
+                }
+            }
+        });
+        let err_ctrl = ctrl.clone();
+        let err_path = log_file.clone();
+        let err_task = tokio::spawn(async move {
+            if let Some(s) = stderr {
+                let mut lines = BufReader::new(s).lines();
+                while let Ok(Some(line)) = lines.next_line().await {
+                    append_log(&err_path, &line);
+                    err_ctrl.push_log(line);
+                }
+            }
+        });
+
+        let wait = child.wait().await;
+        let _ = out_task.await;
+        let _ = err_task.await;
+
+        let mut st = ctrl.state.lock().unwrap();
+        st.pid = None;
+        st.ended_at = Some(now_ms());
+        match wait {
+            Ok(status) => {
+                let code = status.code().unwrap_or(-1);
+                st.exit_code = Some(code);
+                if code != 0 && !st.stopping {
+                    st.error = Some(format!("Process exited with code {code}"));
+                }
+            }
+            Err(e) => {
+                st.exit_code = Some(-1);
+                st.error = Some(format!("Failed waiting on process: {e}"));
+            }
+        }
+        st.stopping = false;
+    });
+
+    Ok(())
+}
+
+fn append_log(path: &Path, line: &str) {
+    use std::io::Write as _;
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+        let _ = writeln!(f, "{line}");
+    }
+}
+
+async fn status(State(app): State<App>) -> Response {
+    Json(app.runs.snapshot()).into_response()
+}
+
+async fn start(State(app): State<App>, headers: HeaderMap, Json(req): Json<StartRequest>) -> Response {
+    if !origin_ok(&app, &headers) {
+        return problem(StatusCode::FORBIDDEN, "Cross-origin request refused");
+    }
+    if !app.runs.enabled() {
+        return problem(StatusCode::FORBIDDEN, "Run controls are disabled on this read-only console");
+    }
+    let available = known_personas(&app.cfg.personas);
+    let run = match validate_start(&req, &available, Local::now().date_naive()) {
+        Ok(v) => v,
+        Err(why) => return problem(StatusCode::BAD_REQUEST, &why),
+    };
+    let (program, args, envs) = match build_start_command(&app.runs.mode, &run) {
+        Ok(v) => v,
+        Err(why) => return problem(StatusCode::FORBIDDEN, &why),
+    };
+    let kind = if run.warp { "warp" } else { "live" };
+    let params = json!({
+        "warp": run.warp,
+        "clock": run.clock,
+        "start": run.date.format("%Y-%m-%d").to_string(),
+        "days": run.days,
+        "users": run.users,
+        "social": run.social,
+        "assist": run.assist,
+        "visual": run.visual,
+        "escalate": run.escalate,
+        "decisionCap": run.decision_cap,
+        "llmCap": run.llm_cap,
+    });
+    match spawn_managed(&app, kind, program, args, envs, params) {
+        Ok(()) => (StatusCode::ACCEPTED, Json(app.runs.snapshot())).into_response(),
+        Err((code, msg)) => problem(code, &msg),
+    }
+}
+
+async fn stop(State(app): State<App>, headers: HeaderMap) -> Response {
+    if !origin_ok(&app, &headers) {
+        return problem(StatusCode::FORBIDDEN, "Cross-origin request refused");
+    }
+    if !app.runs.enabled() {
+        return problem(StatusCode::FORBIDDEN, "Run controls are disabled on this read-only console");
+    }
+    let pid = {
+        let mut st = app.runs.state.lock().unwrap();
+        let Some(pid) = st.pid else {
+            return problem(StatusCode::CONFLICT, "No active managed run to stop");
+        };
+        st.stopping = true;
+        st.logs.push_back("Stopping run (SIGTERM)…".into());
+        pid
+    };
+    signal_group(pid, false);
+    (StatusCode::ACCEPTED, Json(app.runs.snapshot())).into_response()
+}
+
+async fn unwarp(State(app): State<App>, headers: HeaderMap) -> Response {
+    if !origin_ok(&app, &headers) {
+        return problem(StatusCode::FORBIDDEN, "Cross-origin request refused");
+    }
+    if !app.runs.enabled() {
+        return problem(StatusCode::FORBIDDEN, "Run controls are disabled on this read-only console");
+    }
+    let (program, args) = match build_unwarp_command(&app.runs.mode) {
+        Ok(v) => v,
+        Err(why) => return problem(StatusCode::FORBIDDEN, &why),
+    };
+    match spawn_managed(&app, "unwarp", program, args, vec![], json!({})) {
+        Ok(()) => (StatusCode::ACCEPTED, Json(app.runs.snapshot())).into_response(),
+        Err((code, msg)) => problem(code, &msg),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn base_req() -> StartRequest {
+        StartRequest {
+            warp: true,
+            clock: "compressed".into(),
+            start: "2026-12-21".into(),
+            days: 2,
+            users: vec![],
+            social: 1.0,
+            assist: true,
+            visual: false,
+            escalate: true,
+            decision_cap: None,
+            llm_cap: None,
+        }
+    }
+
+    #[test]
+    fn validates_warp_live_social_and_limits() {
+        let today = NaiveDate::from_ymd_opt(2026, 12, 18).unwrap();
+        assert_eq!(next_weekday(today), NaiveDate::from_ymd_opt(2026, 12, 21).unwrap());
+        let avail = vec!["aberg".into(), "lnord".into()];
+
+        let ok = validate_start(&base_req(), &avail, today).unwrap();
+        assert!(ok.warp);
+        assert_eq!(ok.date.to_string(), "2026-12-21");
+        assert_eq!(ok.days, 2);
+        assert_eq!(ok.users, avail);
+
+        // Live (no warp) uses today and forces 1 day without requiring start date.
+        let mut live = base_req();
+        live.warp = false;
+        live.start = String::new();
+        live.days = 5;
+        live.clock = "realtime".into();
+        live.social = 0.0;
+        let live_ok = validate_start(&live, &avail, today).unwrap();
+        assert!(!live_ok.warp);
+        assert_eq!(live_ok.date, today);
+        assert_eq!(live_ok.days, 1);
+        assert_eq!(live_ok.clock, "realtime");
+        assert_eq!(live_ok.social, 0.0);
+
+        // Reject invalid inputs.
+        let mut bad_date = base_req();
+        bad_date.start = "2026-12-18".into();
+        assert!(validate_start(&bad_date, &avail, today).is_err());
+
+        let mut bad_clock = base_req();
+        bad_clock.clock = "time-jump".into();
+        assert!(validate_start(&bad_clock, &avail, today).is_err());
+
+        let mut bad_social = base_req();
+        bad_social.social = -0.5;
+        assert!(validate_start(&bad_social, &avail, today).is_err());
+
+        let mut high_social = base_req();
+        high_social.social = 3.5;
+        assert!(validate_start(&high_social, &avail, today).is_err());
+
+        let mut bad_cap = base_req();
+        bad_cap.decision_cap = Some(2);
+        assert!(validate_start(&bad_cap, &avail, today).is_err());
+
+        let mut bad_user = base_req();
+        bad_user.users = vec!["../evil".into()];
+        assert!(validate_start(&bad_user, &avail, today).is_err());
+    }
+
+    #[test]
+    fn builds_script_and_range_commands_with_env() {
+        let today = NaiveDate::from_ymd_opt(2026, 12, 18).unwrap();
+        let avail = vec!["aberg".into(), "lnord".into()];
+
+        let mut req = base_req();
+        req.social = 1.75;
+        req.assist = false;
+        req.visual = true;
+        req.escalate = false;
+        req.decision_cap = Some(300);
+        req.llm_cap = Some(50);
+        let run = validate_start(&req, &avail, today).unwrap();
+
+        let (p, a, e) = build_start_command(&RunnerMode::Script(PathBuf::from("/tmp/w.sh")), &run).unwrap();
+        assert_eq!(p, PathBuf::from("/tmp/w.sh"));
+        assert_eq!(a, vec!["start", "--mode", "warp", "--clock", "compressed", "--start", "2026-12-21", "--days", "2", "--users", "aberg,lnord"]);
+        assert!(e.contains(&("LUDIUS_SOCIAL".into(), "1.75".into())));
+        assert!(e.contains(&("LUDIUS_ASSIST".into(), "0".into())));
+        assert!(e.contains(&("LUDIUS_VISUAL".into(), "decisions".into())));
+        assert!(e.contains(&("LUDIUS_NO_ESCALATE".into(), "1".into())));
+        assert!(e.contains(&("LUDIUS_CAP_PERSONA_DECISION".into(), "300".into())));
+        assert!(e.contains(&("LUDIUS_CAP_DECISION".into(), "600".into())));
+        assert!(e.contains(&("LUDIUS_CAP_PERSONA_LLM".into(), "50".into())));
+        assert!(e.contains(&("LUDIUS_CAP_LLM".into(), "100".into())));
+
+        let mut live_req = base_req();
+        live_req.warp = false;
+        live_req.start.clear();
+        live_req.clock = "realtime".into();
+        let live_run = validate_start(&live_req, &avail, today).unwrap();
+        let (p, a, e) = build_start_command(&RunnerMode::RangeWarp(PathBuf::from("/usr/bin/ludius")), &live_run).unwrap();
+        assert_eq!(p, PathBuf::from("/usr/bin/ludius"));
+        assert_eq!(a, vec!["range", "up", "--today", "--clock", "realtime", "aberg", "lnord"]);
+        assert!(e.contains(&("LUDIUS_SOCIAL".into(), "1".into())));
+
+        assert_eq!(format_social(0.0), "0");
+        assert_eq!(format_social(0.5), "0.5");
+        assert_eq!(format_social(1.0), "1");
+        assert_eq!(format_social(1.25), "1.25");
+        assert_eq!(format_social(3.0), "3");
+    }
+}

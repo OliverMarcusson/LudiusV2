@@ -4,6 +4,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
+import { Toaster } from "@/components/ui/sonner";
 import {
   Select,
   SelectContent,
@@ -16,6 +17,7 @@ import LiveMonitor from "@/App";
 import { CompanyLogo, LogoButton, Portrait, PortraitButton, PortraitStatus } from "./portraits";
 import { ThemeButton } from "./theme";
 import { Tasks } from "./tasks";
+import { HeaderRunControl, RunControls } from "./run-controls";
 import {
   type Catalog,
   type Daybook,
@@ -204,9 +206,7 @@ export default function Console() {
             ))}
           </nav>
           <div className="ml-auto flex items-center gap-3">
-            <span className="hidden text-xs text-muted-foreground sm:inline">
-              Read only
-            </span>
+            <HeaderRunControl activeTab={active} />
             <ThemeButton />
           </div>
         </header>
@@ -269,6 +269,7 @@ export default function Console() {
             Ludius / {catalog?.company?.company ?? "Training range"}
           </div>
         </footer>
+        <Toaster position="bottom-right" />
       </div>
     </MotionConfig>
   );
@@ -323,15 +324,17 @@ function Status({ catalog }: { catalog: Catalog | null }) {
   if (!run) return <PageHeading title="Status" />;
   if (run.phase === "none")
     return (
-      <div className="space-y-12">
+      <div className="space-y-8">
         <PageHeading title="Status">
-          No warp recorded yet. Start one with ludius range warp.
+          Start a simulated warp run below or from the CLI with ludius range warp.
         </PageHeading>
+        <RunControls catalog={catalog} runPhase={run.phase} />
         {run.ops && <Ops ops={run.ops} />}
       </div>
     );
   return (
-    <div className="space-y-12">
+    <div className="space-y-10">
+      <RunControls catalog={catalog} runPhase={run.phase} />
       <header className="flex flex-wrap items-end justify-between gap-8">
         <div>
           <p className="text-sm text-muted-foreground tabular-nums">

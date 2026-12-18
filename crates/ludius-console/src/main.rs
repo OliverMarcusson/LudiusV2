@@ -2,6 +2,7 @@
 //! the host agent over gRPC; everything else is read from the runs directory and controller data.
 mod console;
 mod portraits;
+mod runs;
 
 use axum::Router;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
@@ -40,6 +41,7 @@ pub struct App {
     feeds: Arc<Mutex<HashMap<(String, i32), Feed>>>,
     pub image_gate: Arc<tokio::sync::Mutex<()>>,
     pub http: reqwest::Client,
+    pub runs: runs::Controller,
 }
 
 pub fn now_ms() -> i64 {
@@ -304,6 +306,7 @@ fn config() -> Result<Config, String> {
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let cfg = config()?;
+    let run_mode = runs::RunnerMode::from_env()?;
     let channel = Channel::from_shared(env("LUDIUS_AGENT", "http://127.0.0.1:7451"))?.connect_lazy();
     let app = App {
         cfg: Arc::new(cfg),
@@ -311,6 +314,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         feeds: Default::default(),
         image_gate: Default::default(),
         http: reqwest::Client::builder().timeout(Duration::from_secs(180)).build()?,
+        runs: runs::Controller::new(run_mode),
     };
     let root = env("CONSOLE_ROOT", "/srv/console");
     let api = Router::new()
@@ -320,19 +324,22 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/interactions", get(interactions))
         .route("/admission", get(admission))
         .merge(console::routes())
-        .merge(portraits::routes());
+        .merge(portraits::routes())
+        .merge(runs::routes());
     let router = Router::new()
         .nest("/api", api)
         .fallback_service(tower_http::services::ServeDir::new(root))
         .layer(middleware::from_fn_with_state(app.clone(), guard))
-        .with_state(app);
+        .with_state(app.clone());
     let listen = env("CONSOLE_LISTEN", "127.0.0.1:7452");
     let listener = tokio::net::TcpListener::bind(&listen).await?;
     eprintln!("ludius-console on {listen}");
+    let shutdown_runs = app.runs.clone();
     axum::serve(listener, router)
-        .with_graceful_shutdown(async {
+        .with_graceful_shutdown(async move {
             let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).expect("SIGTERM handler");
             tokio::select! { _ = term.recv() => {}, _ = tokio::signal::ctrl_c() => {} }
+            shutdown_runs.stop_if_running();
         })
         .await?;
     Ok(())

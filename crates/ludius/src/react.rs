@@ -246,6 +246,9 @@ impl<'r> Reactor<'r> {
     }
 
     fn may_gossip(&self, posts: &[Post]) -> Result<bool> {
+        if crate::planner::make::social().is_ok_and(|s| s <= 0.0) {
+            return Ok(false);
+        }
         let passed = |r: &serde_json::Map<String, Value>| {
             r.get("event").and_then(Value::as_str) == Some("reaction_plan") && r.get("gossip_to").and_then(Value::as_array).is_some_and(|a| !a.is_empty())
         };

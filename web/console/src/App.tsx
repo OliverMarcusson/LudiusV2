@@ -4,7 +4,6 @@ import { motion } from "motion/react"
 import { toast } from "sonner"
 
 import { Button } from "@/components/ui/button"
-import { Toaster } from "@/components/ui/sonner"
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
 import { Feed } from "@/components/feed"
 import { Portrait } from "@/components/portraits"
@@ -418,7 +417,6 @@ export default function LiveMonitor({ catalog }: { catalog: Catalog | null }) {
           </ul>
         </div>
       )}
-      <Toaster position="bottom-right" />
     </div>
   )
 }

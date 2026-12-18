@@ -170,6 +170,78 @@ function parseTemplates(value: unknown): Template[] {
   if (!Array.isArray(value) || !value.every((t) => valid(object(t)))) throw new Error("Malformed templates")
   return value as Template[]
 }
+export type ClockPacing = "compressed" | "realtime"
+export interface RunStartOptions {
+  warp: boolean
+  clock: ClockPacing
+  start?: string
+  days: number
+  users: string[]
+  social: number
+  assist: boolean
+  visual: boolean
+  escalate: boolean
+  decisionCap?: number | null
+  llmCap?: number | null
+}
+export interface RunControl {
+  enabled: boolean
+  mode: string
+  active: boolean
+  kind: "warp" | "live" | "unwarp" | null
+  stopping: boolean
+  startedAt: number | null
+  endedAt: number | null
+  exitCode: number | null
+  params: {
+    warp?: boolean
+    clock?: ClockPacing
+    start?: string
+    days?: number
+    users?: string[]
+    social?: number
+    assist?: boolean
+    visual?: boolean
+    escalate?: boolean
+    decisionCap?: number | null
+    llmCap?: number | null
+  } | null
+  error: string | null
+  today: string
+  defaultStart: string
+  logs: string[]
+}
+function parseRunControl(value: unknown): RunControl {
+  const r = object(value)
+  if (typeof r.enabled !== "boolean" || typeof r.active !== "boolean" || !Array.isArray(r.logs))
+    throw new Error("Malformed run control")
+  return r as unknown as RunControl
+}
+async function postControl(path: string, body?: unknown): Promise<RunControl> {
+  const response = await fetch(path, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body ?? {})
+  })
+  const text = await response.text()
+  let parsed: unknown = null
+  try {
+    parsed = text ? JSON.parse(text) : null
+  } catch {
+    // plain text error body
+  }
+  if (!response.ok) {
+    const p = parsed && typeof parsed === "object" ? (parsed as Record<string, unknown>) : null
+    const detail = typeof p?.detail === "string" ? p.detail : typeof p?.error === "string" ? p.error : text || `HTTP ${response.status}`
+    throw new Error(detail)
+  }
+  return parseRunControl(parsed)
+}
+export const startRun = (options: RunStartOptions) =>
+  postControl("/api/runs/start", options)
+export const stopRun = () => postControl("/api/runs/stop")
+export const unwarpClocks = () => postControl("/api/runs/unwarp")
+export const useRunControl = () => usePolled("/api/runs/control", parseRunControl, 2000)
 export const useTemplates = () => usePolled("/api/templates", parseTemplates, 60_000)
 export const useRun = () => usePolled("/api/run", parseRun, 3000)
 export const useCatalog = () => usePolled("/api/console", parseCatalog, 15_000)
@@ -194,11 +266,14 @@ const activities: Record<string, string> = {
   explorer_extract_zip: "Unpack a ZIP archive",
   explorer_file_download: "Tidy up Downloads",
   explorer_new_folder: "Create a folder",
+  explorer_recycle_download: "Clean up an old download",
   explorer_recycle_file: "Recycle an old file",
   explorer_rename_move: "Rename and move a file",
   explorer_zip_file: "Pack a file into a ZIP archive",
   notepad_write_note: "Write a note in Notepad",
   outlook_answer_invite: "Answer a meeting invitation",
+  outlook_archive_mail: "Archive old emails",
+  outlook_delete_mail: "Delete old emails",
   outlook_file_mail: "File an email into a folder",
   outlook_read_mail: "Read an email",
   outlook_reply_mail: "Reply to an email",

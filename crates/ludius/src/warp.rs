@@ -278,6 +278,7 @@ pub struct Live {
     pub runs: PathBuf,
     pub users: Vec<String>,
     pub tz: Tz,
+    pub clock: crate::runner::Clock,
     pub key: String,
     pub model: Option<String>,
 }
@@ -333,7 +334,7 @@ impl Days for Live {
                         tokio::time::sleep(START_STAGGER * i as u32).await;
                     }
                     crate::progress::write(&runs, &plan.persona, "preparing", "starting", "Starting day workflow", &plan.date);
-                    Ok::<Value, anyhow::Error>(match crate::schedules::play(&client, plan, self.tz, crate::runner::Clock::Compressed, canary).await? {
+                    Ok::<Value, anyhow::Error>(match crate::schedules::play(&client, plan, self.tz, self.clock, canary).await? {
                         Ok(done) => json!(done.iter().map(|d| format!("{} {} {}", d.at, d.template, d.status)).collect::<Vec<_>>()),
                         Err(e) => json!(format!("failed: {e}")),
                     })
