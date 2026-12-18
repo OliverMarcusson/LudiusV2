@@ -53,12 +53,12 @@ subgoals:
     field: '^Address$'
     steps: 10
     avoid: [{name: '(?i)^search box$'}]
-    done: {foreground: {process: explorer.exe, class_name: CabinetWClass, title: '^{share}( \(.*\))?$'}}
+    done: {foreground: {process: explorer.exe, class_name: CabinetWClass, title: '^{share}( \(.*\))?( - File Explorer)?$'}}
   paste_keys:
     goal: "Press Ctrl+V to paste the copied file {file_name}.{file_ext} into the share {share}"
     keys: [Ctrl+V]
     steps: 6
-    in_window: {process: explorer.exe, class_name: CabinetWClass, title: '^{share}( \(.*\))?$'}
+    in_window: {process: explorer.exe, class_name: CabinetWClass, title: '^{share}( \(.*\))?( - File Explorer)?$'}
     forbid: [{name: '(?i)(replace the file|skip this file|replace or skip)'}]
     confirm: "Does File Explorer show the network share {share_path} (Network > {share_host} > {share}), not a local folder?"
     avoid: [{role: edit}, {role: menu item}]

@@ -31,8 +31,14 @@ pub fn read(share: &str, name: &str, max_bytes: usize) -> Option<Option<Vec<u8>>
     }
     let password = std::fs::read_to_string(&secret).ok()?.trim().to_string();
     let tmp = std::env::temp_dir().join(format!("ludius-share-{}-{}", std::process::id(), rand::random::<u64>()));
-    let out = Command::new("timeout")
-        .args(["-k", "5", "60", "smbclient", &format!("//{host}/{share}"), "-I", &addr, "-U", &user, "-m", "SMB3", "-c"])
+    let mut cmd = Command::new("timeout");
+    cmd.args(["-k", "5", "60", "smbclient", &format!("//{host}/{share}"), "-I", &addr]);
+    let port = env("LUDIUS_SHARE_PORT");
+    if !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) {
+        cmd.args(["-p", &port]);
+    }
+    let out = cmd
+        .args(["-U", &user, "-m", "SMB3", "-c"])
         .arg(format!("get \"{name}\" {}", tmp.display()))
         .env("PASSWD", password)
         .output()
