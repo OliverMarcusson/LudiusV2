@@ -291,7 +291,7 @@ fn plan(llm: &mut dyn FnMut(&str) -> Result<Asks>, world: &World, n: &Narrative,
          Marcus\": what you need and roughly when; no file names, folders, formats or step-by-step instructions), \
          include (1-3 short words or phrases naming what the result must cover, each written verbatim in the body); \
          for a task that saves a file, the body asks them to mail it to you; \
-         for every mail.send or calendar.invite task, colleague is required. Use a valid colleague account other than the report and include their first name in the body. A reply \
+         for every mail.send or calendar.invite task, colleague is required. Use a valid colleague account other than the report and include their first name in the body. When you want the answer yourself, choose a mail.reply task. A reply \
          task asks the report to answer this mail itself; give it no colleague and no file_name.",
         boss.name,
         boss.role,
@@ -302,7 +302,7 @@ fn plan(llm: &mut dyn FnMut(&str) -> Result<Asks>, world: &World, n: &Narrative,
         colleagues.join(", "),
         catalog.join("\n"),
     );
-    let asks = match llm(&user) {
+    let mut asks = match llm(&user) {
         Ok(a) => a.requests,
         Err(e) => {
             day.rejects.push(format!("manager LLM: {e:#}"));
@@ -312,19 +312,38 @@ fn plan(llm: &mut dyn FnMut(&str) -> Result<Asks>, world: &World, n: &Narrative,
     let people: BTreeMap<String, Person> = n.people.iter().filter(|p| mates.contains(&p.user)).map(|p| (p.user.clone(), p.clone())).collect();
     let mut subjects: BTreeMap<String, Option<BTreeSet<String>>> =
         inbox.iter().map(|(u, m)| (u.clone(), m.as_ref().map(|m| m.iter().map(|x| crate::template::casefold(&x.subject)).collect()))).collect();
-    for a in asks {
-        if let Some(why) = problem(&a, &left, &allowed, &people, boss, policy, &subjects) {
-            day.rejects.push(format!("to {} {}: {why}", a.to, py_repr(&a.subject)));
-            continue;
+    for attempt in 0..2 {
+        let mut corrections = BTreeMap::new();
+        for a in asks.drain(..) {
+            if let Some(why) = problem(&a, &left, &allowed, &people, boss, policy, &subjects) {
+                if left.get(&a.to).is_some_and(|count| *count > 0) && subjects.get(&a.to).is_some_and(Option::is_some) {
+                    corrections.insert(a.to.clone(), format!("{} ({}): {why}", a.to, a.task));
+                }
+                day.rejects.push(format!("to {} {}: {why}", a.to, py_repr(&a.subject)));
+                continue;
+            }
+            left.insert(a.to.clone(), 0);
+            if let Some(Some(s)) = subjects.get_mut(&a.to) {
+                s.insert(crate::template::casefold(&a.subject));
+            }
+            let msgid = format!("<{:032x}.{}@{}>", rand::random::<u128>(), boss.user, mail::domain());
+            // the persona picks the file name (requests/map.rs); a manager does not dictate one
+            let Ask { to, task, subject, body, include, colleague } = a;
+            day.requests.push(Request { to, task, subject, body, file_name: String::new(), include, colleague, manager: boss.user.clone(), msgid, status: Some("planned".into()) });
         }
-        left.insert(a.to.clone(), 0);
-        if let Some(Some(s)) = subjects.get_mut(&a.to) {
-            s.insert(crate::template::casefold(&a.subject));
+        // A bad draft should not silence a whole team. Retry only rejected reports,
+        // once, before persisting or sending anything. The same validation applies.
+        left.retain(|u, count| *count > 0 && corrections.contains_key(u));
+        if attempt != 0 || left.is_empty() { break; }
+        let errors = left.keys().map(|u| corrections[u].as_str()).collect::<Vec<_>>().join("\n");
+        let prompt = format!("{user}\n\nCorrect only these rejected drafts. Omit anyone else. Keep the same work context.\n{errors}");
+        match llm(&prompt) {
+            Ok(a) => asks = a.requests,
+            Err(e) => {
+                day.rejects.push(format!("manager correction: {e:#}"));
+                break;
+            }
         }
-        let msgid = format!("<{:032x}.{}@{}>", rand::random::<u128>(), boss.user, mail::domain());
-        // the persona picks the file name (requests/map.rs); a manager does not dictate one
-        let Ask { to, task, subject, body, include, colleague } = a;
-        day.requests.push(Request { to, task, subject, body, file_name: String::new(), include, colleague, manager: boss.user.clone(), msgid, status: Some("planned".into()) });
     }
     Ok(day)
 }

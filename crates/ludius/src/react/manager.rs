@@ -66,7 +66,7 @@ impl Reactor<'_> {
             return Ok(());
         }
         let Some(inbox) = (self.inbox)(&boss) else { return self.write(json!({"event": EVENT, "manager": boss, "unknown": true})) };
-        let since = chrono::NaiveDate::parse_from_str(day, "%Y-%m-%d")?.and_hms_opt(0, 0, 0).unwrap_or_default().and_utc().timestamp_millis();
+        let since = self.delivery_start(day)?;
         let mine = format!("{me}@{}", mail::domain());
         let mut new: Vec<_> = inbox
             .into_iter()
@@ -147,7 +147,7 @@ impl Reactor<'_> {
             return Ok(());
         }
         let Some(posts) = (self.poll)(&boss) else { return self.write(json!({"event": CHAT_EVENT, "manager": boss, "unknown": true})) };
-        let since = chrono::NaiveDate::parse_from_str(day, "%Y-%m-%d")?.and_hms_opt(0, 0, 0).unwrap_or_default().and_utc().timestamp_millis();
+        let since = self.delivery_start(day)?;
         let new: Vec<_> = posts
             .into_iter()
             .filter(|p| {

@@ -153,26 +153,6 @@ fn lines(path: &FsPath) -> Rd<Option<Vec<Obj>>> {
     Ok(Some(out))
 }
 
-/// The last `count` parseable records of a JSON-lines file (from its last 64 KB).
-pub fn last_lines(path: &FsPath, count: usize) -> Rd<Vec<Value>> {
-    let Some(mut f) = missing(std::fs::File::open(path))? else { return Ok(vec![]) };
-    let len = f.metadata().map_err(|_| Bad)?.len();
-    let start = len.saturating_sub(64 << 10);
-    let mut buf = Vec::new();
-    f.seek(SeekFrom::Start(start)).map_err(|_| Bad)?;
-    f.read_to_end(&mut buf).map_err(|_| Bad)?;
-    let text = String::from_utf8_lossy(&buf);
-    let mut parts: Vec<&str> = text.split('\n').collect();
-    if start > 0 && !parts.is_empty() {
-        parts.remove(0);
-    }
-    if !text.ends_with('\n') {
-        parts.pop();
-    }
-    let records: Vec<Value> = parts.iter().filter_map(|l| serde_json::from_str::<Value>(l).ok().filter(Value::is_object)).collect();
-    Ok(records[records.len().saturating_sub(count)..].to_vec())
-}
-
 fn yaml_files(dir: &FsPath) -> Rd<Vec<PathBuf>> {
     let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
         .map_err(|_| Bad)?

@@ -1,0 +1,5 @@
+skill: open_chat
+app: edge
+subgoal:
+    goal: "Open Team chat from the Company folder on the Edge favorites bar. If needed, use single sign-on. Never type a password."
+    done: {ask: "Is the Mattermost team chat open and signed in, showing its list of channels?"}

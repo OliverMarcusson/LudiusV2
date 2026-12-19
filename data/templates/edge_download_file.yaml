@@ -8,20 +8,21 @@ about: "Download a file from a company intranet page in Edge. page: the page's e
 defaults: {app_query: edge}
 example: {page: Month-end close checklist and timetable, file_name: Close timetable October 2026.csv}
 variants:
-  - [open_edge_start, search, open_page, download, close_edge]
-  - [open_edge_taskbar, search, open_page, download, close_edge]
+  - [open_edge_start, open_intranet, search, open_page, download, close_edge]
+  - [open_edge_taskbar, open_intranet, search, open_page, download, close_edge]
 budget_steps: 40
 budget_minutes: 8
 subgoals:
   open_edge_start: {use: open_edge_start}
   open_edge_taskbar: {use: open_edge_taskbar}
+  open_intranet: {use: open_intranet}
   search:
-    goal: "Open the supplied intranet URL in the address bar to search the intranet for the page: {page}"
+    goal: "Search for {intranet_search} in the Search the intranet box and press Enter"
     text: intranet_search
-    keys: [Ctrl+L, Enter]
+    keys: [Enter]
     replace: true
-    field: "^Address and search bar$"
-    done: {foreground: {process: msedge.exe, title: "{page}"}}
+    field: "^Search the intranet$"
+    done: {foreground: {process: msedge.exe, title: "^{intranet_search} - Intranet search"}}
   open_page:
     goal: "Open the intranet page titled: {page}"
     steps: 10

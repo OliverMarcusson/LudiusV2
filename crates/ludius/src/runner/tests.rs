@@ -466,7 +466,7 @@ fn navigation_requires_live_unique_options_and_the_right_window() -> Result<()> 
         ("word_short_document", "winword.exe", "OpusApp", "browse", "button", "Browse"),
         ("excel_new_workbook", "excel.exe", "XLMAIN", "browse", "button", "Browse"),
         ("explorer_new_folder", "explorer.exe", "CabinetWClass", "go_documents", "tree item", "Documents"),
-        ("edge_download_file", "msedge.exe", "Chrome_WidgetWin_1", "search", "", ""),
+        ("edge_download_file", "msedge.exe", "Chrome_WidgetWin_1", "search", "edit", "Search the intranet"),
     ] {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../data/templates/{template}.yaml"));
         let t = crate::tasks::load_template(&path)?;
@@ -477,10 +477,13 @@ fn navigation_requires_live_unique_options_and_the_right_window() -> Result<()> 
         let mut snap = Snapshot { settled: true, elements: vec![e.clone()], windows: vec![Window {
             process_name: process.into(), class_name: class.into(), kind: Kind::Foreground as i32, ..Default::default()
         }], ..Default::default() };
-        let opt = if role.is_empty() {
-            assert!(task.values["intranet_search"].starts_with("http://intranet.ludius.test/?q=Month%2Dend"));
-            Opt { kind: "key".into(), keys: "Ctrl+L".into(), ..Default::default() }
-        } else { Opt { kind: "click".into(), element: Some(e), ..Default::default() } };
+        if name == "search" {
+            assert_eq!(task.values["intranet_search"], "month end close");
+            let address = Element { name: "Address and search bar".into(), ..e.clone() };
+            assert!(crate::options::field_of_another_step(Some(&address), &task, &sg)?);
+            assert!(crate::options::field_of_another_step(None, &task, &sg)?);
+        }
+        let opt = Opt { kind: "click".into(), element: Some(e), ..Default::default() };
         let opts = [opt.clone()];
         assert!(r.routine(&task, name, &sg, &snap, &opts, 1)?.is_some(), "{template}");
         assert!(r.routine(&task, name, &sg, &snap, &[opt.clone(), opt], 1)?.is_none());

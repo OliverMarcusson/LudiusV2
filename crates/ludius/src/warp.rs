@@ -284,6 +284,7 @@ pub struct Live {
     pub runs: PathBuf,
     pub users: Vec<String>,
     pub tz: Tz,
+    pub logical: bool,
     pub clock: crate::runner::Clock,
     pub key: String,
     pub model: Option<String>,
@@ -291,6 +292,10 @@ pub struct Live {
 
 /// nightly.ensure_days for `users` on `date` (the plans `range up --today` and the warp need).
 pub fn ensure(runs: &Path, users: &[String], key: &str, model: Option<&str>, date: NaiveDate) -> BTreeMap<String, Result<crate::nightly::Planned>> {
+    ensure_with_mailbox(runs, users, key, model, date, None)
+}
+
+fn ensure_with_mailbox(runs: &Path, users: &[String], key: &str, model: Option<&str>, date: NaiveDate, mailbox_date: Option<NaiveDate>) -> BTreeMap<String, Result<crate::nightly::Planned>> {
     use crate::nightly::{Sources, ensure_days, generator, worker::personas};
     let world = World::new(runs);
     let decider = || crate::decisions::DecisionsClient::new(key, None, None);
@@ -303,6 +308,7 @@ pub fn ensure(runs: &Path, users: &[String], key: &str, model: Option<&str>, dat
                 personas: all,
                 templates: crate::planner::templates()?,
                 policy: crate::policy::Policy::from_env()?,
+                mailbox_date,
                 inbox: &inbox,
                 decider: (!key.is_empty()).then_some(&decider as _),
             },
@@ -322,7 +328,8 @@ const START_STAGGER: std::time::Duration = std::time::Duration::from_secs(45);
 
 impl Days for Live {
     fn plan(&self, date: NaiveDate) -> BTreeMap<String, Result<DayPlan>> {
-        ensure(&self.runs, &self.users, &self.key, self.model.as_deref(), date).into_iter().map(|(u, r)| (u, r.and_then(|p| crate::planner::load_plan(Path::new(&p.path), false)))).collect()
+        let mailbox_date = self.logical.then(|| chrono::Utc::now().date_naive());
+        ensure_with_mailbox(&self.runs, &self.users, &self.key, self.model.as_deref(), date, mailbox_date).into_iter().map(|(u, r)| (u, r.and_then(|p| crate::planner::load_plan(Path::new(&p.path), false)))).collect()
     }
 
     fn play(&self, plans: &BTreeMap<String, DayPlan>, canary: bool, sup: &mut Supervisor, stop: &AtomicBool) -> Result<Option<BTreeMap<String, Value>>> {

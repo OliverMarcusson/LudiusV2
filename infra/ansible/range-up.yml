@@ -200,6 +200,13 @@
             name: ux_noise
             tasks_from: preseed
 
+        - name: Company favorites on the Edge toolbar
+          ansible.windows.win_powershell:
+            script: "{{ lookup('ansible.builtin.file', 'tasks/edge-favorites.ps1') }}"
+            parameters:
+              Domain: "{{ domain }}"
+              ChatUrl: "{{ ('https://' ~ chat_host ~ '/') if chat_enabled | bool else '' }}"
+
         - name: Domain role (joins domain, configures autologon and reboots straight into the persona's session)
           ansible.builtin.include_role:
             name: domain

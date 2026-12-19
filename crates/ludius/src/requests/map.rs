@@ -74,17 +74,19 @@ pub fn pending(world: &World, user: &str, boss: &Person, inbox: Option<&[Message
     let sent: BTreeMap<_, _> = days(&world.root)?.into_iter().flat_map(|d| d.requests.into_iter().map(move |r| (r, d.date.clone())))
         .filter(|(r, _)| r.to == user && r.manager == boss.user && r.status.as_deref() == Some("sent"))
         .map(|(r, date)| (r.msgid, (r.task, date))).collect();
-    let since = (date - Duration::days(RECENT_DAYS)).and_hms_opt(0, 0, 0).unwrap().and_utc().timestamp_millis();
+    // Requests carry a simulation date. The mail server may run on a different calendar.
+    let since = date - Duration::days(RECENT_DAYS);
     let from = addr(&boss.user);
     let mut eligible = BTreeMap::new();
     for m in inbox {
         let Some((task, sent_day)) = sent.get(&m.msgid) else { continue };
+        let sent_day: NaiveDate = sent_day.parse()?;
         if m.sender != from || m.cls != "IPM.Note" || m.subject.trim().is_empty() || done.contains(&m.msgid)
-            || m.delivery_ms < since || policy.mail_reserved(&m.sender, &m.subject, &m.body) {
+            || !(since..=date).contains(&sent_day) || policy.mail_reserved(&m.sender, &m.subject, &m.body) {
             continue;
         }
         let Some(delivered) = chrono::DateTime::from_timestamp_millis(m.delivery_ms) else { continue };
-        let (priority, due) = timing(m, sent_day.parse()?);
+        let (priority, due) = timing(m, sent_day);
         persona::record(&world.root, user, Event::Observed {
             request: m.msgid.clone(), manager: boss.user.clone(), subject: m.subject.clone(),
             task: task.clone(), at: delivered.format("%Y-%m-%dT%H:%M:%S").to_string(),

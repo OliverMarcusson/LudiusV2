@@ -7,21 +7,21 @@ about: "Look something up on the company intranet in Edge (policies, procedures,
 defaults: {app_query: edge}
 example: {search_query: weather in Lund tomorrow}
 variants:
-  - [open_edge_start, search, open_result, close_edge]
-  - [open_edge_taskbar, search, open_result, close_edge]
+  - [open_edge_start, open_intranet, search, open_result, close_edge]
+  - [open_edge_taskbar, open_intranet, search, open_result, close_edge]
 budget_steps: 40
 budget_minutes: 8
 subgoals:
   open_edge_start: {use: open_edge_start}
   open_edge_taskbar: {use: open_edge_taskbar}
+  open_intranet: {use: open_intranet}
   search:
-    goal: "Open the supplied intranet URL in the address bar to search the web for: {search_query}"
+    goal: "Search for {intranet_search} in the Search the intranet box and press Enter"
     text: intranet_search
-    keys: [Ctrl+L, Enter]
+    keys: [Enter]
     replace: true
-    field: "^Address and search bar$"
-    allow_destructive: ["(?i)accept.*|reject.*"]
-    done: {ask: "Does Edge show intranet search results for \"{search_query}\", rather than just that text in the address bar?"}
+    field: "^Search the intranet$"
+    done: {foreground: {process: msedge.exe, title: "^{intranet_search} - Intranet search"}}
   open_result:
     goal: "Open one of the search results that matches the search"
     allow_destructive: ["(?i)accept.*|reject.*"]

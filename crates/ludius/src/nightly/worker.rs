@@ -87,6 +87,7 @@ impl PlanActivities {
             personas: personas()?,
             templates: crate::planner::templates()?,
             policy: crate::policy::Policy::from_env()?,
+            mailbox_date: None,
             inbox: &inbox,
             decider: (!self.key.is_empty()).then_some(&decider as _),
         };

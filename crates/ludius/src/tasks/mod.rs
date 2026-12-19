@@ -110,17 +110,16 @@ impl Task {
             ensure!(!account.is_empty() && account.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'-' | b'_')), "invalid chat account");
             have.insert("chat_account".into(), account.to_owned());
         }
-        // Local desktops may have no search-provider policy. Never submit plain queries to the browser default.
-        let query = match t.as_str() {
-            "edge_download_file" => Some("page"),
-            "edge_web_lookup" => Some("search_query"),
-            _ => None,
-        };
-        if let Some(key) = query {
-            let domain = crate::mail::domain();
-            ensure!(!domain.is_empty() && domain.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'-')), "missing or invalid intranet domain");
-            let q = percent_encoding::utf8_percent_encode(&have[key], percent_encoding::NON_ALPHANUMERIC);
-            have.insert("intranet_search".into(), format!("http://intranet.{domain}/?q={q}"));
+        // A short search on the site, then choose the exact article and file by name.
+        if t == "edge_download_file" {
+            let terms = have["page"].split(|c: char| !c.is_alphanumeric()).map(str::to_lowercase)
+                .filter(|s| s.len() > 2 && !matches!(s.as_str(), "and" | "the" | "for" | "with" | "from"))
+                .take(3).collect::<Vec<_>>().join(" ");
+            ensure!(!terms.is_empty(), "missing intranet search terms");
+            have.insert("intranet_search".into(), terms);
+        } else if t == "edge_web_lookup" {
+            ensure!(!have["search_query"].contains("://"), "use intranet search terms, not a URL");
+            have.insert("intranet_search".into(), have["search_query"].split_whitespace().collect::<Vec<_>>().join(" "));
         }
         let n = template.variants.len();
         ensure!(n > 0, "{t}: no variants");

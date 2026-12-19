@@ -15,6 +15,7 @@ $code = foreach ($part in $parts[1..2]) {
 $path = "C:\Windows\Temp\$user.p12"
 $cred = Get-LocalDirectCredential
 $account = "CORP\$user"
+Invoke-Command -VMName $d.VM -Credential $cred -FilePath "$PSScriptRoot/../../ansible/tasks/edge-favorites.ps1" -ArgumentList $LocalDomain,"https://chat.$LocalDomain/"
 Invoke-Command -VMName $d.VM -Credential $cred -ScriptBlock ([scriptblock]::Create($code[0])) -ArgumentList $ca,$pfx,$path,$account,'chat.corp.ludius.test',$LocalDns
 Invoke-Command -VMName $d.VM -Credential $cred {
     param($account,$path,$script)

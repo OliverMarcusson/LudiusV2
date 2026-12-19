@@ -62,6 +62,26 @@ fn run(world: &World, templates: &BTreeMap<String, Template>, answer: Option<Ask
 }
 
 #[test]
+fn manager_can_correct_a_rejected_request_once() {
+    let (w, ts) = setup("correction");
+    let n = story();
+    let mut calls = 0;
+    let mut llm = |prompt: &str| {
+        calls += 1;
+        let mut bad = ask();
+        bad["subject"] = "".into();
+        if calls == 1 { return Ok(asks(vec![bad])); }
+        assert!(prompt.contains("subject: one ASCII line"));
+        Ok(asks(vec![bad, ask(), ask()]))
+    };
+    let day = plan(&mut llm, &w, &n, &BTreeMap::new(), &personas(), &ts, &Policy::default(), thu(), &n.people[0],
+        &BTreeMap::from([("aberg".into(), Some(vec![]))])).unwrap();
+    assert_eq!(calls, 2);
+    assert_eq!(day.requests.len(), 1);
+    assert_eq!(day.requests[0].subject, "lund accruals note");
+}
+
+#[test]
 fn org_chart_managers() {
     let n = story();
     assert_eq!(manager_of(&n, "aberg").unwrap(), n.people[0]);
@@ -122,10 +142,14 @@ fn persona_maps_a_request_fail_closed() {
     let n = story();
     let boss = n.people[0].clone();
     let msgid = run(&w, &ts, Some(asks(vec![ask()])), thu(), vec![], &Policy::default(), &Sent::default()).requests[0].msgid.clone();
-    let at = NaiveDate::from_ymd_opt(2026, 10, 28).unwrap().and_hms_opt(0, 0, 0).unwrap().and_utc().timestamp_millis();
+    let at = NaiveDate::from_ymd_opt(2026, 9, 28).unwrap().and_hms_opt(0, 0, 0).unwrap().and_utc().timestamp_millis();
     let m = Message { sender: addr("mvellinga"), delivery_ms: at, body: BODY.into(), cls: "IPM.Note".into(), subject: "lund accruals note".into(), msgid: msgid.clone(), ..Default::default() };
     let seed = Message { subject: "seeded".into(), msgid: "<s1@x>".into(), ..m.clone() };
     let anna = &personas()[0];
+    // Eligibility follows the recorded request date, even with an offset mail server.
+    for day in [thu() - Duration::days(1), thu() + Duration::days(8)] {
+        assert!(pending(&w, "aberg", &boss, Some(std::slice::from_ref(&m)), &Policy::default(), day).unwrap().is_empty());
+    }
     assert_eq!(pending(&w, "aberg", &boss, Some(&[m.clone(), seed]), &Policy::default(), thu()).unwrap(), std::slice::from_ref(&m));
     let quiet = Policy { reserved_subjects: vec!["lund accruals note".into()], ..Default::default() };
     assert!(pending(&w, "aberg", &boss, Some(std::slice::from_ref(&m)), &quiet, thu()).unwrap().is_empty());

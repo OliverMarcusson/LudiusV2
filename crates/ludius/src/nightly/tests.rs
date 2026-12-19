@@ -33,7 +33,7 @@ fn setup(name: &str) -> (World, Sources<'static>) {
         "people": [{"name": "Anna Berg", "role": "Finance controller", "department": "Finance", "user": "aberg"}]}))
     .unwrap();
     world.save_narrative(&n).unwrap();
-    let src = Sources { personas: vec![persona("Anna Berg", "aberg"), persona("Lars Nord", "lnord")], templates: planner::templates().unwrap(), policy: Policy::default(), inbox: &no_inbox, decider: None };
+    let src = Sources { personas: vec![persona("Anna Berg", "aberg"), persona("Lars Nord", "lnord")], templates: planner::templates().unwrap(), policy: Policy::default(), mailbox_date: None, inbox: &no_inbox, decider: None };
     (world, src)
 }
 

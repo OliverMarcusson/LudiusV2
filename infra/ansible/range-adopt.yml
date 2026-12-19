@@ -369,6 +369,13 @@
         name: observer
         tasks_from: persona
 
+    - name: Company favorites on the Edge toolbar
+      ansible.windows.win_powershell:
+        script: "{{ lookup('ansible.builtin.file', 'tasks/edge-favorites.ps1') }}"
+        parameters:
+          Domain: "{{ domain }}"
+          ChatUrl: "{{ chat_url if chat_adopt | default(false) | bool else '' }}"
+
     - name: Domain role (already a member; autologon as the persona, then the one restart)
       ansible.builtin.include_role:
         name: domain

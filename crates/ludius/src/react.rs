@@ -204,6 +204,14 @@ impl<'r> Reactor<'r> {
         self.log.write(rec)
     }
 
+    // Mail and chat servers keep host time even when desktops simulate a different date.
+    fn delivery_start(&self, day: &str) -> Result<i64> {
+        let midnight = chrono::NaiveDate::parse_from_str(day, "%Y-%m-%d")?.and_hms_opt(0, 0, 0).unwrap_or_default().and_utc().timestamp_millis();
+        let start = self.records()?.into_iter().rev().find(|r| r.get("event").and_then(Value::as_str) == Some("day_start"));
+        Ok(start.filter(|r| r.get("clock").and_then(Value::as_str) == Some("compressed"))
+            .and_then(|r| r.get("host_ms").and_then(Value::as_i64)).unwrap_or(midnight))
+    }
+
     fn records(&self) -> Result<Vec<serde_json::Map<String, Value>>> {
         if self.log.path.exists() { day_records(&self.log.path) } else { Ok(vec![]) }
     }

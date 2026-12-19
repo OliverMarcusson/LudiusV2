@@ -44,7 +44,7 @@ $roles = {
     Set-ItemProperty 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\CloudContent' DisableWindowsConsumerFeatures 1 -Type DWord
     Set-ItemProperty 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\CloudContent' DisableSoftLanding 1 -Type DWord
     $edge = 'HKLM:\SOFTWARE\Policies\Microsoft\Edge'
-    New-Item -Force $edge | Out-Null
+    if (!(Test-Path $edge)) { New-Item -Force $edge | Out-Null }
     foreach ($p in @{ HideFirstRunExperience = 1; BrowserSignin = 0; DefaultBrowserSettingEnabled = 0; ShowRecommendationsEnabled = 0; StartupBoostEnabled = 0 }.GetEnumerator()) {
         Set-ItemProperty $edge $p.Key $p.Value -Type DWord
     }

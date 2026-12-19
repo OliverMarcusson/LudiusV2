@@ -150,10 +150,12 @@ async fn calls(State(app): State<App>) -> Response {
     ([(header::CONTENT_TYPE, "application/json")], body).into_response()
 }
 
-async fn interactions(State(app): State<App>) -> Response {
-    match console::last_lines(&app.cfg.runs.join("monitor-interactions.jsonl"), 20) {
-        Ok(lines) => axum::Json(json!({ "interactions": lines })).into_response(),
-        Err(_) => problem(StatusCode::SERVICE_UNAVAILABLE, "Interactions log unreadable"),
+async fn interactions(State(app): State<App>, Query(query): Query<HashMap<String, String>>) -> Response {
+    let date = query.get("date").cloned();
+    let runs = app.cfg.runs.clone();
+    match tokio::task::spawn_blocking(move || ludius::interactions::Tracker::snapshot(&runs, date.as_deref())).await {
+        Ok(Ok(lines)) => axum::Json(json!({ "interactions": lines })).into_response(),
+        _ => problem(StatusCode::SERVICE_UNAVAILABLE, "Interaction evidence unreadable"),
     }
 }
 

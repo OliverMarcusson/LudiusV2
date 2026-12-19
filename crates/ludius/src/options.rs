@@ -212,7 +212,13 @@ pub fn off_range_result(e: &Element, snap: &Snapshot) -> bool {
 }
 
 pub fn field_of_another_step(e: Option<&Element>, task: &Task, sg: &Subgoal) -> Result<bool> {
+    if sg.text.as_deref() == Some("intranet_search") {
+        return Ok(!matches!(e, Some(e) if e.role == "edit" && e.name == "Search the intranet"));
+    }
     let Some(e) = e else { return Ok(false) };
+    if task.template.app == "edge" && e.name == "Address and search bar" {
+        return Ok(true);
+    }
     if !sg.field.is_empty() && search(&task.fmt_re(&sg.field)?, &e.name, false) {
         return Ok(false);
     }

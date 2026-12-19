@@ -103,8 +103,8 @@ fn navigate<'a>(name: &str, sg: &Subgoal, snap: &Snapshot, options: &'a [Opt]) -
     let class = fg.class_name.as_str();
     let index = crate::tasks::foreground(snap)? as u32;
     let (role, label) = match (process.as_str(), class, name) {
-        ("explorer.exe", "CabinetWClass", "open_share") |
-        ("msedge.exe", "Chrome_WidgetWin_1", "search" | "open_chat") => {
+        ("msedge.exe", "Chrome_WidgetWin_1", "search") => ("edit", "Search the intranet"),
+        ("explorer.exe", "CabinetWClass", "open_share") => {
             if !sg.keys.iter().any(|k| k == "Ctrl+L") || sg.field.is_empty() { return None }
             let mut keys = options.iter().filter(|o| o.kind == "key" && o.keys == "Ctrl+L");
             return keys.next().filter(|_| keys.next().is_none());
@@ -119,7 +119,7 @@ fn navigate<'a>(name: &str, sg: &Subgoal, snap: &Snapshot, options: &'a [Opt]) -
     };
     let mut candidates = snap.elements.iter().filter(|e| e.window == index && e.role == role && (e.name == label || role == "tree item" && e.name.strip_suffix(" (pinned)") == Some(label)));
     let e = candidates.next()?;
-    if candidates.next().is_some() || !e.enabled || !e.bounds.is_some_and(|b| b.width > 0 && b.height > 0)
+    if candidates.next().is_some() || (role == "edit" && e.focused) || !e.enabled || !e.bounds.is_some_and(|b| b.width > 0 && b.height > 0)
         || crate::policy::commits(e) || e.hints.iter().any(|h| ACTING_HINTS.iter().any(|a| h.contains(a))) {
         return None;
     }

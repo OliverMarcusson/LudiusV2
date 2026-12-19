@@ -486,7 +486,7 @@ impl Runner<'_> {
                 if launch_text(sg) && !launch_target(o.element.as_ref().or(focus), &self.snap) {
                     return Ok(Some(LAUNCH_REASON.into()));
                 }
-                // Check the original page/query too, before percent encoding hides reserved terms.
+                // Check the original page/query too, before shortening the article title.
                 if o.content == "intranet_search"
                     && let Some(query) = task.values.get("page").or_else(|| task.values.get("search_query"))
                     && let Some(reason) = self.policy.text_allowed(query, o.element.as_ref()) {

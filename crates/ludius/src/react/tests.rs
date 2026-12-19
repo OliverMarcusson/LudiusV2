@@ -374,8 +374,10 @@ fn manager_answers_a_mail_from_their_report_once() {
             let Some(y) = yes else { anyhow::bail!("down") };
             Ok(Answers { answers: json!({"reply": {"type": "noul", "noul": y}}), cost: None })
         }));
-        r.react_manager(day).unwrap();
-        r.react_manager(day).unwrap();
+        // A simulated January day receives messages timestamped in November by the server.
+        log.write(json!({"event":"day_start", "clock":"compressed", "host_ms":today})).unwrap();
+        r.react_manager("2027-01-12").unwrap();
+        r.react_manager("2027-01-12").unwrap();
         let want = match yes {
             Some(0.9) => vec![format!("fdevries@{dom} aberg@{dom} Re: first today <re.d@x>"), format!("fdevries@{dom} aberg@{dom} Re: dock list <re.b@x>")],
             _ => vec![],
@@ -419,8 +421,10 @@ fn manager_answers_report_chat_once() {
             let Some(y) = yes else { anyhow::bail!("down") };
             Ok(Answers { answers: json!({"reply": {"type": "noul", "noul": y}}), cost: None })
         }));
-        r.react_manager_chat(day).unwrap();
-        r.react_manager_chat(day).unwrap();
+        // A simulated January day receives messages timestamped in November by the server.
+        log.write(json!({"event":"day_start", "clock":"compressed", "host_ms":today})).unwrap();
+        r.react_manager_chat("2027-01-12").unwrap();
+        r.react_manager_chat("2027-01-12").unwrap();
         let want = if yes == Some(0.9) { vec![format!("fdevries aberg {}", today + 5_000)] } else { vec![] };
         assert_eq!(*said.borrow(), want, "{yes:?}");
         let recs = records(&log);

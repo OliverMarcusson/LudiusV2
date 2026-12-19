@@ -204,8 +204,8 @@ function parseInteractions(v: unknown): Interaction[] {
 
 export const useCalls = () => usePolled("/api/calls", parseCalls)
 const parseInteractionList = (data: unknown) => parseInteractions(record(data, "interaction data").interactions)
-export const useInteractions = (onData?: (data: Interaction[]) => void) =>
-  usePolled("/api/interactions", parseInteractionList, 5000, onData)
+export const useInteractions = (onData?: (data: Interaction[]) => void, date?: string) =>
+  usePolled(date ? `/api/interactions?date=${encodeURIComponent(date)}` : "/api/interactions", parseInteractionList, 5000, onData)
 export const useAdmission = () => usePolled("/api/admission", parseAdmission)
 
 export interface Stream {

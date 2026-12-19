@@ -49,6 +49,8 @@ pub struct Sources<'a> {
     pub personas: Vec<Persona>,
     pub templates: BTreeMap<String, Template>,
     pub policy: Policy,
+    /// Calendar of the live mailbox when simulating dates without moving the server clock.
+    pub mailbox_date: Option<NaiveDate>,
     /// The persona's newest Inbox mail; None when the mail server cannot be read.
     pub inbox: &'a (dyn Fn(&str) -> Option<Vec<Message>> + Sync),
     pub decider: Option<&'a (dyn Fn() -> Result<DecisionsClient> + Sync)>,
@@ -173,7 +175,7 @@ pub fn generate_day(llm: &LlmClient, world: &World, persona: &Persona, src: &Sou
     let mails = inbox_mails.as_deref().unwrap_or_default();
     let ids: BTreeSet<&str> = mapped.iter().map(|it| it.request.as_str()).collect();
     let asked: BTreeSet<&str> = mails.iter().filter(|m| ids.contains(m.msgid.as_str())).map(|m| m.subject.as_str()).collect();
-    let inbox = reply::hints(inbox_mails.as_deref(), user, &people, &src.policy, "IPM.Note", Some(day_ms(date)));
+    let inbox = reply::hints(inbox_mails.as_deref(), user, &people, &src.policy, "IPM.Note", Some(day_ms(src.mailbox_date.unwrap_or(date))));
     let unread: BTreeSet<(String, String)> = mails.iter().filter(|m| !m.read).map(|m| (account(&m.sender), m.subject.clone())).collect();
     let files: BTreeMap<(String, String), Vec<String>> = mails.iter().filter(|m| !m.files.is_empty()).map(|m| ((account(&m.sender), m.subject.clone()), m.files.clone())).collect();
     let domain = mail::domain();
@@ -345,7 +347,7 @@ pub fn check_existing(world: &World, persona: &Persona, date: NaiveDate, src: &S
     let inbox_mails = (src.inbox)(user);
     // an unreadable Inbox is not an empty one: retry later instead of a final PlanConflict on hints it could not see
     anyhow::ensure!(inbox_mails.is_some() || !mail::available(), "{user}: Inbox unreadable, the plan on disk is not checked");
-    let inbox: BTreeSet<(String, String)> = reply::hints(inbox_mails.as_deref(), user, &people, &src.policy, "IPM.Note", Some(day_ms(date))).into_iter().collect();
+    let inbox: BTreeSet<(String, String)> = reply::hints(inbox_mails.as_deref(), user, &people, &src.policy, "IPM.Note", Some(day_ms(src.mailbox_date.unwrap_or(date)))).into_iter().collect();
     let invites = reply::hints(inbox_mails.as_deref(), user, &people, &src.policy, mail::MEETING_REQUEST, None).into_iter().collect();
     // a thread whose mail left the recent Inbox can no longer be answered; an unreadable Inbox keeps them all
     let mail_threads = world_state::mail_threads(&state, user).into_iter().filter(|(_, t)| inbox_mails.is_none() || inbox.contains(t)).collect();

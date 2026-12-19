@@ -1077,7 +1077,7 @@ function DaybookView({
   catalog: Catalog | null;
 }) {
   const state = useDaybook(date, user);
-  const interactions = useInteractions();
+  const interactions = useInteractions(undefined, date);
   const day = state.data;
   const [onlyProblems, setOnlyProblems] = useState(false);
   if (!day) return <SourceNote state={state} />;

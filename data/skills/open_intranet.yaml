@@ -1,0 +1,5 @@
+skill: open_intranet
+app: edge
+subgoal:
+    goal: "Open Intranet from the Company folder on the Edge favorites bar."
+    done: {element: {role: edit, name: "^Search the intranet$"}}

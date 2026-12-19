@@ -55,7 +55,7 @@ pub fn from_day_log(log: &Path, sender: &str, personas: &HashSet<String>, sends:
     for e in String::from_utf8_lossy(&buf).lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()) {
         let Some(ms) = e["host_ms"].as_i64().filter(|_| e["host_ms"].is_i64() || e["host_ms"].is_u64()) else { continue };
         match e["event"].as_str() {
-            Some("item_end") if e["status"] == "done" => {
+            Some("item_end" | "reaction_end") if e["status"] == "done" => {
                 let Some(kind) = e["template"].as_str().and_then(|t| sends.get(t)) else { continue };
                 let p = &e["params"];
                 if let Some(to) = persona(&p["to"], personas).filter(|to| to != sender) {
@@ -63,12 +63,20 @@ pub fn from_day_log(log: &Path, sender: &str, personas: &HashSet<String>, sends:
                     out.push(Interaction { id: format!("{name}:{ms}"), personas: vec![sender.into(), to], kind: kind.clone(), label, host: iso(ms), logical: e["logical"].as_str().map(String::from) });
                 }
             }
+            Some("manager_chat" | "manager_reply") if e["sent"] == true => {
+                let boss = str_of(&e["manager"]);
+                if personas.contains(&boss) && boss != sender {
+                    let (kind, label) = if e["event"] == "manager_chat" { ("chat", "text") } else { ("reply", "subject") };
+                    out.push(Interaction { id: format!("{name}:{ms}"), personas: vec![boss, sender.into()], kind: kind.into(),
+                        label: str_of(&e[label]), host: iso(ms), logical: name.get(..10).map(String::from) });
+                }
+            }
             Some("request_check") if e["fulfilled"] == true && e["capability"] != "file.write" => {
                 let id = crate::timeline::text(e.get("request"));
                 let Some(r) = requests.get(&id) else { continue };
                 let boss = str_of(&r["manager"]);
                 if personas.contains(&boss) && boss != sender {
-                    out.push(Interaction { id: format!("done:{id}"), personas: vec![sender.into(), boss], kind: "request_done".into(), label: str_of(&r["subject"]), host: iso(ms), logical: None });
+                    out.push(Interaction { id: format!("done:{id}"), personas: vec![sender.into(), boss], kind: "request_done".into(), label: str_of(&r["subject"]), host: iso(ms), logical: name.get(..10).map(String::from) });
                 }
             }
             _ => {}
@@ -77,22 +85,23 @@ pub fn from_day_log(log: &Path, sender: &str, personas: &HashSet<String>, sends:
     Some(out)
 }
 
-/// Sent manager requests by message id, with the day's date and the request file's mtime (ms).
-pub fn sent_requests(dir: &Path) -> HashMap<String, (Value, i64)> {
+fn files(dir: &Path) -> Result<Vec<PathBuf>> {
+    match std::fs::read_dir(dir) {
+        Ok(entries) => Ok(entries.map(|e| e.map(|e| e.path())).collect::<std::io::Result<_>>()?),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(vec![]),
+        Err(e) => Err(e.into()),
+    }
+}
+
+fn sent_requests(dir: &Path) -> Result<HashMap<String, (Value, i64)>> {
     let mut out = HashMap::new();
-    let Ok(entries) = std::fs::read_dir(dir) else { return out };
-    for p in entries.filter_map(|e| e.ok().map(|e| e.path())) {
+    for p in files(dir)? {
         let name = p.file_name().unwrap_or_default().to_string_lossy().into_owned();
         if !(name.starts_with('2') && name.ends_with(".yaml")) {
             continue;
         }
-        let Some((day, mtime)) = (|| {
-            let day: Value = serde_yaml::from_str(&std::fs::read_to_string(&p).ok()?).ok()?;
-            let mtime = p.metadata().ok()?.modified().ok()?.duration_since(SystemTime::UNIX_EPOCH).ok()?.as_millis() as i64;
-            Some((day, mtime))
-        })() else {
-            continue;
-        };
+        let day: Value = serde_yaml::from_str(&std::fs::read_to_string(&p)?)?;
+        let mtime = p.metadata()?.modified()?.duration_since(SystemTime::UNIX_EPOCH)?.as_millis() as i64;
         for r in day["requests"].as_array().into_iter().flatten() {
             if r["status"] == "sent" && !str_of(&r["msgid"]).is_empty() {
                 let mut rec = r.clone();
@@ -101,7 +110,7 @@ pub fn sent_requests(dir: &Path) -> HashMap<String, (Value, i64)> {
             }
         }
     }
-    out
+    Ok(out)
 }
 
 pub struct Tracker {
@@ -121,6 +130,52 @@ impl Tracker {
         Self { days: days.into(), personas, out: out.into(), requests_dir, sends, recent: vec![], seen: None, mtimes: HashMap::new() }
     }
 
+    /// Read verified evidence directly, including accounts without desktops. The console
+    /// can run independently of the optional monitor that appends the interaction log.
+    pub fn snapshot(runs: &Path, date: Option<&str>) -> Result<Vec<Interaction>> {
+        let narrative = crate::planner::Narrative::load(&runs.join("world/narrative.yaml"))?;
+        let users = narrative.people_names().into_keys().collect();
+        let mut tracker = Self::new(&runs.join("days"), users, Path::new(""), kinds()?);
+        let mut events = tracker.collect(date)?;
+        events.sort_by(|a, b| a.host.cmp(&b.host).then_with(|| a.id.cmp(&b.id)));
+        let mut seen = HashSet::new();
+        events.retain(|i| seen.insert(i.id.clone()));
+        if date.is_none() {
+            events = events.split_off(events.len().saturating_sub(20));
+        }
+        Ok(events)
+    }
+
+    fn collect(&mut self, date: Option<&str>) -> Result<Vec<Interaction>> {
+        let users: HashSet<String> = self.personas.iter().cloned().collect();
+        let sent = sent_requests(&self.requests_dir)?;
+        let mut found = vec![];
+        for (msgid, (r, mtime)) in &sent {
+            let (boss, to) = (str_of(&r["manager"]), str_of(&r["to"]));
+            if users.contains(&boss) && users.contains(&to) && boss != to {
+                if date.is_some_and(|d| r["date"] != d) { continue; }
+                let date = str_of(&r["date"]);
+                found.push(Interaction { id: msgid.clone(), personas: vec![boss, to], kind: "request".into(), label: str_of(&r["subject"]), host: iso(*mtime), logical: Some(date).filter(|d| !d.is_empty()) });
+            }
+        }
+        let records: HashMap<String, Value> = sent.into_iter().map(|(k, (v, _))| (k, v)).collect();
+        for log in files(&self.days)? {
+            let name = log.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            let Some((day, suffix)) = name.strip_suffix(".jsonl").and_then(|n| n.split_at_checked(10)) else { continue };
+            let Some(user) = suffix.strip_prefix('-') else { continue };
+            if date.is_some_and(|d| day != d) || !users.contains(user) || chrono::NaiveDate::parse_from_str(day, "%Y-%m-%d").is_err() { continue; }
+            let mtime = log.metadata()?.modified()?;
+            if self.mtimes.get(&log) == Some(&mtime) {
+                continue;
+            }
+            // an unreadable log is retried next step, not marked as read
+            let got = from_day_log(&log, user, &users, &self.sends, &records).with_context(|| log.display().to_string())?;
+            self.mtimes.insert(log.clone(), mtime);
+            found.extend(got);
+        }
+        Ok(found)
+    }
+
     pub fn step(&mut self) -> Result<Vec<Interaction>> {
         if self.seen.is_none() {
             // missing is a first run; unreadable must not read as empty, or every interaction is appended again
@@ -132,31 +187,8 @@ impl Tracker {
             self.seen = Some(self.recent.iter().map(|i| i.id.clone()).collect());
             self.recent = self.recent.split_off(self.recent.len().saturating_sub(20));
         }
+        let found = self.collect(None)?;
         let seen = self.seen.as_mut().unwrap();
-        let users: HashSet<String> = self.personas.iter().cloned().collect();
-        let sent = sent_requests(&self.requests_dir);
-        let mut found = vec![];
-        for (msgid, (r, mtime)) in &sent {
-            let (boss, to) = (str_of(&r["manager"]), str_of(&r["to"]));
-            if users.contains(&boss) && users.contains(&to) && boss != to {
-                let date = str_of(&r["date"]);
-                found.push(Interaction { id: msgid.clone(), personas: vec![boss, to], kind: "request".into(), label: str_of(&r["subject"]), host: iso(*mtime), logical: Some(date).filter(|d| !d.is_empty()) });
-            }
-        }
-        let records: HashMap<String, Value> = sent.into_iter().map(|(k, (v, _))| (k, v)).collect();
-        for log in std::fs::read_dir(&self.days).into_iter().flatten().filter_map(|e| e.ok().map(|e| e.path())) {
-            let name = log.file_name().unwrap_or_default().to_string_lossy().into_owned();
-            let Some(user) = name.strip_suffix(".jsonl").filter(|n| n.len() > 11 && chrono::NaiveDate::parse_from_str(&n[..10], "%Y-%m-%d").is_ok()).map(|n| &n[11..]) else { continue };
-            let Ok(mtime) = log.metadata().and_then(|m| m.modified()) else { continue };
-            if !users.contains(user) || self.mtimes.get(&log) == Some(&mtime) {
-                continue;
-            }
-            // an unreadable log is retried next step, not marked as read
-            if let Some(got) = from_day_log(&log, user, &users, &self.sends, &records) {
-                self.mtimes.insert(log.clone(), mtime);
-                found.extend(got);
-            }
-        }
         let mut new: Vec<Interaction> = found.into_iter().filter(|i| !seen.contains(&i.id)).collect();
         if !new.is_empty() {
             new.sort_by(|a, b| a.host.cmp(&b.host));
@@ -178,6 +210,25 @@ impl Tracker {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn simulated_manager_conversation_keeps_only_confirmed_messages() {
+        let log = std::env::temp_dir().join(format!("conversation-{}", std::process::id())).join("2027-01-12-anna.jsonl");
+        std::fs::create_dir_all(log.parent().unwrap()).unwrap();
+        let events = [
+            json!({"event":"reaction_end","host_ms":1,"template":"dm","status":"done","params":{"to":format!("boss@{}",ludius_mail::domain()),"message":"Ready?"}}),
+            json!({"event":"manager_chat","host_ms":2,"manager":"boss","text":"Yes","sent":true}),
+            json!({"event":"manager_reply","host_ms":3,"manager":"boss","subject":"Review","sent":true}),
+            json!({"event":"manager_chat","host_ms":4,"manager":"boss","sent":null}),
+            json!({"event":"manager_reply","host_ms":5,"manager":"boss","sent":false}),
+        ];
+        std::fs::write(&log, events.map(|v| v.to_string()).join("\n")).unwrap();
+        let got = from_day_log(&log, "anna", &HashSet::from(["anna".into(),"boss".into()]), &BTreeMap::from([("dm".into(),"chat".into())]), &HashMap::new()).unwrap();
+        assert_eq!(got.len(), 3);
+        assert_eq!(got[1].personas, ["boss", "anna"]);
+        assert_eq!(got[1].label, "Yes");
+        assert_eq!(got[2].logical.as_deref(), Some("2027-01-12"));
+    }
 
     #[test]
     fn interactions_only_from_verified_effects_between_personas() {
