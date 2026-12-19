@@ -1,6 +1,6 @@
 //! Snapshot: the windows on screen and their actionable elements, read through UIA (or the Java bridge).
 use crate::lists::*;
-use crate::{java, native, watchdog};
+use crate::{java, native, watchdog, win32_fast};
 use ludius_proto::v1::{Element, Snapshot, Window, window::Kind};
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicIsize, Ordering};
@@ -124,6 +124,9 @@ struct WinEntry {
     kind: Kind,
     class_name: Option<String>,
     title: Option<String>,
+    pid: Option<u32>,
+    rect: Option<R>,
+    owner: Option<HWND>,
 }
 
 /// Single-pass top-level window enumeration producing both `apps` (taskbar view) and the
@@ -152,7 +155,7 @@ fn enumerate_windows() -> (Vec<WinEntry>, Vec<WinEntry>) {
         {
             let title = native::title(h);
             if !title.is_empty() {
-                apps.push(WinEntry { hwnd: h, kind: Kind::Unspecified, class_name: Some(cls.clone()), title: Some(title) });
+                apps.push(WinEntry { hwnd: h, kind: Kind::Unspecified, class_name: Some(cls.clone()), title: Some(title), pid: None, rect: None, owner: Some(own) });
             }
         }
         if is_fg || cls == "MSO_BORDEREFFECT_WINDOW_CLASS" {
@@ -161,7 +164,7 @@ fn enumerate_windows() -> (Vec<WinEntry>, Vec<WinEntry>) {
         let mut o = own;
         while !o.is_invalid() {
             if o == fg {
-                owned.push(WinEntry { hwnd: h, kind: Kind::Owned, class_name: Some(cls), title: None });
+                owned.push(WinEntry { hwnd: h, kind: Kind::Owned, class_name: Some(cls), title: None, pid: None, rect: None, owner: Some(own) });
                 return true;
             }
             o = native::owner(o);
@@ -169,20 +172,20 @@ fn enumerate_windows() -> (Vec<WinEntry>, Vec<WinEntry>) {
         if SHELL.contains(&cls.as_str()) {
             let desktop = cls == "Progman" || cls == "WorkerW";
             if !desktop || ["Shell_TrayWnd", "Progman", "WorkerW"].contains(&fg_class.as_str()) || fg.is_invalid() {
-                shell.push(WinEntry { hwnd: h, kind: Kind::Shell, class_name: Some(cls), title: None });
+                shell.push(WinEntry { hwnd: h, kind: Kind::Shell, class_name: Some(cls), title: None, pid: None, rect: None, owner: Some(own) });
             }
         } else {
             let pid = native::pid(h);
             let popup = style(h, GWL_STYLE) & WS_POPUP.0 as i64 != 0;
             if cls == "#32768" || (!below && pid == fg_pid && !fg.is_invalid() && popup && overlaps(h, fg_rect)) {
-                popups.push(WinEntry { hwnd: h, kind: Kind::Popup, class_name: Some(cls), title: None });
+                popups.push(WinEntry { hwnd: h, kind: Kind::Popup, class_name: Some(cls), title: None, pid: Some(pid), rect: None, owner: Some(own) });
             }
         }
         true
     });
     let mut all = vec![];
     if !fg.is_invalid() {
-        all.push(WinEntry { hwnd: fg, kind: Kind::Foreground, class_name: Some(fg_class), title: None });
+        all.push(WinEntry { hwnd: fg, kind: Kind::Foreground, class_name: Some(fg_class), title: None, pid: Some(fg_pid), rect: Some(fg_rect), owner: None });
     }
     all.extend(owned);
     all.extend(popups);
@@ -197,6 +200,8 @@ pub struct Snapshotter {
     uia: IUIAutomation2,
     root_cache: IUIAutomationCacheRequest,
     child_cache: IUIAutomationCacheRequest,
+    subtree_cache: IUIAutomationCacheRequest,
+    titlebar_cond: IUIAutomationCondition,
     wait_cursor: *mut std::ffi::c_void,
     appstarting_cursor: *mut std::ffi::c_void,
     ui_access: bool,
@@ -243,11 +248,20 @@ impl Snapshotter {
         // only immediate children when descending so each node's properties are fetched once.
         let root_cache = make_cache(TreeScope(TreeScope_Element.0 | TreeScope_Children.0))?;
         let child_cache = make_cache(TreeScope_Children)?;
+        // Classic Win32 fast path reads non-client TitleBar through UIA in a single cached call
+        // so localized caption button names and SystemMenuBar match UIA exactly.
+        let subtree_cache = make_cache(TreeScope_Subtree)?;
+        let titlebar_cond = unsafe { uia.CreatePropertyCondition(UIA_ControlTypePropertyId, &VARIANT::from(UIA_TitleBarControlTypeId.0)) }?;
+        unsafe {
+            subtree_cache.SetAutomationElementMode(AutomationElementMode_None)?;
+        }
         let load_cursor = |id| unsafe { LoadCursorW(None, id) }.map(|c| c.0).unwrap_or(std::ptr::null_mut());
         Ok(Snapshotter {
             uia,
             root_cache,
             child_cache,
+            subtree_cache,
+            titlebar_cond,
             wait_cursor: load_cursor(IDC_WAIT),
             appstarting_cursor: load_cursor(IDC_APPSTARTING),
             ui_access,
@@ -327,7 +341,7 @@ impl Snapshotter {
     fn describe_window(&self, entry: &WinEntry, pid_cache: &mut HashMap<u32, (String, bool)>) -> Window {
         let h = entry.hwnd;
         let kind = entry.kind;
-        let pid = native::pid(h);
+        let pid = entry.pid.unwrap_or_else(|| native::pid(h));
         let need_elevated = !self.ui_access;
         let (process_name, elevated) = pid_cache
             .entry(pid)
@@ -338,25 +352,34 @@ impl Snapshotter {
             class_name: entry.class_name.clone().unwrap_or_else(|| native::class_name(h)),
             process_name: process_name.clone(),
             pid,
-            bounds: Some(native::rect(h).proto()),
+            bounds: Some(entry.rect.unwrap_or_else(|| native::rect(h)).proto()),
             unresponsive: unsafe { IsHungAppWindow(h) }.as_bool(),
             elevated_unreadable: *elevated,
             ..Default::default()
         };
         w.set_kind(kind);
         if kind == Kind::Owned {
-            let o = native::owner(h);
+            let o = entry.owner.unwrap_or_else(|| native::owner(h));
             w.modal = !o.is_invalid() && !unsafe { IsWindowEnabled(o) }.as_bool();
         }
         w
     }
 
     fn read_window(&mut self, h: HWND, w: &mut Window, index: u32, keys: &mut HashSet<String>) -> Vec<Raw> {
+        if java::is_java(h) {
+            return self.read_java(h, w, index, keys);
+        }
+        if win32_fast::is_eligible_window(h, &w.class_name)
+            && let Some(found) = self.try_read_win32(h, w, index, keys)
+        {
+            return found;
+        }
+        self.read_window_uia(h, w, index, keys)
+    }
+
+    fn read_window_uia(&mut self, h: HWND, w: &mut Window, index: u32, keys: &mut HashSet<String>) -> Vec<Raw> {
         let mut attempt = 0;
         loop {
-            if java::is_java(h) {
-                return self.read_java(h, w, index, keys);
-            }
             // A retry starts from the same keys, so its elements keep the keys the first pass would have given.
             let mut cx = Ctx { w, index, found: vec![], keys: keys.clone(), sparse_document: false, incomplete: false, budget_hit: false, skipped_gone: 0, started: Instant::now(), nodes: 0 };
             let mut stage = "ElementFromHandle";
@@ -376,7 +399,7 @@ impl Snapshotter {
                     }
                     Err(err) => return Err(err),
                 };
-                self.walk_children(&children, 0, "", clip, false, None, &mut cx).map(|()| framework)
+                self.walk_children(&children, 0, "", clip, false, None, None, &mut cx).map(|()| framework)
             });
             let (found, sparse, new_keys, incomplete, budget_hit, skipped_gone) =
                 (cx.found, cx.sparse_document, cx.keys, cx.incomplete, cx.budget_hit, cx.skipped_gone);
@@ -410,13 +433,229 @@ impl Snapshotter {
         }
     }
 
+    /// Fast direct reader for classic Win32 control trees (`Static`/`#32770` containing only
+    /// `Button`, `Edit`, `Static`, `ListBox`, `ComboBox`). Returns `None` to fall back to UIA on
+    /// any unexpected error, timeout, or non-standard condition.
+    fn try_read_win32(&mut self, h: HWND, w: &mut Window, index: u32, keys: &mut HashSet<String>) -> Option<Vec<Raw>> {
+        let mut cx = Ctx {
+            w,
+            index,
+            found: vec![],
+            keys: keys.clone(),
+            sparse_document: false,
+            incomplete: false,
+            budget_hit: false,
+            skipped_gone: 0,
+            started: Instant::now(),
+            nodes: 0,
+        };
+        let clip = R { x: cx.w.bounds.unwrap_or_default().x, ..rect_of(cx.w) };
+        let focus = win32_fast::focused_hwnd(h)?;
+
+        if self.walk_win32_children(h, 0, "", clip, focus, &mut cx).is_err() {
+            return None;
+        }
+
+        if cx.found.is_empty() { return None; }
+
+        // Read non-client TitleBar through UIA in a single cached subtree request, after
+        // client children to match UIA's tree ordering.
+        let tb = unsafe { self.uia.ElementFromHandle(h) }
+            .and_then(|root| unsafe { root.FindFirstBuildCache(TreeScope_Children, &self.titlebar_cond, &self.subtree_cache) });
+        match tb {
+            Ok(titlebar) => {
+                if self.walk_children(&[titlebar], 0, "", clip, false, None, Some(("", 0)), &mut cx).is_err() {
+                    return None;
+                }
+            }
+            Err(e) if e.code() == E_POINTER || e.code().is_ok() => {}
+            Err(_) => return None,
+        }
+        let (found, new_keys, incomplete, budget_hit) = (cx.found, cx.keys, cx.incomplete, cx.budget_hit);
+        if w.pid == 0 || native::pid(h) != w.pid || native::class_name(h) != w.class_name
+            || win32_fast::focused_hwnd(h)? != focus || cx.skipped_gone != 0
+            || w.bounds != Some(native::rect(h).proto())
+        {
+            return None;
+        }
+        w.framework_id = "Win32".into();
+        w.incomplete = incomplete;
+        w.read_error.clear();
+        if budget_hit {
+            w.read_error = "Win32 tree read budget reached".into();
+        } else if incomplete {
+            w.read_error = "Win32 tree depth limit reached".into();
+        }
+        *keys = new_keys;
+        Some(found)
+    }
+
     #[allow(clippy::too_many_arguments)]
-    fn walk_children(&mut self, children: &[El], depth: usize, path: &str, clip: R, in_list: bool, content: Option<R>, cx: &mut Ctx) -> windows::core::Result<()> {
+    fn walk_win32_children(&mut self, parent: HWND, depth: usize, path: &str, clip: R, focus: HWND, cx: &mut Ctx) -> Result<(), ()> {
         if depth >= 64 {
             cx.incomplete = true;
             return Ok(());
         }
         let mut last_text = String::new();
+
+        let mut sibling = 0usize;
+        let mut child = unsafe { GetWindow(parent, GW_CHILD) }.unwrap_or_default();
+        while !child.is_invalid() {
+            if cx.started.elapsed() >= Duration::from_secs(5) {
+                cx.incomplete = true;
+                cx.budget_hit = true;
+                return Ok(());
+            }
+            if !unsafe { IsWindowVisible(child) }.as_bool() {
+                child = unsafe { GetWindow(child, GW_HWNDNEXT) }.unwrap_or_default();
+                continue;
+            }
+            if cx.nodes >= 4000 || cx.started.elapsed() >= Duration::from_secs(5) {
+                cx.incomplete = true;
+                cx.budget_hit = true;
+                return Ok(());
+            }
+            cx.nodes += 1;
+
+            let cls = native::class_name(child);
+            if !win32_fast::is_standard_child_class(&cls) {
+                return Err(());
+            }
+            let style = win32_fast::style_u32(child);
+            if style == 0 || native::pid(child) != cx.w.pid || unsafe { GetParent(child) }.ok() != Some(parent) {
+                return Err(());
+            }
+            // UIA owns virtual rows, localized drop-down buttons and password masking.
+            // LB_GETTEXT and CB_GETLBTEXT have no destination-length parameter.
+            if matches!(cls.as_str(), "ComboBox" | "ListBox") || (cls == "Edit" && win32_fast::is_password_edit(style)) {
+                let cached = unsafe { self.uia.ElementFromHandleBuildCache(child, &self.subtree_cache) }.map_err(|_| ())?;
+                cx.nodes -= 1;
+                self.walk_children(&[cached], depth, path, clip, false, None, Some((&last_text, sibling)), cx).map_err(|_| ())?;
+                sibling += 1;
+                child = unsafe { GetWindow(child, GW_HWNDNEXT) }.unwrap_or_default();
+                continue;
+            }
+            let enabled = unsafe { IsWindowEnabled(child) }.as_bool();
+            let focused = !focus.is_invalid() && child == focus;
+            let raw_bounds = native::rect(child);
+            let clipped = clip_rect(raw_bounds, clip);
+            let auto_id = win32_fast::control_id_string(child);
+            let mut e = Element {
+                automation_id: auto_id,
+                class_name: cls.clone(),
+                framework_id: "Win32".into(),
+                ancestor_path: path.to_string(),
+                enabled,
+                focused,
+                window: cx.index,
+                bounds: Some(clipped.proto()),
+                ..Default::default()
+            };
+            let actionable;
+
+            match cls.as_str() {
+                "Static" => {
+                    e.role = "text".into();
+                    e.name = trim(&win32_fast::window_text(child).ok_or(())?, 200);
+                    e.keyboard_focusable = win32_fast::has_tabstop(style);
+                    if !e.name.is_empty() {
+                        last_text = e.name.clone();
+                    }
+                    actionable = false;
+                }
+                "Button" => {
+                    let text = trim(&win32_fast::window_text(child).ok_or(())?, 200);
+                    e.name = text;
+                    match win32_fast::classify_button(style) {
+                        win32_fast::ButtonKind::GroupBox => {
+                            e.role = "group".into();
+                            e.keyboard_focusable = true;
+                            actionable = false;
+                        }
+                        win32_fast::ButtonKind::CheckBox => {
+                            e.role = "check box".into();
+                            e.keyboard_focusable = win32_fast::has_tabstop(style);
+                            e.actions.push("invoke".into());
+                            e.actions.push("toggle".into());
+                            e.value = match win32_fast::button_check_state(child).ok_or(())? {
+                                0 => "off",
+                                1 => "on",
+                                _ => "indeterminate",
+                            }
+                            .into();
+                            actionable = enabled;
+                        }
+                        win32_fast::ButtonKind::RadioButton => {
+                            e.role = "radio button".into();
+                            e.keyboard_focusable = win32_fast::has_tabstop(style);
+                            e.actions.push("invoke".into());
+                            e.actions.push("select".into());
+                            e.selected = win32_fast::button_check_state(child).ok_or(())? == 1;
+                            actionable = enabled;
+                        }
+                        win32_fast::ButtonKind::Push { default_btn } => {
+                            e.role = "button".into();
+                            e.keyboard_focusable = win32_fast::has_tabstop(style);
+                            e.actions.push("invoke".into());
+                            if default_btn {
+                                e.hints.push("Enter triggers this".into());
+                            }
+                            actionable = enabled;
+                        }
+                    }
+                }
+                "Edit" => {
+                    e.role = "edit".into();
+                    e.read_only = win32_fast::is_readonly_edit(style);
+                    e.keyboard_focusable = win32_fast::has_tabstop(style);
+                    if !e.read_only {
+                        e.actions.push("value".into());
+                    }
+                    let text = win32_fast::window_text(child).ok_or(())?;
+                    e.value = trim(&text, MAX_VALUE);
+                    if !last_text.is_empty() {
+                        e.name = trim(&last_text, 200);
+                    }
+                    actionable = enabled && (!e.actions.is_empty() || e.keyboard_focusable);
+                }
+                _ => return Err(()),
+            }
+
+            let role_str = e.role.clone();
+            let seg = format!("{role_str}:{}", if e.automation_id.is_empty() { &e.class_name } else { &e.automation_id });
+            let child_path = if path.is_empty() { seg } else { format!("{path}/{seg}") };
+            (e.key, e.id) = self.key(format!("{role_str}|{}|{}|{path}", e.automation_id, e.name), sibling, &mut cx.keys);
+            common_hints(&mut e, cx.w.kind(), &cx.w.class_name);
+            let context = if !actionable && !e.name.is_empty() && matches!(role_str.as_str(), "text" | "status bar" | "header" | "title bar" | "group") {
+                format!("{role_str}: {}", trim(&e.name, 160))
+            } else {
+                String::new()
+            };
+            let bounds_ok = clipped.w > 0 || e.focused;
+            if bounds_ok {
+                cx.found.push(Raw { e, kind: cx.w.kind(), actionable, context, busy: false, content: None });
+            }
+
+            // Always walk any child HWNDs (never skip valid children).
+            let first_grand = unsafe { GetWindow(child, GW_CHILD) }.unwrap_or_default();
+            if !first_grand.is_invalid() {
+                self.walk_win32_children(child, depth + 1, &child_path, clipped, focus, cx)?;
+            }
+
+            sibling += 1;
+            child = unsafe { GetWindow(child, GW_HWNDNEXT) }.unwrap_or_default();
+        }
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn walk_children(&mut self, children: &[El], depth: usize, path: &str, clip: R, in_list: bool, content: Option<R>, cached: Option<(&str, usize)>, cx: &mut Ctx) -> windows::core::Result<()> {
+        if depth >= 64 {
+            cx.incomplete = true;
+            return Ok(());
+        }
+        let (label, offset) = cached.unwrap_or_default();
+        let mut last_text = label.to_owned();
         for (sibling, child) in children.iter().enumerate() {
             if cx.nodes >= 4000 || cx.started.elapsed() >= Duration::from_secs(5) {
                 cx.incomplete = true;
@@ -427,7 +666,7 @@ impl Snapshotter {
             // `child` already has all PROPS cached from its parent's BuildUpdatedCache.
             let role = role(child);
             // Providers can expose children even under apparent leaf controls.
-            let grandkids = {
+            let grandkids = if cached.is_some() { kids(child)? } else {
                 let holder = match unsafe { child.BuildUpdatedCache(&self.child_cache) } {
                     Ok(v) => v,
                     Err(err) if transient_gone(&err) => {
@@ -452,7 +691,7 @@ impl Snapshotter {
                 Some(v) if role != "header" => v,
                 _ => clip,
             };
-            let raw = match self.describe(child, &role, &grandkids, path, row_clip, row, &last_text, sibling, cx) {
+            let raw = match self.describe(child, &role, &grandkids, path, row_clip, row, &last_text, sibling + offset, cx) {
                 Ok(v) => v,
                 Err(err) if transient_gone(&err) => {
                     cx.incomplete = true;
@@ -478,7 +717,7 @@ impl Snapshotter {
                 cx.found.push(raw);
             }
             if !grandkids.is_empty()
-                && let Err(err) = self.walk_children(&grandkids, depth + 1, &child_path, child_clip, row, raw_content, cx)
+                && let Err(err) = self.walk_children(&grandkids, depth + 1, &child_path, child_clip, row, raw_content, cached.map(|_| ("", 0)), cx)
             {
                 if transient_gone(&err) {
                     cx.incomplete = true;
@@ -641,7 +880,7 @@ impl Snapshotter {
             let mut raw = self.describe_java(vm, c, &info, role, &states, path, bounds, last_text, sibling, cx);
             if list_like && !grand.is_empty() && (grand.len() as i32) < info.children_count {
                 let first = java::info(vm, grand[0]).map_or(1, |a| a.index_in_parent + 1);
-                raw.e.hints.push(format!("items {first}–{} shown of {}, list continues", first + grand.len() as i32 - 1, info.children_count));
+                raw.e.hints.push(format!("items {first}ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Å“{} shown of {}, list continues", first + grand.len() as i32 - 1, info.children_count));
                 raw.actionable = raw.e.enabled;
             }
             if role == "text" && !raw.e.name.is_empty() {
@@ -790,6 +1029,9 @@ fn bstr(b: &BSTR) -> String {
 }
 
 #[cfg(test)]
+pub(crate) use tests::compare_win32_vs_uia;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx};
@@ -816,5 +1058,41 @@ mod tests {
         assert!(found.is_empty());
         assert!(w.incomplete, "unreadable window must be marked incomplete, never empty");
         assert!(!w.read_error.is_empty(), "unreadable window must record read_error");
+    }
+
+    pub(crate) fn compare_win32_vs_uia(hwnd: HWND) {
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        }
+        let uia: IUIAutomation2 = unsafe { CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER) }.unwrap();
+        let mut s_fast = Snapshotter::new(uia.clone(), true).unwrap();
+        let mut s_uia = Snapshotter::new(uia, true).unwrap();
+        let entry = WinEntry {
+            hwnd,
+            kind: Kind::Foreground,
+            class_name: Some(native::class_name(hwnd)),
+            title: Some(native::title(hwnd)),
+            pid: Some(native::pid(hwnd)),
+            rect: Some(native::rect(hwnd)),
+            owner: None,
+        };
+        let mut pid_cache = HashMap::new();
+        let mut w_fast = s_fast.describe_window(&entry, &mut pid_cache);
+        let mut w_uia = s_uia.describe_window(&entry, &mut pid_cache);
+        let mut k_fast = HashSet::new();
+        let mut k_uia = HashSet::new();
+        let r_fast = s_fast.try_read_win32(hwnd, &mut w_fast, 0, &mut k_fast).expect("win32 eligible");
+        let r_uia = s_uia.read_window_uia(hwnd, &mut w_uia, 0, &mut k_uia);
+
+        assert_eq!(w_fast.framework_id, w_uia.framework_id);
+        assert_eq!(w_fast.incomplete, w_uia.incomplete);
+        assert_eq!(w_fast.read_error, w_uia.read_error);
+        assert_eq!(r_fast.len(), r_uia.len());
+        for (i, (a, b)) in r_fast.iter().zip(&r_uia).enumerate() {
+            assert_eq!(a.e, b.e, "element {i}");
+            assert_eq!(a.actionable, b.actionable);
+            assert_eq!(a.context, b.context);
+            assert_eq!(a.busy, b.busy);
+        }
     }
 }

@@ -3,7 +3,7 @@ use crate::{settle::Settle, snapshot};
 use ludius_proto::v1::Snapshot;
 use prost::Message;
 use std::sync::atomic::Ordering;
-use std::sync::mpsc;
+use std::sync::{Mutex, mpsc};
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx};
@@ -237,8 +237,11 @@ fn percentile(sorted: &[f64], p: f64) -> f64 {
     sorted[idx.min(sorted.len() - 1)]
 }
 
+static TEST_UIA_LOCK: Mutex<()> = Mutex::new(());
+
 #[test]
 fn window_identity_and_stable_element_ids_across_snapshots() {
+    let _guard = TEST_UIA_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let win = TestWindow::spawn(2);
     snapshot::FOREGROUND.store(win.hwnd.0 as isize, Ordering::Relaxed);
     unsafe {
@@ -303,6 +306,18 @@ fn bench_uia_snapshot_and_settle() {
     snap_ms.sort_by(|a, b| a.total_cmp(b));
     let snap_mean = snap_ms.iter().sum::<f64>() / snap_ms.len() as f64;
 
+    println!(
+        "BENCH_SNAPSHOT elements={} dropped={} windows={} digest={} min={:.2}ms med={:.2}ms mean={:.2}ms p90={:.2}ms max={:.2}ms",
+        first.elements.len(),
+        first.dropped_elements,
+        first.windows.len(),
+        digest,
+        snap_ms[0],
+        percentile(&snap_ms, 0.5),
+        snap_mean,
+        percentile(&snap_ms, 0.9),
+        snap_ms[snap_ms.len() - 1],
+    );
     // Settle benchmark: initial warm-up wait, then 5 already-quiet waits after 350ms idle.
     let mut settle = Settle::new(uia).unwrap();
     let _ = settle.wait(300, 5000);
@@ -317,18 +332,6 @@ fn bench_uia_snapshot_and_settle() {
     }
 
     snapshot::FOREGROUND.store(0, Ordering::Relaxed);
-    println!(
-        "BENCH_SNAPSHOT elements={} dropped={} windows={} digest={} min={:.2}ms med={:.2}ms mean={:.2}ms p90={:.2}ms max={:.2}ms",
-        first.elements.len(),
-        first.dropped_elements,
-        first.windows.len(),
-        digest,
-        snap_ms[0],
-        percentile(&snap_ms, 0.5),
-        snap_mean,
-        percentile(&snap_ms, 0.9),
-        snap_ms[snap_ms.len() - 1],
-    );
     let settle_walls: Vec<f64> = settle_ms.iter().map(|(w, _)| *w).collect();
     let settle_reps: Vec<u32> = settle_ms.iter().map(|(_, r)| *r).collect();
     println!(
@@ -337,4 +340,185 @@ fn bench_uia_snapshot_and_settle() {
         settle_walls.iter().map(|x| (x * 10.0).round() / 10.0).collect::<Vec<_>>(),
         settle_reps
     );
+}
+
+#[test]
+fn win32_fast_matches_uia_on_test_window() {
+    let _guard = TEST_UIA_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let win = TestWindow::spawn(24);
+    snapshot::compare_win32_vs_uia(win.hwnd);
+}
+
+#[test]
+fn win32_fast_never_skips_nested_children_or_non_standard_classes() {
+    let _guard = TEST_UIA_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (tx, rx) = mpsc::channel::<(isize, bool)>();
+    let thread = std::thread::spawn(move || {
+        let static_cls = HSTRING::from("STATIC");
+        let edit_cls = HSTRING::from("EDIT");
+        let hwnd = unsafe {
+            CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                &static_cls,
+                &HSTRING::from("Ludius Nested Child"),
+                WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+                40,
+                40,
+                400,
+                200,
+                None,
+                None,
+                None,
+                None,
+            )
+        }
+        .expect("parent window");
+        // Nest an EDIT inside a child STATIC (apparent leaf class must still be descended).
+        let container = unsafe {
+            CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                &static_cls,
+                &HSTRING::from("Container"),
+                WS_CHILD | WS_VISIBLE,
+                10,
+                10,
+                300,
+                80,
+                Some(hwnd),
+                None,
+                None,
+                None,
+            )
+        }
+        .expect("static container");
+        let _ = unsafe {
+            CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                &edit_cls,
+                &HSTRING::from("nested-value"),
+                WS_CHILD | WS_VISIBLE | WS_TABSTOP,
+                10,
+                30,
+                180,
+                24,
+                Some(container),
+                None,
+                None,
+                None,
+            )
+        }
+        .expect("nested edit");
+        unsafe {
+            let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        }
+        let eligible_std = crate::win32_fast::is_eligible_window(hwnd, "Static");
+        let _ = tx.send((hwnd.0 as isize, eligible_std));
+
+        let mut msg = MSG::default();
+        while unsafe { GetMessageW(&mut msg, None, 0, 0) }.0 > 0 {
+            if msg.message == WM_USER + 1 {
+                unsafe {
+                    let _ = DestroyWindow(hwnd);
+                }
+                break;
+            }
+            unsafe {
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+    });
+    let (raw, eligible_std) = rx.recv().expect("created");
+    let hwnd = HWND(raw as *mut _);
+    assert!(eligible_std, "standard nested Static -> Edit window should be eligible");
+
+    snapshot::FOREGROUND.store(raw, Ordering::Relaxed);
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+    }
+    let uia: IUIAutomation2 = unsafe { CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER) }.unwrap();
+    let mut snapper = snapshot::Snapshotter::new(uia, true).unwrap();
+    let snap = snapper.take();
+    snapshot::FOREGROUND.store(0, Ordering::Relaxed);
+
+    assert!(
+        snap.elements.iter().any(|e| e.role == "edit" && e.value == "nested-value" && e.ancestor_path.contains("text:Static")),
+        "nested EDIT under child STATIC must never be skipped: {:?}",
+        snap.elements
+    );
+
+    unsafe {
+        let _ = PostMessageW(Some(hwnd), WM_USER + 1, WPARAM(0), LPARAM(0));
+    }
+    let _ = thread.join();
+}
+
+#[test]
+fn win32_fast_rejects_non_standard_child_class() {
+    let _guard = TEST_UIA_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (tx, rx) = mpsc::channel::<(isize, bool)>();
+    let thread = std::thread::spawn(move || {
+        let static_cls = HSTRING::from("STATIC");
+        let scroll_cls = HSTRING::from("SCROLLBAR");
+        let hwnd = unsafe {
+            CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                &static_cls,
+                &HSTRING::from("Ludius NonStd Child"),
+                WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+                40,
+                40,
+                300,
+                160,
+                None,
+                None,
+                None,
+                None,
+            )
+        }
+        .expect("parent window");
+        let _ = unsafe {
+            CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                &scroll_cls,
+                &HSTRING::from(""),
+                WS_CHILD | WS_VISIBLE,
+                10,
+                10,
+                180,
+                20,
+                Some(hwnd),
+                None,
+                None,
+                None,
+            )
+        }
+        .expect("scrollbar child");
+        unsafe {
+            let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        }
+        let eligible = crate::win32_fast::is_eligible_window(hwnd, "Static");
+        let _ = tx.send((hwnd.0 as isize, eligible));
+
+        let mut msg = MSG::default();
+        while unsafe { GetMessageW(&mut msg, None, 0, 0) }.0 > 0 {
+            if msg.message == WM_USER + 1 {
+                unsafe {
+                    let _ = DestroyWindow(hwnd);
+                }
+                break;
+            }
+            unsafe {
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+    });
+    let (raw, eligible) = rx.recv().expect("created");
+    let hwnd = HWND(raw as *mut _);
+    assert!(!eligible, "non-standard child class must fall back to UIA");
+    unsafe {
+        let _ = PostMessageW(Some(hwnd), WM_USER + 1, WPARAM(0), LPARAM(0));
+    }
+    let _ = thread.join();
 }

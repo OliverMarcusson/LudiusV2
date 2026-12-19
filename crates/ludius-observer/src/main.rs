@@ -15,6 +15,8 @@ mod settle;
 mod snapshot;
 #[cfg(windows)]
 mod watchdog;
+#[cfg(windows)]
+mod win32_fast;
 #[cfg(all(test, windows))]
 mod bench_tests;
 
