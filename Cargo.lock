@@ -1606,6 +1606,7 @@ dependencies = [
  "axum",
  "base64 0.23.1",
  "chrono",
+ "ludius",
  "ludius-proto",
  "regex",
  "reqwest",

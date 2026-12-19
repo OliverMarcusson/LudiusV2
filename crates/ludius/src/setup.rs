@@ -1175,18 +1175,36 @@ const PERSONA_SUFFIX: &str = "persona-password-suffix";
 // --- personas ---------------------------------------------------------------------------------
 
 #[derive(Deserialize)]
-struct Generated {
-    personas: Vec<GenPersona>,
+pub(crate) struct Generated {
+    pub(crate) personas: Vec<GenPersona>,
 }
 
 #[derive(Deserialize)]
-struct GenPersona {
-    name: String,
-    user: String,
-    role: String,
-    department: String,
-    hours: (String, String),
-    style: String,
+pub(crate) struct GenPersona {
+    pub(crate) name: String,
+    pub(crate) user: String,
+    pub(crate) role: String,
+    pub(crate) department: String,
+    pub(crate) hours: (String, String),
+    pub(crate) style: String,
+}
+
+/// A generated persona with seeded pacing (typing, think time, pointer); no risk profile.
+pub(crate) fn persona_from(p: GenPersona, rng: &mut rand::rngs::StdRng, tz: &str) -> Persona {
+    Persona {
+        name: p.name,
+        user: p.user,
+        role: p.role,
+        department: p.department,
+        hours: p.hours,
+        style: p.style,
+        typing_mean_ms: rng.random_range(110..=170),
+        typing_jitter_ms: rng.random_range(50..=80),
+        think_mean_s: f64::from(rng.random_range(12..=25_u32)) / 10.0,
+        pointer_ms: (rng.random_range(180..=240), rng.random_range(480..=620)),
+        risk_profile: vec![],
+        tz: tz.to_string(),
+    }
 }
 
 impl Check for Generated {
@@ -1206,7 +1224,7 @@ impl Check for Generated {
     }
 }
 
-const PERSONA_SYSTEM: &str = "You invent the employees of a fictional, ordinary company for a cyber-defence training range. \
+pub(crate) const PERSONA_SYSTEM: &str = "You invent the employees of a fictional, ordinary company for a cyber-defence training range. \
 They must read as mundane and plausible office workers. No real people, no security staff.";
 
 fn brief(spec: &Spec) -> String {
@@ -1233,20 +1251,7 @@ fn personas(spec: &Spec, l: &Layout) -> Result<()> {
         ensure!(g.personas.len() >= n, "the planner returned {} personas, {n} asked", g.personas.len());
         let mut rng = rand::rngs::StdRng::seed_from_u64(spec.org.seed);
         for p in g.personas.into_iter().take(n) {
-            let persona = Persona {
-                name: p.name,
-                user: p.user,
-                role: p.role,
-                department: p.department,
-                hours: p.hours,
-                style: p.style,
-                typing_mean_ms: rng.random_range(110..=170),
-                typing_jitter_ms: rng.random_range(50..=80),
-                think_mean_s: f64::from(rng.random_range(12..=25_u32)) / 10.0,
-                pointer_ms: (rng.random_range(180..=240), rng.random_range(480..=620)),
-                risk_profile: vec![],
-                tz: spec.personas.tz.clone(),
-            };
+            let persona = persona_from(p, &mut rng, &spec.personas.tz);
             std::fs::write(l.personas().join(format!("{}.yaml", persona.user)), serde_yaml::to_string(&persona)?)?;
             println!("   {} ({}): {}, {}", persona.name, persona.user, persona.role, persona.department);
             have.push(persona);

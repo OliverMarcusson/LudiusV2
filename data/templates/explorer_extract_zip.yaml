@@ -24,7 +24,8 @@ subgoals:
     goal: "Turn on File name extensions on File Explorer's View tab, so the archive shows as {file_name}.zip"
     steps: 8
     avoid: [{role: edit}, {name: '(?i)^(hidden items|item check boxes|hide selected items|options)$'}]
-    done: {element: {role: check box, name: '^File name extensions$', value: '^on$'}}
+    # the file's name shows with its extension; the Win11 toggle is a menu item that closes with the menu
+    done: {element: {role: list item, name: '^{file_name}\.zip$'}}
   select_file:
     goal: "Click the archive {file_name}.zip once to select it"
     in_window: &documents {process: explorer.exe, class_name: CabinetWClass, title: "^Documents( - File Explorer)?$"}

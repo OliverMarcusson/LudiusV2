@@ -90,7 +90,7 @@ pub(crate) fn chat_file_ok(c: &ChatFileCheck, task: &Task) -> Result<Option<bool
     if task.owner.is_empty() || dom != mail::domain() {
         return Ok(Some(false));
     }
-    Ok(chat::shared(&task.owner, &user, &leaf(&rel), task.started_ms, c.posted).map(|got| got == vec![sha256_hex(data)]))
+    Ok(chat::shared(&task.owner, &user, &leaf(&rel), task.host_started_ms, c.posted).map(|got| got == vec![sha256_hex(data)]))
 }
 
 pub(crate) fn chat_post_ok(c: &ChatPostCheck, task: &Task) -> Result<Option<bool>> {
@@ -105,7 +105,7 @@ pub(crate) fn chat_post_ok(c: &ChatPostCheck, task: &Task) -> Result<Option<bool
     if task.owner.is_empty() {
         return Ok(Some(false));
     }
-    Ok(chat::posted(&task.owner, &to, &task.fmt(&c.message)?, task.started_ms).map(|n| n > 0))
+    Ok(chat::posted(&task.owner, &to, &task.fmt(&c.message)?, task.host_started_ms).map(|n| n > 0))
 }
 
 pub(crate) fn mail_ok(c: &MailCheck, task: &Task) -> Result<Option<bool>> {

@@ -75,6 +75,10 @@ pub struct ItemResult {
 pub trait React {
     fn reserve(&mut self, _plan: &DayPlan) {}
     fn react(&mut self, day: &str, at: &str, run: &mut dyn FnMut(&PlanItem) -> Result<String>) -> Result<()>;
+    /// Server-side answers and requests that are due now (no desktop); `force` answers everything still waiting (day end).
+    fn respond(&mut self, _day: &str, _force: bool) -> Result<()> {
+        Ok(())
+    }
 }
 
 /// Regular items in time order, each with the interrupts due before the next regular item.
@@ -168,9 +172,23 @@ impl<'r> DayRunner<'r> {
     }
 
     pub fn finish(&mut self, plan: &DayPlan) -> Result<()> {
+        if let Ok(day) = NaiveDate::parse_from_str(&plan.date, "%Y-%m-%d") {
+            self.respond(day, true)?;
+        }
         self.release_clock()?;
         let done = self.results.iter().filter(|r| r.status == "done").count();
         self.log.write(json!({"event": "day_end", "host_ms": now_ms(), "persona": plan.persona, "date": plan.date, "done": done, "items": self.results.len()}))
+    }
+
+    /// The reactor's server-side responders, between steps, while waiting and at day end. Never fails the day: an
+    /// error is recorded and the next call tries again.
+    pub fn respond(&mut self, day: NaiveDate, force: bool) -> Result<()> {
+        let Some(reactor) = self.reactor.as_mut() else { return Ok(()) };
+        let r = calls::on_day(day, || reactor.respond(&day.format("%Y-%m-%d").to_string(), force));
+        match r {
+            Err(e) => self.log.write(json!({"event": "respond_error", "host_ms": now_ms(), "error": format!("{e:#}").chars().take(300).collect::<String>()})),
+            Ok(()) => Ok(()),
+        }
     }
 
     fn release_clock(&mut self) -> Result<()> {
@@ -229,6 +247,7 @@ impl<'r> DayRunner<'r> {
         let mine: BTreeSet<String> = write_paths(&task)?.iter().map(|w| w.to_lowercase()).collect();
         let realtime = self.clock == Clock::Realtime;
         let mut between = |d: &mut dyn Desk| -> Result<()> {
+            self.respond(day, false)?;
             let mut due = Vec::new();
             for i in interrupts.iter() {
                 let writes: BTreeSet<String> = if i.template == BREAK {
@@ -323,6 +342,7 @@ impl<'r> DayRunner<'r> {
             if left <= 0.0 {
                 break;
             }
+            let _ = self.respond(day, false);
             (self.sleep)(left.min(60.0));
         }
     }

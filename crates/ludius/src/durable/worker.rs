@@ -145,6 +145,9 @@ impl DayActivities {
     }
 }
 
+/// How often an idle day thread checks for due server-side answers.
+const IDLE: std::time::Duration = std::time::Duration::from_secs(5);
+
 fn desk(runs: &std::path::Path, vm: &str) -> PathBuf {
     runs.join("locks").join(format!("{vm}.lock"))
 }
@@ -212,6 +215,7 @@ fn day_thread(cfg: &Config, inp: &DayInput, ready: &mpsc::Sender<Result<()>>, jo
     let mut reactor = react.as_ref().map(|(llm, d)| {
         let mut r = crate::react::Reactor::new(cfg.persona.clone(), templates.clone(), policy.clone(), llm, cfg.runs.join("world").join("narrative.yaml"), &log).with_decider(d);
         r.existing = Box::new(|| crate::world_state::existing_files(&world, &user));
+        r.clock = pacing;
         crate::day::React::reserve(&mut r, &inp.plan);
         r
     });
@@ -220,7 +224,19 @@ fn day_thread(cfg: &Config, inp: &DayInput, ready: &mpsc::Sender<Result<()>>, jo
     crate::progress::write(&cfg.runs, &user, "preparing", "ready", "Desktop connected, starting day", &inp.plan.date);
     let _ = ready.send(Ok(()));
     let mut desk = Live { runner: &mut runner, session: &session };
-    for (beat, job) in jobs {
+    let date = NaiveDate::parse_from_str(&inp.plan.date, "%Y-%m-%d");
+    loop {
+        // between activities (the workflow waits for the next slot) the server-side responders still answer on time
+        let (beat, job) = match jobs.recv_timeout(IDLE) {
+            Ok(j) => j,
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                if let Ok(d) = date {
+                    let _ = day.respond(d, false);
+                }
+                continue;
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        };
         *log.beat.lock().unwrap() = Some(Box::new(move || _ = beat.send(())));
         job(&mut day, &mut desk);
         *log.beat.lock().unwrap() = None;

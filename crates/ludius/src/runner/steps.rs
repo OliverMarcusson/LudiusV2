@@ -270,7 +270,10 @@ impl Runner<'_> {
                     return Ok((true, step - 1, String::new()));
                 }
             }
-            if !recovering && decision.off_track >= OFF_TRACK_THRESHOLD && off_track_seen.insert(here.clone()) {
+            // A choice that recovery would offer anyway (a safe dialog button, Esc) is the way out: take it rather than
+            // re-deciding in recovery (warp 2026-12-28: aberg picked "Start without your data" 12 times, never clicked).
+            let escapes = || recovery_options(&v).iter().any(|o| ident(o) == ident(&chosen));
+            if !recovering && decision.off_track >= OFF_TRACK_THRESHOLD && !escapes() && off_track_seen.insert(here.clone()) {
                 recovering = true;
                 last_result = "screen looked unrelated to the goal".into();
                 self.log_step(task, name, &snap, &chosen, &decision, "off_track -> recovery", step, 0, &options, None, code_done, image)?;
@@ -307,7 +310,10 @@ impl Runner<'_> {
             let after = fingerprint(&snap);
             let (changed, revisit) = (after != here, seen.contains(&after));
             seen.insert(after);
-            committed = outside && changed && refused.is_none() && commits(&chosen, sg) && closed(front, &snap);
+            // A guarded key (require held when pressed) that changed the screen also commits: Enter in a chat box sends and
+            // empties it, so waiting on the require again deadlocks (warp 2026-12-29: lnord's DM to Bram Meijer).
+            let guarded_commit = guarded && changed && guarded_key(&chosen, sg);
+            committed = outside && changed && refused.is_none() && (commits(&chosen, sg) && closed(front, &snap) || guarded_commit);
             if chosen.kind == "type" {
                 asked = None; // typed text may not show in the element tree, so the same fingerprint can be a new answer
                 typed_ok = refused.is_none() && typed_landed(&snap, &chosen, sg);
@@ -410,6 +416,11 @@ pub(super) fn commits(o: &Opt, sg: &Subgoal) -> bool {
         "key" => !sg.allow_destructive.is_empty() && sg.keys.contains(&o.keys),
         _ => false,
     }
+}
+
+/// The subgoal's own key on a subgoal whose `require` held when it was pressed (Enter on a filled chat box).
+pub(super) fn guarded_key(o: &Opt, sg: &Subgoal) -> bool {
+    !sg.require.is_empty() && o.kind == "key" && sg.keys.contains(&o.keys)
 }
 
 /// The window that was in front before the action is gone: a "Send to" that opens a submenu is not a commit, an OK that

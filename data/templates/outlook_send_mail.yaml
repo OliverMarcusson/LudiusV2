@@ -7,7 +7,9 @@ example: {to: "mvellinga@${MAIL_DOMAIN}", to_name: Marcus Vellinga, subject: lun
 variants:
   - [open_outlook, new_message_ribbon, fill_to, fill_subject, write_body, send_button]
   - [open_outlook, new_message_shortcut, fill_to, fill_subject, write_body, send_button]
-weights: [1, 0.1]
+  - [open_outlook, new_message_ribbon, fill_to_name, fill_subject, write_body, send_button]
+  - [open_outlook, new_message_ribbon, open_address_book, pick_in_address_book, fill_subject, write_body, send_button]
+weights: [1, 0.1, 1, 0.6]
 budget_steps: 40
 budget_minutes: 8
 on_abandon: close_without_saving
@@ -30,6 +32,19 @@ subgoals:
     goal: "Type {to} into the To field of the new mail"
     text: to
     done: {ask: "In the new Outlook mail, does the To field contain {to} (or {to_name}) as the only To recipient?"}
+  fill_to_name:
+    goal: "Type {to_name} into the To field, then press Ctrl+K (Check Names) so Outlook resolves the name from the address book; if Outlook lists several matches, pick {to_name}"
+    text: to_name
+    keys: [Ctrl+K]
+    done: {ask: "In the new Outlook mail, is {to_name} the only To recipient, resolved (underlined) to a person from the address book?"}
+  open_address_book:
+    goal: "Click the To button left of the To field to open the address book"
+    done: {window: {process: outlook.exe, title: "^Select Names"}}
+  pick_in_address_book:
+    goal: "In Select Names, type {to_name} into the Search box, select {to_name} in the list, click To -> and then OK"
+    text: to_name
+    steps: 10
+    done: {ask: "In the new Outlook mail (not the Select Names dialog), is {to_name} the only To recipient?"}
   fill_subject:
     goal: "Type the subject into the Subject field: {subject}"
     text: subject

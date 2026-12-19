@@ -80,6 +80,13 @@ fn reactor<'r>(who: (&str, &str), narrative: PathBuf, log: &'r GroundTruth, llm:
         send: Box::new(|_, _, _, _, _, _, _| false),
         inbox: Box::new(|_| None),
         say: Box::new(|_, _, _, _| None),
+        personas: Some([who.1.to_string()].into()),
+        clock: Clock::Compressed,
+        now: Box::new(|| 0),
+        due: HashMap::new(),
+        decide: None,
+        map: Box::new(|_| anyhow::bail!("no map")),
+        ask: Box::new(|_| anyhow::bail!("no ask")),
     }
 }
 
@@ -374,8 +381,8 @@ fn manager_answers_a_mail_from_their_report_once() {
             let Some(y) = yes else { anyhow::bail!("down") };
             Ok(Answers { answers: json!({"reply": {"type": "noul", "noul": y}}), cost: None })
         }));
-        r.react_manager(day).unwrap();
-        r.react_manager(day).unwrap();
+        r.respond_mail(day, true).unwrap();
+        r.respond_mail(day, true).unwrap();
         let want = match yes {
             Some(0.9) => vec![format!("fdevries@{dom} aberg@{dom} Re: first today <re.d@x>"), format!("fdevries@{dom} aberg@{dom} Re: dock list <re.b@x>")],
             _ => vec![],
@@ -419,13 +426,160 @@ fn manager_answers_report_chat_once() {
             let Some(y) = yes else { anyhow::bail!("down") };
             Ok(Answers { answers: json!({"reply": {"type": "noul", "noul": y}}), cost: None })
         }));
-        r.react_manager_chat(day).unwrap();
-        r.react_manager_chat(day).unwrap();
+        r.respond_chat(day, true).unwrap();
+        r.respond_chat(day, true).unwrap();
         let want = if yes == Some(0.9) { vec![format!("fdevries aberg {}", today + 5_000)] } else { vec![] };
         assert_eq!(*said.borrow(), want, "{yes:?}");
         let recs = records(&log);
         let decided: Vec<_> = recs.iter().filter(|r| r["final"] == json!(true)).map(|r| r["posts"].clone()).collect();
         let want = if yes.is_some() { vec![json!(["p1", "p2"])] } else { vec![] };
         assert_eq!(decided, want, "{yes:?} {recs:?}");
+    }
+    // a warp: the guest day is weeks after the host-time posts; the day log's day_start (host clock) bounds them
+    let dir = tmp("mchatwarp");
+    let narrative = world(&dir, &[("aberg", "Anna Berg"), ("fdevries", "Femke de Vries")], &[]);
+    let mut n: Narrative = crate::tasks::load_yaml(&narrative).unwrap();
+    n.people[0].manager = "fdevries".into();
+    std::fs::write(&narrative, serde_yaml::to_string(&n).unwrap()).unwrap();
+    let log = GroundTruth::open(&dir.join("day.jsonl")).unwrap();
+    log.write(json!({"event": "day_start", "host_ms": today - 60_000})).unwrap();
+    let mut r = reactor(("Anna Berg", "aberg"), narrative, &log, &Shared::default());
+    let unread = vec![post("w1", "aberg", today, ""), post("before", "aberg", today - 120_000, "")];
+    r.poll = Box::new(move |u| (u == "fdevries").then(|| unread.clone()));
+    let said = Rc::new(RefCell::new(vec![]));
+    let s = said.clone();
+    r.say = Box::new(move |user, other, _, since| {
+        s.borrow_mut().push(format!("{user} {other} {since}"));
+        Some(true)
+    });
+    r.decider = Some(Box::new(|_, _| Ok(Answers { answers: json!({"reply": {"type": "noul", "noul": 0.9}}), cost: None })));
+    r.respond_chat("2026-11-30", true).unwrap();
+    assert_eq!(*said.borrow(), vec![format!("fdevries aberg {today}")]);
+}
+
+#[test]
+fn responder_delay_follows_the_day_pacing() {
+    use super::manager::{delay_ms, guest_ms};
+    assert_eq!(guest_ms(Clock::Realtime, 10.0), 600_000);
+    assert_eq!(guest_ms(Clock::Compressed, 10.0), 10_000);
+    assert_eq!(guest_ms(Clock::TimeJump, 10.0), 10_000);
+    for key in ["a/b/<1@x>", "a/b/<2@x>", "a/b/p9"] {
+        let (chat, mail) = (delay_ms(Clock::Realtime, true, false, key), delay_ms(Clock::Realtime, false, false, key));
+        assert!((180_000..=1_200_000).contains(&chat) && (1_200_000..=7_200_000).contains(&mail), "{chat} {mail}");
+        assert_eq!(delay_ms(Clock::Realtime, true, false, key), chat, "seeded");
+        assert!((delay_ms(Clock::Compressed, false, false, key) * 60 - mail).abs() <= 30, "1 guest minute is 1 s in a warp");
+        assert!((delay_ms(Clock::Realtime, false, true, key) - (mail as f64 * 1.5).round() as i64).abs() <= 1, "a peer is 1.5x slower");
+    }
+}
+
+/// A narrative where aberg reports to fdevries and lnord is a peer with a mailbox.
+fn office(dir: &std::path::Path) -> PathBuf {
+    let narrative = world(dir, &[("aberg", "Anna Berg"), ("fdevries", "Femke de Vries"), ("lnord", "Lars Nord")], &[]);
+    let mut n: Narrative = crate::tasks::load_yaml(&narrative).unwrap();
+    n.people[0].manager = "fdevries".into();
+    n.accounts = vec!["aberg".into(), "fdevries".into(), "lnord".into()];
+    std::fs::write(&narrative, serde_yaml::to_string(&n).unwrap()).unwrap();
+    narrative
+}
+
+fn mail_from_anna(subject: &str, msgid: &str, at: i64) -> crate::mail::Message {
+    crate::mail::Message {
+        sender: format!("aberg@{}", crate::mail::domain()),
+        subject: subject.into(),
+        msgid: msgid.into(),
+        delivery_ms: at,
+        cls: "IPM.Note".into(),
+        body: "Can you check the dock list?".into(),
+        ..Default::default()
+    }
+}
+
+fn yes<'r>() -> Ask<'r> {
+    Box::new(|_, _| Ok(Answers { answers: json!({"reply": {"type": "noul", "noul": 0.9}}), cost: None }))
+}
+
+#[test]
+fn manager_mail_reply_waits_for_its_due_time() {
+    let day = "2026-11-02";
+    let t0 = chrono::NaiveDate::parse_from_str(day, "%Y-%m-%d").unwrap().and_hms_opt(9, 0, 0).unwrap().and_utc().timestamp_millis();
+    let dir = tmp("due");
+    let log = GroundTruth::open(&dir.join("day.jsonl")).unwrap();
+    let mut r = reactor(("Anna Berg", "aberg"), office(&dir), &log, &Shared::default());
+    let box_ = vec![mail_from_anna("dock list", "<d@x>", t0)];
+    r.inbox = Box::new(move |u| (u == "fdevries").then(|| box_.clone()));
+    let sent = Rc::new(RefCell::new(vec![]));
+    let s = sent.clone();
+    r.send = Box::new(move |from, _, _, _, _, _, _| {
+        s.borrow_mut().push(from.to_string());
+        true
+    });
+    r.decider = Some(yes());
+    let now = Rc::new(std::cell::Cell::new(t0));
+    let n = now.clone();
+    r.now = Box::new(move || n.get());
+    let wait = super::manager::delay_ms(Clock::Compressed, false, false, "aberg/fdevries/<d@x>");
+    r.respond_mail(day, false).unwrap();
+    now.set(t0 + wait - 1);
+    r.respond_mail(day, false).unwrap();
+    assert!(sent.borrow().is_empty() && records(&log).is_empty(), "{:?}", records(&log));
+    now.set(t0 + wait);
+    r.respond_mail(day, false).unwrap();
+    assert_eq!(*sent.borrow(), [format!("fdevries@{}", crate::mail::domain())]);
+    assert_eq!(records(&log)[0]["due_ms"], json!(t0 + wait));
+}
+
+#[test]
+fn a_peer_answers_mail_and_chat_a_persona_never_server_side() {
+    let dom = crate::mail::domain();
+    let day = "2026-11-02";
+    let t0 = chrono::NaiveDate::parse_from_str(day, "%Y-%m-%d").unwrap().and_hms_opt(9, 0, 0).unwrap().and_utc().timestamp_millis();
+    for lnord_has_vm in [false, true] {
+        let dir = tmp(&format!("peer{lnord_has_vm}"));
+        let log = GroundTruth::open(&dir.join("day.jsonl")).unwrap();
+        // Anna wrote to Lars today (mail and chat)
+        log.write(json!({"event": "item_end", "params": {"to": format!("lnord@{dom}"), "subject": "dock list"}, "status": "done"})).unwrap();
+        let mut r = reactor(("Anna Berg", "aberg"), office(&dir), &log, &Shared::default());
+        if lnord_has_vm {
+            r.personas = Some(["aberg".to_string(), "lnord".to_string()].into());
+        }
+        let polled = Rc::new(RefCell::new(vec![]));
+        let (p1, p2) = (polled.clone(), polled.clone());
+        let box_ = vec![mail_from_anna("dock list", "<p@x>", t0)];
+        r.inbox = Box::new(move |u| {
+            p1.borrow_mut().push(format!("mail {u}"));
+            Some(if u == "lnord" { box_.clone() } else { vec![] })
+        });
+        r.poll = Box::new(move |u| {
+            p2.borrow_mut().push(format!("chat {u}"));
+            Some(if u == "lnord" { vec![post("c1", "aberg", "can you check the dock list?", t0, "")] } else { vec![] })
+        });
+        let out = Rc::new(RefCell::new(vec![]));
+        let (o1, o2, o3) = (out.clone(), out.clone(), out.clone());
+        r.send = Box::new(move |from, _, to, _, subject, _, _| {
+            o1.borrow_mut().push(format!("mail {from} {to} {subject}"));
+            true
+        });
+        r.say = Box::new(move |user, other, _, _| {
+            o2.borrow_mut().push(format!("chat {user} {other}"));
+            Some(true)
+        });
+        r.draft = Box::new(move |_, user| {
+            o3.borrow_mut().push(format!("prompt peer={}", user.contains("is your colleague (a peer")));
+            Ok("Sure Anna, I will look at it today.".into())
+        });
+        r.decider = Some(yes());
+        r.respond_mail(day, true).unwrap();
+        r.respond_chat(day, true).unwrap();
+        let got = out.borrow().clone();
+        if lnord_has_vm {
+            assert!(got.is_empty(), "{got:?}");
+            assert!(!polled.borrow().iter().any(|p| p.ends_with("lnord")), "{:?}", polled.borrow());
+        } else {
+            assert_eq!(got, ["prompt peer=true".to_string(), format!("mail lnord@{dom} aberg@{dom} Re: dock list"), "prompt peer=true".into(), "chat lnord aberg".into()]);
+            let recs = records(&log);
+            assert!(recs.iter().filter(|r| r["responder"] == "lnord").all(|r| r["peer"] == json!(true)));
+        }
+        // the manager was polled either way (no mail from Anna there)
+        assert!(polled.borrow().contains(&"mail fdevries".to_string()));
     }
 }

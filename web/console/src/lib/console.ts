@@ -26,7 +26,9 @@ export interface Company {
 export interface Catalog {
   company: Company | null
   people: Person[] | null
-  index: { date: string; user: string; source: "plans" | "days" }[]
+  /** Desktop user -> VM name; company activation reuses desktops, so it need not be `ludius-<user>`. */
+  desktops?: Record<string, string>
+  index:{ date: string; user: string; source: "plans" | "days" }[]
   sources: { narrative: string; people: string; plans: string; days: string }
   latest:
     | {
@@ -171,7 +173,9 @@ function parseTemplates(value: unknown): Template[] {
   return value as Template[]
 }
 export type ClockPacing = "compressed" | "realtime"
+export type RunMode = "warp" | "live" | "production"
 export interface RunStartOptions {
+  mode: RunMode
   warp: boolean
   clock: ClockPacing
   start?: string
@@ -183,17 +187,22 @@ export interface RunStartOptions {
   escalate: boolean
   decisionCap?: number | null
   llmCap?: number | null
+  planAt?: string
+  dayAt?: string
+  timezone?: string
+  today?: boolean
 }
 export interface RunControl {
   enabled: boolean
   mode: string
   active: boolean
-  kind: "warp" | "live" | "unwarp" | null
+  kind: RunMode | "unwarp" | null
   stopping: boolean
   startedAt: number | null
   endedAt: number | null
   exitCode: number | null
   params: {
+    mode?: RunMode
     warp?: boolean
     clock?: ClockPacing
     start?: string
@@ -205,6 +214,10 @@ export interface RunControl {
     escalate?: boolean
     decisionCap?: number | null
     llmCap?: number | null
+    planAt?: string | null
+    dayAt?: string | null
+    timezone?: string | null
+    today?: boolean
   } | null
   error: string | null
   today: string
@@ -217,7 +230,7 @@ function parseRunControl(value: unknown): RunControl {
     throw new Error("Malformed run control")
   return r as unknown as RunControl
 }
-async function postControl(path: string, body?: unknown): Promise<RunControl> {
+export async function postJson<T>(path: string, body: unknown, parse: (data: unknown) => T): Promise<T> {
   const response = await fetch(path, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -235,8 +248,9 @@ async function postControl(path: string, body?: unknown): Promise<RunControl> {
     const detail = typeof p?.detail === "string" ? p.detail : typeof p?.error === "string" ? p.error : text || `HTTP ${response.status}`
     throw new Error(detail)
   }
-  return parseRunControl(parsed)
+  return parse(parsed)
 }
+const postControl = (path: string, body?: unknown) => postJson(path, body, parseRunControl)
 export const startRun = (options: RunStartOptions) =>
   postControl("/api/runs/start", options)
 export const stopRun = () => postControl("/api/runs/stop")
@@ -322,3 +336,107 @@ export function currentRun(events: DayEvent[] | null): DayEvent[] | null {
   const start = events?.findLastIndex((e) => e.event === "day_start") ?? -1
   return events?.slice(Math.max(0, start)) ?? null
 }
+
+export interface CompanySummary {
+  slug: string
+  company: string
+  city: string
+  industry: string
+  staff: number
+  logo: string | null
+  created: string
+  active: boolean
+}
+export interface CompanyStaff {
+  user: string
+  name: string
+  role: string
+  department: string
+  hours?: unknown
+  style?: string
+  tz?: string
+}
+export interface CompanyDetail {
+  meta: {
+    slug: string
+    created: string
+    model?: string
+    brief?: Record<string, unknown>
+  }
+  narrative: {
+    company: string
+    city: string
+    summary: string
+    projects: string[]
+    people: { user: string; name: string; role: string; department: string; manager?: string }[]
+    events: { date: string; what: string }[]
+  }
+  staff: CompanyStaff[]
+  active: boolean
+  history: string[]
+  images: CompanyImages
+}
+/** The logo and portrait URLs that exist; `missing` lists the files (company.logo, <user>.image) still to generate. */
+export interface CompanyImages {
+  logo: string | null
+  portraits: Record<string, string>
+  missing: string[]
+}
+export type CompanyJobKind = "new" | "staff" | "images" | "activate" | "remove"
+export interface CompanyJob {
+  enabled: boolean
+  active: boolean
+  kind: CompanyJobKind | null
+  slug: string | null
+  startedAt: number | null
+  endedAt: number | null
+  exitCode: number | null
+  error: string | null
+  result: Record<string, unknown> | null
+  logs: string[]
+}
+function parseCompanies(value: unknown): CompanySummary[] {
+  if (!Array.isArray(value) || !value.every((c) => strings(object(c), ["slug", "company"]))) throw new Error("Malformed company list")
+  return value as CompanySummary[]
+}
+function parseCompany(value: unknown): CompanyDetail {
+  const r = object(value)
+  const n = object(r.narrative)
+  if (!strings(object(r.meta), ["slug"]) || !strings(n, ["company"]) || !Array.isArray(r.staff) || !Array.isArray(r.history))
+    throw new Error("Malformed company")
+  if (!r.staff.every((p) => strings(object(p), ["user", "name"])) || !Array.isArray(n.people)) throw new Error("Malformed company staff")
+  n.projects ??= []
+  n.events ??= []
+  r.images ??= { logo: null, portraits: {}, missing: [] }
+  return r as unknown as CompanyDetail
+}
+function parseCompanyJob(value: unknown): CompanyJob {
+  const r = object(value)
+  if (typeof r.enabled !== "boolean" || typeof r.active !== "boolean" || !Array.isArray(r.logs))
+    throw new Error("Malformed company job")
+  return r as unknown as CompanyJob
+}
+export const useCompanies = () => usePolled("/api/companies", parseCompanies, 5000)
+export const useCompanyJob = () => usePolled("/api/companies/job", parseCompanyJob, 1500)
+export const useCompany = (slug: string) =>
+  usePolled(`/api/companies/${encodeURIComponent(slug)}`, parseCompany, 5000)
+export const companyLink = (slug: string) => `#/companies/${encodeURIComponent(slug)}`
+export interface NewCompanyOptions {
+  name?: string
+  industry?: string
+  city?: string
+  country?: string
+  size?: number
+  departments?: string[]
+  notes?: string
+  seed?: number
+}
+const postCompany = (path: string, body: unknown) => postJson(path, body, parseCompanyJob)
+export const generateCompany = (options: NewCompanyOptions) => postCompany("/api/companies/new", options)
+export const addCompanyStaff = (slug: string, count: number, roles?: string) =>
+  postCompany(`/api/companies/${encodeURIComponent(slug)}/staff`, { count, roles })
+export const generateCompanyImages = (slug: string, all = false) =>
+  postCompany(`/api/companies/${encodeURIComponent(slug)}/images`, { all })
+export const activateCompany = (slug: string, users: string[]) =>
+  postCompany(`/api/companies/${encodeURIComponent(slug)}/activate`, { users })
+export const removeCompany = (slug: string) => postCompany(`/api/companies/${encodeURIComponent(slug)}/remove`, {})

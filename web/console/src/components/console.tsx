@@ -17,7 +17,9 @@ import LiveMonitor from "@/App";
 import { CompanyLogo, LogoButton, Portrait, PortraitButton, PortraitStatus } from "./portraits";
 import { ThemeButton } from "./theme";
 import { Tasks } from "./tasks";
-import { HeaderRunControl, RunControls } from "./run-controls";
+import { Companies } from "./companies";
+import { Infra } from "./infra";
+import { HeaderRunControl, RunManager } from "./run-controls";
 import {
   type Catalog,
   type Daybook,
@@ -125,10 +127,13 @@ function rise(i: number) {
 const TABS = [
   { key: "overview", label: "Overview" },
   { key: "status", label: "Status" },
+  { key: "runs", label: "Runs" },
+  { key: "companies", label: "Companies" },
   { key: "company", label: "Company" },
   { key: "people", label: "People" },
   { key: "daybook", label: "Daybook" },
   { key: "tasks", label: "Tasks" },
+  { key: "infra", label: "Infra" },
 ];
 
 export default function Console() {
@@ -137,7 +142,7 @@ export default function Console() {
   const catalog = state.data;
   const view = route[0] || "overview";
   const active = view === "vm" ? "overview" : view;
-  const pageKey = active === "people" ? `people/${route[1] ?? ""}` : active;
+  const pageKey = active === "people" || active === "companies" ? `${active}/${route[1] ?? ""}` : active;
   return (
     <MotionConfig reducedMotion="user">
       <div className="flex min-h-svh flex-col">
@@ -234,12 +239,18 @@ export default function Console() {
                   <LiveMonitor catalog={catalog} />
                 ) : view === "status" ? (
                   <Status catalog={catalog} />
+                ) : view === "runs" ? (
+                  <RunManager catalog={catalog} />
+                ) : view === "companies" ? (
+                  <Companies catalog={catalog} slug={route[1]} />
                 ) : view === "company" ? (
                   <Company catalog={catalog} />
                 ) : view === "people" ? (
                   <People catalog={catalog} user={route[1]} />
                 ) : view === "tasks" ? (
                   <Tasks />
+                ) : view === "infra" ? (
+                  <Infra />
                 ) : view === "daybook" ? (
                   <DaybookPicker
                     catalog={catalog}
@@ -326,15 +337,17 @@ function Status({ catalog }: { catalog: Catalog | null }) {
     return (
       <div className="space-y-8">
         <PageHeading title="Status">
-          Start a simulated warp run below or from the CLI with ludius range warp.
+          No run is active. Start one from{" "}
+          <a className="link" href="#/runs">
+            Runs
+          </a>{" "}
+          or from the CLI with ludius range warp.
         </PageHeading>
-        <RunControls catalog={catalog} runPhase={run.phase} />
         {run.ops && <Ops ops={run.ops} />}
       </div>
     );
   return (
     <div className="space-y-10">
-      <RunControls catalog={catalog} runPhase={run.phase} />
       <header className="flex flex-wrap items-end justify-between gap-8">
         <div>
           <p className="text-sm text-muted-foreground tabular-nums">

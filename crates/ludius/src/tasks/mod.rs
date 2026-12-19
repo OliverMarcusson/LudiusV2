@@ -51,6 +51,8 @@ pub struct Task {
     pub inst: TaskInstance,
     pub owner: String,
     pub started_ms: i64,
+    /// Host clock at task start, for add-ons that run on the host at real time (chat) while range clocks are warped.
+    pub host_started_ms: i64,
     pub tz: String,
     pub variant: usize,
     pub subgoal_names: Vec<String>,
@@ -164,6 +166,7 @@ impl Task {
             inst,
             owner: String::new(),
             started_ms: 0,
+            host_started_ms: 0,
             tz: d_tz(),
             variant: idx,
             subgoal_names,

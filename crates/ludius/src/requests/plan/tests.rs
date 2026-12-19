@@ -164,3 +164,45 @@ fn persona_maps_a_request_fail_closed() {
     let read = read_first(&items[0], Some(&[m]), &ts, &[own("09:25", "x", "y")]).unwrap();
     assert_eq!((read.at.as_str(), read.params["subject"].as_str()), ("09:24", "lund accruals note"));
 }
+
+#[test]
+fn live_request_shares_the_budget_and_is_never_mapped_twice() {
+    let (w, ts) = setup("live");
+    let (sent, policy) = (Sent::default(), Policy::default());
+    let n = story();
+    let boss = n.people[0].clone();
+    let anna = [personas()[0].clone()];
+    let send = |a: &str, b: &str, c: &str, d: &str, e: &str, f: &str, g: &str| {
+        sent.borrow_mut().push([a, b, c, d, e, f, g].map(String::from).to_vec());
+        true
+    };
+    let asked = RefCell::new(0);
+    let live = |date: NaiveDate, a: Value| {
+        let inbox = BTreeMap::from([("aberg".to_string(), Some(vec![]))]);
+        let mut llm = |_: &str| {
+            *asked.borrow_mut() += 1;
+            Ok(asks(vec![a.clone()]))
+        };
+        ensure_as("-live-aberg", &mut llm, &send, &w, &n, &BTreeMap::new(), &anna, &ts, &policy, date, &boss, &inbox).unwrap()
+    };
+    // the nightly request went out today: the live one asks nothing (one request per report a day)
+    run(&w, &ts, Some(asks(vec![ask()])), thu(), vec![], &policy, &sent);
+    let other = json!({"to": "aberg", "task": "notepad_write_note", "subject": "dock list note", "body": "Hi Anna,\ncan you note the dock list with the totals today?\nThanks, Marcus", "include": ["totals"]});
+    let day = live(thu(), other.clone());
+    assert!(day.requests.is_empty() && *asked.borrow() == 0, "{:?}", day.rejects);
+    assert_eq!(sent.borrow().len(), 1);
+    // a quiet nightly plan, then the live request goes out under its own file
+    let fri = thu() + Duration::days(1);
+    assert!(run(&w, &ts, Some(asks(vec![])), fri, vec![], &policy, &sent).requests.is_empty());
+    let day = live(fri, other);
+    assert_eq!(day.requests.iter().map(|r| r.status.as_deref()).collect::<Vec<_>>(), [Some("sent")]);
+    assert!(dir(&w.root).join("2026-10-30-mvellinga-live-aberg.yaml").exists());
+    assert_eq!(find(&day.requests[0].msgid, &w.root).unwrap().unwrap().subject, "dock list note");
+    // pending (nightly mapping) offers it until the run-time mapping remembers it
+    let msgid = day.requests[0].msgid.clone();
+    let at = fri.and_hms_opt(11, 0, 0).unwrap().and_utc().timestamp_millis();
+    let m = Message { sender: addr("mvellinga"), cls: "IPM.Note".into(), subject: "dock list note".into(), msgid: msgid.clone(), delivery_ms: at, ..Default::default() };
+    assert_eq!(pending(&w, "aberg", &boss, Some(std::slice::from_ref(&m)), &policy, fri).unwrap().len(), 1);
+    remember(&w.root, "aberg", &msgid, "mapped at run time").unwrap();
+    assert!(pending(&w, "aberg", &boss, Some(&[m]), &policy, fri + Duration::days(1)).unwrap().is_empty());
+}

@@ -230,6 +230,11 @@ fn a_commit_is_an_allowlisted_click_or_the_subgoals_key() {
     assert!(steps::closed(Some(7), &snap(&[3])), "the dialog in front closed");
     assert!(!steps::closed(Some(7), &snap(&[7, 9])), "Send to opened a submenu, Explorer still there");
     assert!(!steps::closed(Some(7), &snap(&[])), "unreadable is not closed");
+    let chat = crate::tasks::load_template(&data.join("templates/chat_direct_message.yaml")).unwrap();
+    let (send_dm, write_dm) = (&chat.subgoals["send_message"], &chat.subgoals["write_message"]);
+    assert!(steps::guarded_key(&key("Enter"), send_dm), "Enter on the guarded chat box commits; the box empties after");
+    assert!(!steps::guarded_key(&key("Esc"), send_dm));
+    assert!(!steps::guarded_key(&key("Enter"), write_dm), "no require, no guarded commit");
 }
 
 #[test]
@@ -322,6 +327,7 @@ fn off_track_recovery_dismisses_unexpected_popup_and_detour_acts_before_done_ask
     }
 
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    unsafe { std::env::set_var("LUDIUS_DATA", root.join("data")) }; // template validation reads policy from here
     let tpl = crate::tasks::load_template(&root.join("data/templates/edge_web_lookup.yaml")).unwrap();
     let inst = crate::tasks::TaskInstance { template: tpl.task.clone(), params: tpl.example.clone(), variant: Some(0), ..Default::default() };
     let popup_snap = Snapshot {
@@ -335,7 +341,7 @@ fn off_track_recovery_dismisses_unexpected_popup_and_detour_acts_before_done_ask
         ..Default::default()
     };
 
-    // 1. off_track=0.90 enters recovery, which now exposes the safe popup button and clicks it (1 click!).
+    // 1. off_track=0.90 but the choice is the safe popup button itself: click it at once, no recovery detour.
     let (agent, gt_log) = (Fake::default(), log());
     *agent.snapshot.borrow_mut() = Some(popup_snap.clone());
     let mut task = Task::new(tpl.clone(), inst.clone(), &mut StdRng::seed_from_u64(0)).unwrap();
@@ -344,9 +350,29 @@ fn off_track_recovery_dismisses_unexpected_popup_and_detour_acts_before_done_ask
     let decider = PopupDecider;
     let mut r = Runner::new(&agent, &decider, persona(), &gt_log, Clock::Compressed, Policy::default(), Some(1), None, None);
     let (ok, steps, why) = r.subgoal_steps(&mut task, "open_page", &sg, 4, Instant::now(), false, None).unwrap();
-    assert!(ok, "expected recovery to click 'Start without your data', got {why}");
-    assert_eq!(agent.clicks.get(), 1, "must click the popup dismiss button during recovery");
-    assert_eq!(steps, 2, "step 1 off_track -> recovery, step 2 clicks popup button");
+    assert!(ok, "expected to click 'Start without your data', got {why}");
+    assert_eq!(agent.clicks.get(), 1, "must click the popup dismiss button");
+    assert_eq!(steps, 1, "an off_track choice that is itself a way out is taken directly");
+
+    // 1b. off_track with a choice recovery would not offer (a link) still diverts; recovery clicks the button.
+    struct LinkDecider;
+    impl Decider for LinkDecider {
+        fn decide(&self, s: &Value, opts: &Options, progress: bool, img: Option<&[u8]>) -> Result<Decision> {
+            match opts.iter().find(|(_, t)| t.contains("Office")) {
+                Some((k, _)) if progress => Ok(Decision { choice: k.clone(), confidence: 0.8, off_track: 0.90, ..Default::default() }),
+                _ => PopupDecider.decide(s, opts, progress, img),
+            }
+        }
+    }
+    let mut link_snap = popup_snap.clone();
+    link_snap.elements.push(Element { id: 380, key: "k3".into(), role: "hyperlink".into(), name: "Office".into(), enabled: true, window: 0, bounds: Some(Rect { x: 100, y: 100, width: 80, height: 20 }), ..Default::default() });
+    let (agent3, gt_log3) = (Fake::default(), log());
+    *agent3.snapshot.borrow_mut() = Some(link_snap);
+    let mut task3 = Task::new(tpl.clone(), inst.clone(), &mut StdRng::seed_from_u64(0)).unwrap();
+    let mut r3 = Runner::new(&agent3, &LinkDecider, persona(), &gt_log3, Clock::Compressed, Policy::default(), Some(1), None, None);
+    let (ok3, steps3, why3) = r3.subgoal_steps(&mut task3, "open_page", &sg, 4, Instant::now(), false, None).unwrap();
+    assert!(ok3, "expected recovery to click 'Start without your data', got {why3}");
+    assert_eq!((steps3, agent3.clicks.get()), (2, 1), "step 1 off_track -> recovery, step 2 clicks popup button");
 
     // 2. An LLM detour must never exit at step 0 on a false-positive done.ask before taking an action.
     let (agent2, gt_log2) = (Fake::default(), log());

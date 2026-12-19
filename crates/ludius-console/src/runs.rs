@@ -1,4 +1,4 @@
-//! Opt-in run control API for ludius-console: start/stop warp or live runs and unwarp clocks.
+//! Opt-in run control API for ludius-console: start/stop warp, live or production runs and unwarp clocks.
 //! Disabled by default (read-only console) unless `CONSOLE_RUN_SCRIPT` or `CONSOLE_RUN_CONTROL=1` is set.
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
@@ -16,18 +16,23 @@ use std::sync::{Arc, LazyLock, Mutex};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
 
-use crate::{App, now_ms, origin_ok, problem};
+use crate::{App, companies, now_ms, origin_ok, problem};
 
 const LOG_LIMIT: usize = 120;
 
 static USER_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[a-z0-9_]{1,32}$").unwrap());
+static HHMM_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^([01][0-9]|2[0-3]):[0-5][0-9]$").unwrap());
+// IANA zone shape only; `ludius range up` parses the zone itself.
+static TZ_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[A-Za-z][A-Za-z0-9_+-]*(/[A-Za-z0-9_+-]+){0,2}$").unwrap());
 
 #[derive(Clone, Debug)]
 pub enum RunnerMode {
     Disabled,
-    /// Custom launcher script: `<script> start --mode warp|live --clock compressed|realtime --start YYYY-MM-DD --days N --users a,b` / `<script> unwarp`.
+    /// Custom launcher script: `<script> start --mode warp|live --clock compressed|realtime --start YYYY-MM-DD --days N --users a,b`,
+    /// `<script> start --mode production --clock realtime --plan-at HH:MM --day-at HH:MM --timezone TZ [--today] --users a,b` / `<script> unwarp`.
     Script(PathBuf),
-    /// Standard Proxmox range: `<ludius> range warp ...` or `<ludius> range up --today ...` / `<ludius> range unwarp`.
+    /// Standard Proxmox range: `<ludius> range warp ...`, `<ludius> range up --today ...` (live) or
+    /// `<ludius> range up --managed ...` (production) / `<ludius> range unwarp`.
     RangeWarp(PathBuf),
 }
 
@@ -44,13 +49,7 @@ impl RunnerMode {
         if !enabled {
             return Ok(Self::Disabled);
         }
-        let bin = std::env::var("LUDIUS_BIN")
-            .ok()
-            .filter(|v| !v.trim().is_empty())
-            .map(PathBuf::from)
-            .or_else(|| std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.join("ludius"))))
-            .unwrap_or_else(|| PathBuf::from("ludius"));
-        Ok(Self::RangeWarp(bin))
+        Ok(Self::RangeWarp(default_bin()))
     }
 
     pub fn enabled(&self) -> bool {
@@ -66,11 +65,21 @@ impl RunnerMode {
     }
 }
 
+/// `LUDIUS_BIN`, else the `ludius` next to this executable.
+fn default_bin() -> PathBuf {
+    std::env::var("LUDIUS_BIN")
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+        .map(PathBuf::from)
+        .or_else(|| std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.join("ludius"))))
+        .unwrap_or_else(|| PathBuf::from("ludius"))
+}
+
 #[derive(Default)]
 struct RunState {
     /// Active managed subprocess PID (also its process group leader on Unix).
     pid: Option<u32>,
-    kind: String, // "warp" | "live" | "unwarp" | ""
+    kind: String, // "warp" | "live" | "production" | "unwarp" | ""
     stopping: bool,
     started_at: Option<i64>,
     ended_at: Option<i64>,
@@ -84,15 +93,63 @@ struct RunState {
 pub struct Controller {
     mode: RunnerMode,
     state: Arc<Mutex<RunState>>,
+    /// The console's single company job (catalogue changes). Locked only while holding `state`, never the reverse.
+    pub company: companies::Jobs,
+    /// The console's single infra job (lab desktops, VMs, add-ons). Same lock order as `company`.
+    pub infra: crate::infra::Jobs,
 }
 
 impl Controller {
     pub fn new(mode: RunnerMode) -> Self {
-        Self { mode, state: Arc::new(Mutex::new(RunState::default())) }
+        Self {
+            mode,
+            state: Arc::new(Mutex::new(RunState::default())),
+            company: companies::Jobs::default(),
+            infra: crate::infra::Jobs::default(),
+        }
     }
 
     pub fn enabled(&self) -> bool {
         self.mode.enabled()
+    }
+
+    /// The `ludius` binary the company CLI runs from (the run script mode has none of its own).
+    pub fn ludius_bin(&self) -> PathBuf {
+        match &self.mode {
+            RunnerMode::RangeWarp(bin) => bin.clone(),
+            _ => default_bin(),
+        }
+    }
+
+    /// Claims the company job slot. Never beside another company job or a run starting; `idle_range` jobs
+    /// (activate, remove) also need no console run active.
+    pub fn begin_company_job(&self, idle_range: bool) -> Result<(), String> {
+        let st = self.state.lock().unwrap();
+        if idle_range && st.pid.is_some() {
+            return Err("A run is active: stop it before activating or removing a company".into());
+        }
+        if self.infra.is_active() {
+            return Err("An infra job is in progress: wait for it to finish".into());
+        }
+        if !self.company.claim() {
+            return Err("A company job is already in progress".into());
+        }
+        Ok(())
+    }
+
+    /// Claims the infra job slot: the range changes, so no run, run start or company job may be active.
+    pub fn begin_infra_job(&self) -> Result<(), String> {
+        let st = self.state.lock().unwrap();
+        if st.pid.is_some() {
+            return Err("A run is active: stop it before changing the lab".into());
+        }
+        if self.company.is_active() {
+            return Err("A company job is in progress: wait for it to finish".into());
+        }
+        if !self.infra.claim() {
+            return Err("An infra job is already in progress".into());
+        }
+        Ok(())
     }
 
     /// Best-effort graceful stop of any active managed run (used on console shutdown).
@@ -150,7 +207,7 @@ pub fn next_weekday(today: NaiveDate) -> NaiveDate {
     d
 }
 
-fn known_personas(dir: &Path) -> Vec<String> {
+pub fn known_personas(dir: &Path) -> Vec<String> {
     let Ok(rd) = std::fs::read_dir(dir) else { return vec![] };
     let mut users: Vec<String> = rd
         .flatten()
@@ -163,9 +220,12 @@ fn known_personas(dir: &Path) -> Vec<String> {
     users
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StartRequest {
+    /// "warp" | "live" | "production"; absent falls back to `warp` (older clients).
+    #[serde(default)]
+    pub mode: Option<String>,
     #[serde(default = "default_true")]
     pub warp: bool,
     #[serde(default = "default_clock")]
@@ -188,6 +248,27 @@ pub struct StartRequest {
     pub decision_cap: Option<u32>,
     #[serde(default)]
     pub llm_cap: Option<u32>,
+    #[serde(default = "default_plan_at")]
+    pub plan_at: String,
+    #[serde(default = "default_day_at")]
+    pub day_at: String,
+    #[serde(default = "default_timezone")]
+    pub timezone: String,
+    /// Production: also plan and play today instead of waiting for the first scheduled day.
+    #[serde(default)]
+    pub today: bool,
+}
+
+fn default_plan_at() -> String {
+    "22:00".into()
+}
+
+fn default_day_at() -> String {
+    "06:30".into()
+}
+
+fn default_timezone() -> String {
+    "Europe/Stockholm".into()
 }
 
 fn default_true() -> bool {
@@ -209,6 +290,7 @@ fn default_social() -> f64 {
 #[derive(Clone, Debug, PartialEq)]
 pub struct ValidatedRun {
     pub warp: bool,
+    pub production: bool,
     pub clock: String,
     pub date: NaiveDate,
     pub days: usize,
@@ -219,6 +301,22 @@ pub struct ValidatedRun {
     pub escalate: bool,
     pub decision_cap: Option<u32>,
     pub llm_cap: Option<u32>,
+    pub plan_at: String,
+    pub day_at: String,
+    pub timezone: String,
+    pub today: bool,
+}
+
+impl ValidatedRun {
+    pub fn kind(&self) -> &'static str {
+        if self.production {
+            "production"
+        } else if self.warp {
+            "warp"
+        } else {
+            "live"
+        }
+    }
 }
 
 fn format_social(v: f64) -> String {
@@ -228,12 +326,31 @@ fn format_social(v: f64) -> String {
 }
 
 pub fn validate_start(req: &StartRequest, available: &[String], today: NaiveDate) -> Result<ValidatedRun, String> {
+    let mode = match req.mode.as_deref().map(str::trim) {
+        None | Some("") => if req.warp { "warp" } else { "live" },
+        Some(m @ ("warp" | "live" | "production")) => m,
+        Some(m) => return Err(format!("Unknown run mode: {m:?}")),
+    };
+    let (warp, production) = (mode == "warp", mode == "production");
     let clock = req.clock.trim().to_ascii_lowercase();
     if clock != "compressed" && clock != "realtime" {
         return Err("Clock pacing must be compressed or realtime".into());
     }
+    // Spec 7: delivery ranges are always aged in realtime.
+    if production && clock != "realtime" {
+        return Err("Production runs use realtime pacing".into());
+    }
+    let (plan_at, day_at, timezone) = (req.plan_at.trim().to_string(), req.day_at.trim().to_string(), req.timezone.trim().to_string());
+    if production {
+        if !HHMM_RE.is_match(&plan_at) || !HHMM_RE.is_match(&day_at) {
+            return Err("Plan and day start times must be HH:MM".into());
+        }
+        if !TZ_RE.is_match(&timezone) {
+            return Err("Time zone must be an IANA name such as Europe/Stockholm".into());
+        }
+    }
 
-    let (date, days) = if req.warp {
+    let (date, days) = if warp {
         let date = NaiveDate::parse_from_str(req.start.trim(), "%Y-%m-%d").map_err(|_| "Start date must be YYYY-MM-DD".to_string())?;
         if date <= today {
             return Err("Warp is forward only: choose a date after today".into());
@@ -243,7 +360,8 @@ pub fn validate_start(req: &StartRequest, available: &[String], today: NaiveDate
         }
         (date, req.days)
     } else {
-        if !req.start.trim().is_empty() {
+        // Production starts from today's schedule; a start date only means something to warp and live.
+        if !production && !req.start.trim().is_empty() {
             let parsed = NaiveDate::parse_from_str(req.start.trim(), "%Y-%m-%d").map_err(|_| "Start date must be YYYY-MM-DD".to_string())?;
             if parsed != today {
                 return Err("Live (no-warp) mode runs today without jumping clocks".into());
@@ -291,7 +409,8 @@ pub fn validate_start(req: &StartRequest, available: &[String], today: NaiveDate
     }
 
     Ok(ValidatedRun {
-        warp: req.warp,
+        warp,
+        production,
         clock,
         date,
         days,
@@ -302,6 +421,10 @@ pub fn validate_start(req: &StartRequest, available: &[String], today: NaiveDate
         escalate: req.escalate,
         decision_cap: req.decision_cap,
         llm_cap: req.llm_cap,
+        plan_at,
+        day_at,
+        timezone,
+        today: production && req.today,
     })
 }
 
@@ -325,17 +448,35 @@ pub fn build_start_command(mode: &RunnerMode, run: &ValidatedRun, base_calls: (u
     ];
     let n = u32::try_from(run.users.len().max(1)).unwrap_or(1);
     let d = u32::try_from(run.days.max(1)).unwrap_or(1);
+    // Production has no last day, so only the per-persona daily caps apply; a run-wide total would end it.
     if let Some(cap) = run.decision_cap {
         envs.push(("LUDIUS_CAP_PERSONA_DECISION".into(), cap.to_string()));
-        envs.push(("LUDIUS_CAP_DECISION".into(), base_calls.0.saturating_add(cap.saturating_mul(n).saturating_mul(d)).to_string()));
+        if !run.production {
+            envs.push(("LUDIUS_CAP_DECISION".into(), base_calls.0.saturating_add(cap.saturating_mul(n).saturating_mul(d)).to_string()));
+        }
     }
     if let Some(cap) = run.llm_cap {
         envs.push(("LUDIUS_CAP_PERSONA_LLM".into(), cap.to_string()));
-        envs.push(("LUDIUS_CAP_LLM".into(), base_calls.1.saturating_add(cap.saturating_mul(n).saturating_mul(d)).to_string()));
+        if !run.production {
+            envs.push(("LUDIUS_CAP_LLM".into(), base_calls.1.saturating_add(cap.saturating_mul(n).saturating_mul(d)).to_string()));
+        }
     }
+    let schedule = || {
+        let mut a: Vec<String> = vec!["--clock".into(), run.clock.clone(), "--plan-at".into(), run.plan_at.clone(), "--day-at".into(), run.day_at.clone(), "--timezone".into(), run.timezone.clone()];
+        if run.today {
+            a.push("--today".into());
+        }
+        a
+    };
 
     match mode {
         RunnerMode::Disabled => Err("Run controls are disabled on this read-only console".into()),
+        RunnerMode::Script(script) if run.production => {
+            let mut args: Vec<String> = vec!["start".into(), "--mode".into(), "production".into()];
+            args.extend(schedule());
+            args.extend(["--users".into(), run.users.join(",")]);
+            Ok((script.clone(), args, envs))
+        }
         RunnerMode::Script(script) => Ok((
             script.clone(),
             vec![
@@ -354,7 +495,11 @@ pub fn build_start_command(mode: &RunnerMode, run: &ValidatedRun, base_calls: (u
             envs,
         )),
         RunnerMode::RangeWarp(bin) => {
-            let mut args = if run.warp {
+            let mut args = if run.production {
+                let mut a: Vec<String> = vec!["range".into(), "up".into(), "--managed".into()];
+                a.extend(schedule());
+                a
+            } else if run.warp {
                 vec!["range".into(), "warp".into(), "--clock".into(), run.clock.clone(), "--start".into(), date_s, "--days".into(), days_s]
             } else {
                 vec!["range".into(), "up".into(), "--today".into(), "--clock".into(), run.clock.clone()]
@@ -404,6 +549,12 @@ fn spawn_managed(
     let mut st = app.runs.state.lock().unwrap();
     if st.pid.is_some() {
         return Err((StatusCode::CONFLICT, "A run operation is already in progress".into()));
+    }
+    if app.runs.company.is_active() {
+        return Err((StatusCode::CONFLICT, "A company job is in progress: wait for it to finish".into()));
+    }
+    if app.runs.infra.is_active() {
+        return Err((StatusCode::CONFLICT, "An infra job is in progress: wait for it to finish".into()));
     }
     let mut child = cmd.spawn().map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("Failed to start {}: {e}", program.display())))?;
     let Some(pid) = child.id() else {
@@ -510,8 +661,9 @@ async fn start(State(app): State<App>, headers: HeaderMap, Json(req): Json<Start
         Ok(v) => v,
         Err(why) => return problem(StatusCode::FORBIDDEN, &why),
     };
-    let kind = if run.warp { "warp" } else { "live" };
+    let kind = run.kind();
     let params = json!({
+        "mode": kind,
         "warp": run.warp,
         "clock": run.clock,
         "start": run.date.format("%Y-%m-%d").to_string(),
@@ -523,6 +675,10 @@ async fn start(State(app): State<App>, headers: HeaderMap, Json(req): Json<Start
         "escalate": run.escalate,
         "decisionCap": run.decision_cap,
         "llmCap": run.llm_cap,
+        "planAt": run.production.then_some(&run.plan_at),
+        "dayAt": run.production.then_some(&run.day_at),
+        "timezone": run.production.then_some(&run.timezone),
+        "today": run.today,
     });
     match spawn_managed(&app, kind, program, args, envs, params) {
         Ok(()) => (StatusCode::ACCEPTED, Json(app.runs.snapshot())).into_response(),
@@ -573,6 +729,7 @@ mod tests {
 
     fn base_req() -> StartRequest {
         StartRequest {
+            mode: None,
             warp: true,
             clock: "compressed".into(),
             start: "2026-12-21".into(),
@@ -584,6 +741,10 @@ mod tests {
             escalate: true,
             decision_cap: None,
             llm_cap: None,
+            plan_at: default_plan_at(),
+            day_at: default_day_at(),
+            timezone: default_timezone(),
+            today: false,
         }
     }
 
@@ -640,6 +801,34 @@ mod tests {
     }
 
     #[test]
+    fn company_jobs_and_runs_exclude_each_other() {
+        let c = Controller::new(RunnerMode::RangeWarp(PathBuf::from("/usr/bin/ludius")));
+        assert_eq!(c.ludius_bin(), PathBuf::from("/usr/bin/ludius"));
+        // One company job at a time.
+        c.begin_company_job(false).unwrap();
+        assert!(c.begin_company_job(false).is_err());
+        c.company.release();
+        // An active run refuses activate/remove (idle range) but not new/staff.
+        c.state.lock().unwrap().pid = Some(1);
+        assert!(c.begin_company_job(true).is_err());
+        c.begin_company_job(false).unwrap();
+        c.company.release();
+        c.state.lock().unwrap().pid = None;
+        c.begin_company_job(true).unwrap();
+        // While a company job holds the slot, a run start is refused (see spawn_managed).
+        assert!(c.company.is_active());
+        // Infra jobs exclude runs, company jobs and each other.
+        assert!(c.begin_infra_job().is_err());
+        c.company.release();
+        c.begin_infra_job().unwrap();
+        assert!(c.begin_infra_job().is_err());
+        assert!(c.begin_company_job(false).is_err());
+        c.infra.release();
+        c.state.lock().unwrap().pid = Some(1);
+        assert!(c.begin_infra_job().is_err());
+    }
+
+    #[test]
     fn builds_script_and_range_commands_with_env() {
         let today = NaiveDate::from_ymd_opt(2026, 12, 18).unwrap();
         let avail = vec!["aberg".into(), "lnord".into()];
@@ -674,6 +863,31 @@ mod tests {
         assert_eq!(p, PathBuf::from("/usr/bin/ludius"));
         assert_eq!(a, vec!["range", "up", "--today", "--clock", "realtime", "aberg", "lnord"]);
         assert!(e.contains(&("LUDIUS_SOCIAL".into(), "1".into())));
+
+        // Production: realtime schedules, managed range up, only per-persona caps.
+        let mut prod_req = base_req();
+        prod_req.mode = Some("production".into());
+        prod_req.clock = "realtime".into();
+        prod_req.plan_at = "21:30".into();
+        prod_req.day_at = "07:15".into();
+        prod_req.today = true;
+        prod_req.decision_cap = Some(300);
+        let prod = validate_start(&prod_req, &avail, today).unwrap();
+        assert_eq!((prod.kind(), prod.date, prod.days, prod.today), ("production", today, 1, true));
+        let (_, a, e) = build_start_command(&RunnerMode::RangeWarp(PathBuf::from("/usr/bin/ludius")), &prod, (800, 70)).unwrap();
+        assert_eq!(a, vec!["range", "up", "--managed", "--clock", "realtime", "--plan-at", "21:30", "--day-at", "07:15", "--timezone", "Europe/Stockholm", "--today", "aberg", "lnord"]);
+        assert!(e.contains(&("LUDIUS_CAP_PERSONA_DECISION".into(), "300".into())));
+        assert!(!e.iter().any(|(k, _)| k == "LUDIUS_CAP_DECISION"));
+        let (_, a, _) = build_start_command(&RunnerMode::Script(PathBuf::from("/tmp/w.sh")), &prod, (0, 0)).unwrap();
+        assert_eq!(a, vec!["start", "--mode", "production", "--clock", "realtime", "--plan-at", "21:30", "--day-at", "07:15", "--timezone", "Europe/Stockholm", "--today", "--users", "aberg,lnord"]);
+        for bad in [
+            StartRequest { clock: "compressed".into(), ..prod_req.clone() },
+            StartRequest { day_at: "7:15".into(), ..prod_req.clone() },
+            StartRequest { timezone: "Europe/../x".into(), ..prod_req.clone() },
+            StartRequest { mode: Some("nightly".into()), ..prod_req.clone() },
+        ] {
+            assert!(validate_start(&bad, &avail, today).is_err());
+        }
 
         assert_eq!(format_social(0.0), "0");
         assert_eq!(format_social(0.5), "0.5");

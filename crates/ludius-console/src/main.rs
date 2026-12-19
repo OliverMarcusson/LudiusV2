@@ -1,6 +1,8 @@
 //! The monitor console: serves web/console/dist and its /api. VM lists and console frames come from
 //! the host agent over gRPC; everything else is read from the runs directory and controller data.
+mod companies;
 mod console;
+mod infra;
 mod portraits;
 mod runs;
 
@@ -24,6 +26,7 @@ use tonic::transport::Channel;
 
 pub struct Config {
     pub runs: PathBuf,
+    pub companies: PathBuf,
     pub personas: PathBuf,
     pub templates: PathBuf,
     pub portraits: PathBuf,
@@ -290,8 +293,12 @@ async fn feed(app: App, vm: String, width: i32, tx: watch::Sender<Option<Frame>>
 fn config() -> Result<Config, String> {
     let runs = PathBuf::from(env("LUDIUS_RUNS", "/var/lib/ludius/runs"));
     let data = PathBuf::from(env("LUDIUS_DATA", "/etc/ludius/data"));
+    // The catalogue sits beside the runs directory unless LUDIUS_COMPANIES says otherwise.
+    let companies = std::env::var_os("LUDIUS_COMPANIES").filter(|v| !v.is_empty()).map(PathBuf::from).unwrap_or_else(|| runs.parent().unwrap_or(&runs).join("companies"));
     Ok(Config {
-        portraits: PathBuf::from(env("CONSOLE_PORTRAITS", &runs.join("portraits").to_string_lossy())),
+        companies,
+        // fixed under runs: `ludius company activate` archives and replaces this folder, so it cannot live elsewhere
+        portraits: runs.join("portraits"),
         personas: std::env::var_os("LUDIUS_PERSONAS").map(PathBuf::from).unwrap_or_else(|| data.join("personas")),
         templates: data.join("templates"),
         runs,
@@ -325,7 +332,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/admission", get(admission))
         .merge(console::routes())
         .merge(portraits::routes())
-        .merge(runs::routes());
+        .merge(runs::routes())
+        .merge(companies::routes())
+        .merge(infra::routes());
     let router = Router::new()
         .nest("/api", api)
         .fallback_service(tower_http::services::ServeDir::new(root))

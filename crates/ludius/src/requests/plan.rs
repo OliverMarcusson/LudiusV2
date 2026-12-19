@@ -204,7 +204,14 @@ fn unsafe_now(r: &Request, boss: &Person, people: &BTreeMap<String, Person>, tem
 /// request re-checked and sent; the file records every status change.
 #[allow(clippy::too_many_arguments)]
 pub fn ensure(llm: &mut dyn FnMut(&str) -> Result<Asks>, send: Send, world: &World, n: &Narrative, briefs: &BTreeMap<String, String>, personas: &[Persona], templates: &BTreeMap<String, Template>, policy: &Policy, date: NaiveDate, boss: &Person, inbox: &BTreeMap<String, Option<Vec<Message>>>) -> Result<Day> {
-    let path = dir(&world.root).join(format!("{}-{}.yaml", iso(date), boss.user));
+    ensure_as("", llm, send, world, n, briefs, personas, templates, policy, date, boss, inbox)
+}
+
+/// ensure under its own file (<date>-<boss><tag>.yaml): a mid-day request (tag -live-<persona>) shares the weekly
+/// budget and the one-request-per-report-a-day rule with the nightly file, since days() reads every file.
+#[allow(clippy::too_many_arguments)]
+pub fn ensure_as(tag: &str, llm: &mut dyn FnMut(&str) -> Result<Asks>, send: Send, world: &World, n: &Narrative, briefs: &BTreeMap<String, String>, personas: &[Persona], templates: &BTreeMap<String, Template>, policy: &Policy, date: NaiveDate, boss: &Person, inbox: &BTreeMap<String, Option<Vec<Message>>>) -> Result<Day> {
+    let path = dir(&world.root).join(format!("{}-{}{tag}.yaml", iso(date), boss.user));
     let mut day: Day = if path.exists() {
         serde_yaml::from_str(&std::fs::read_to_string(&path)?)?
     } else {

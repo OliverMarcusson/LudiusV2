@@ -32,6 +32,11 @@
     install_recommends: false
   failed_when: false
 
+- name: Own grommunio-admin-api build without the active-user licence cap
+  ansible.builtin.script: grommunio-uncap.sh
+  register: uncap
+  changed_when: "'changed' in uncap.stdout"
+
 - name: Nginx minimal config (single worker, no admin vhost or VTS)
   ansible.builtin.shell: |
     set -e
@@ -233,6 +238,8 @@
       grommunio-admin user create "$addr" --domain {{ domain }} --status "$STATUS" --property "displayname=$FULL" >/dev/null
     fi
     if [ "$STATUS" = 0 ]; then grommunio-admin passwd "$addr" --password "$P" >/dev/null; fi
+    # EWS reads impersonate each mailbox; gromox allows that only for a store owner (delegate rights give E-3243)
+    if grep -q "^$SVC[[:space:]]*$" <<<"$users"; then grommunio-admin user storeowner "$addr" add "$SVC" >/dev/null; fi
   args:
     executable: /bin/bash
   environment:
@@ -240,6 +247,7 @@
     FULL: "{{ item.name }}"
     P: "{{ item.user }}{{ user_password_suffix }}"
     STATUS: "{{ '0' if item.user in personas else '4' }}"
+    SVC: "{{ ews_user }}@{{ domain }}"
   loop: "{{ people }}"
   loop_control:
     label: "{{ item.user }}"

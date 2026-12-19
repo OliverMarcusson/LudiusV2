@@ -39,3 +39,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: bash infra/console/test.sh
+
+  analysis:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: analysis
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - run: uv sync --frozen
+      - run: uv run ruff check
+      - run: uv run pytest

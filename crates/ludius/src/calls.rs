@@ -52,7 +52,7 @@ fn who() -> Option<String> {
     PERSONA.with(|p| p.borrow().clone()).or_else(|| std::env::var("LUDIUS_PERSONA").ok().filter(|s| !s.is_empty()))
 }
 
-/// Count one request of `kind` ("decision" or "llm"). With a cap set, an unusable counter fails closed.
+/// Count one request of `kind` ("decision", "llm" or "image"). With a cap set, an unusable counter fails closed.
 pub fn count(kind: &str) -> Result<()> {
     let up = kind.to_uppercase();
     let cap = std::env::var(format!("LUDIUS_CAP_{up}")).ok();
@@ -81,7 +81,7 @@ fn count_inner(kind: &str, cap: Option<&str>, who: Option<&str>, mine: Option<&s
             if cap.is_some() && path.parent().unwrap().join("calls").exists() {
                 return Err(e.into()); // lost mid-run: fail closed
             }
-            Map::from_iter([("decision".into(), json!(0)), ("llm".into(), json!(0))])
+            Map::from_iter([("decision".into(), json!(0)), ("llm".into(), json!(0)), ("image".into(), json!(0))])
         }
         Err(e) if cap.is_some() => return Err(e.into()),
         Err(_) => Map::new(),
@@ -90,6 +90,10 @@ fn count_inner(kind: &str, cap: Option<&str>, who: Option<&str>, mine: Option<&s
         && let Some(v) = old.remove("jev")
     {
         old.insert("decision".into(), v);
+    }
+    // A counter file from before image counting has no "image" total yet: none were counted, not unreadable.
+    if kind == "image" {
+        old.entry("image").or_insert(json!(0));
     }
     if let Some(cap) = cap {
         let total = old.get(kind).and_then(Value::as_i64).filter(|t| *t >= 0).ok_or_else(|| anyhow!("{kind} total is not a count"))?;
@@ -105,6 +109,7 @@ fn count_inner(kind: &str, cap: Option<&str>, who: Option<&str>, mine: Option<&s
     let data = json!({
         "decision": n("decision"),
         "llm": n("llm"),
+        "image": n("image"),
         "since": old.get("since").filter(|v| v.as_str().is_some_and(|s| !s.is_empty())).cloned().unwrap_or(json!(now)),
         "updated": now,
     });

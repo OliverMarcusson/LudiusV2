@@ -322,6 +322,7 @@ pub fn catalog(runs: &FsPath, persona_dir: &FsPath) -> Rd<Value> {
     Ok(json!({
         "company": company,
         "people": people,
+        "desktops": desktops(runs.parent().unwrap_or(runs))?,
         "index": index.iter().map(|(d, u, s)| json!({ "date": d, "user": u, "source": s })).collect::<Vec<_>>(),
         "latest": latest,
         "sources": {
@@ -332,6 +333,27 @@ pub fn catalog(runs: &FsPath, persona_dir: &FsPath) -> Rd<Value> {
 }
 
 /// An ISO time; without an offset it is the box's local time (the journal writes naive local times).
+/// Desktop user -> VM name: range-vms.yml (user -> vmid), then vms.json (vmid -> name). Company activation signs new
+/// staff on to the existing desktops, so a VM's name need not be `ludius-<user>`. Either file missing: no desktops.
+// shortcut: the lab is the runs folder's parent (the lab layout); give it its own setting if runs ever moves out.
+fn desktops(lab: &FsPath) -> Rd<Obj> {
+    let (Some(range), Some(vms)) = (yaml(&lab.join("range-vms.yml"))?, file_text(&lab.join("vms.json"))?) else {
+        return Ok(Obj::new());
+    };
+    let vms: Vec<Obj> = serde_json::from_str(&vms).map_err(|_| Bad)?;
+    let slots = range.get("range_personas").and_then(Value::as_array).ok_or(Bad)?;
+    let mut out = Obj::new();
+    for s in slots.iter().filter_map(Value::as_object) {
+        // yaml() turns scalars into strings, so vmid is "121" here and 121 in vms.json.
+        let vm = vms.iter().find(|v| v.get("id").map(|i| i.to_string()).as_deref() == Some(text(s, "vmid")));
+        match (USER.is_match(text(s, "user")), vm.and_then(|v| v.get("name")).and_then(Value::as_str)) {
+            (true, Some(name)) => out.insert(text(s, "user").into(), name.into()),
+            _ => return Err(Bad),
+        };
+    }
+    Ok(out)
+}
+
 fn parse_time(s: &str) -> Option<DateTime<FixedOffset>> {
     if let Ok(t) = DateTime::parse_from_rfc3339(s) {
         return Some(t);
@@ -727,6 +749,13 @@ mod tests {
         assert_eq!(l["next"]["template"], "t2");
         assert_eq!(l["reacting"]["at"], "09:15");
         assert_eq!(c["sources"]["narrative"], "missing");
+        let lab = tmp("lab");
+        std::fs::write(lab.join("range-vms.yml"), "range_personas:\n- user: asjodin\n  vmid: 121\n").unwrap();
+        std::fs::write(lab.join("vms.json"), r#"[{"id": 110, "name": "ludius-srv01"}, {"id": 121, "name": "ludius-aberg"}]"#).unwrap();
+        assert_eq!(desktops(&lab).unwrap()["asjodin"], "ludius-aberg");
+        assert!(desktops(&tmp("nolab")).unwrap().is_empty());
+        std::fs::write(lab.join("range-vms.yml"), "range_personas:\n- user: asjodin\n  vmid: 999\n").unwrap();
+        assert!(desktops(&lab).is_err());
         std::fs::write(runs.join("plans/2027-02-04-aberg.yaml"), "persona: lnord\ndate: 2027-02-04\n").unwrap();
         assert!(day(&runs, "2027-02-04", "aberg").is_err());
     }
