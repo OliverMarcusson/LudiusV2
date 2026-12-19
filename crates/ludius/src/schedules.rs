@@ -94,7 +94,7 @@ pub async fn describe(client: &Client, id: &str) -> Result<Value> {
 
 /// Play `plan` as a PersonaDay on its persona's worker and wait (an existing run of that day is joined, a
 /// closed one started again). Inner Err: the workflow failed, was terminated, cancelled or timed out.
-pub async fn play(client: &Client, plan: DayPlan, tz: chrono_tz::Tz, clock: Clock, canary: bool) -> Result<Result<Vec<Done>, String>> {
+pub async fn play(client: &Client, plan: DayPlan, tz: chrono_tz::Tz, clock: Clock, canary: bool, clocks_jumped: bool) -> Result<Result<Vec<Done>, String>> {
     use chrono::{Offset as _, TimeZone as _};
     use temporalio_client::errors::WorkflowGetResultError as E;
     use temporalio_client::{WorkflowIdConflictPolicy, WorkflowIdReusePolicy, WorkflowStartOptions};
@@ -105,7 +105,7 @@ pub async fn play(client: &Client, plan: DayPlan, tz: chrono_tz::Tz, clock: Cloc
         .id_reuse_policy(WorkflowIdReusePolicy::AllowDuplicate)
         .id_conflict_policy(WorkflowIdConflictPolicy::UseExisting)
         .build();
-    let inp = DayInput { plan, clock, utc_offset_s, heartbeat_s: 300, retry_s: 30, canary, continuous: crate::agenda::enabled()? };
+    let inp = DayInput { plan, clock, utc_offset_s, heartbeat_s: 300, retry_s: 30, canary, clocks_jumped, continuous: crate::agenda::enabled()? };
     let h = client.start_workflow(PersonaDay::run, inp, opts).await?;
     match h.get_result(Default::default()).await {
         Ok(done) => Ok(Ok(done)),
@@ -183,7 +183,7 @@ mod tests {
         let none = |_: &str, _: &str| -> Result<WorkflowExecutionStatus> { bail!("down") };
         assert_eq!(reconcile(&desk, &none, None).unwrap()["reservation"], Value::Null);
         let plan: crate::planner::DayPlan = serde_json::from_value(json!({"persona": "aberg", "date": "2026-10-27", "items": []})).unwrap();
-        let inp = crate::durable::DayInput { plan, clock: Clock::Compressed, utc_offset_s: 0, heartbeat_s: 300, retry_s: 30, canary: false, continuous: false };
+        let inp = crate::durable::DayInput { plan, clock: Clock::Compressed, utc_offset_s: 0, heartbeat_s: 300, retry_s: 30, canary: false, clocks_jumped: false, continuous: false };
         DayOwner::new(&desk).claim("default/day-aberg-2026-10-27", &inp).unwrap();
         let ok = Some(("WS01", "default/day-aberg-2026-10-27"));
         assert!(reconcile(&desk, &none, ok).is_err(), "unknown is never closed");

@@ -8,6 +8,30 @@ use crate::decisions::{Decision, Options};
 use crate::options::Opt;
 
 #[test]
+fn only_first_cold_outlook_after_jump_claims_a_start() -> Result<()> {
+    let agent = Fake::default();
+    let log = log();
+    let mut r = runner(&agent, &log);
+    let path = std::env::temp_dir().join(format!("ludius-outlook-{}", rand::random::<u64>()));
+    assert_eq!(r.wait_for_outlook("outlook")?, Duration::ZERO);
+    r.outlook_start = Some(path.clone());
+    assert_eq!(r.wait_for_outlook("explorer")?, Duration::ZERO);
+    r.snap.apps.push(ludius_proto::v1::Window { process_name: "OUTLOOK.EXE".into(), ..Default::default() });
+    assert_eq!(r.wait_for_outlook("outlook")?, Duration::ZERO);
+    assert!(!path.exists());
+    r.snap.apps.clear();
+    r.wait_for_outlook("outlook")?;
+    assert!(r.outlook_start.is_none());
+    let first = std::fs::read_to_string(&path)?.parse::<i64>()?;
+    assert_eq!(outlook_wait(&path, || first + 12_000)?, Some(Duration::from_secs(33)));
+    assert_eq!(outlook_wait(&path, || first + 45_000)?, None);
+    assert_eq!(outlook_wait(&path, || first + 45_000)?, Some(Duration::from_secs(45)));
+    std::fs::remove_file(&path)?;
+    std::fs::remove_file(path.with_extension("lock"))?;
+    Ok(())
+}
+
+#[test]
 fn text_recovery_excludes_history_commands_only() {
     let choice = |role: &str, name: &str| Opt {
         kind: "click".into(),

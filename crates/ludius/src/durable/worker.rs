@@ -210,6 +210,9 @@ fn day_thread(cfg: &Config, inp: &DayInput, ready: &mpsc::Sender<Result<()>>, jo
     let composer = planner.1.map(|llm| Composer { llm, narrative: cfg.runs.join("world").join("narrative.yaml"), confirm: true });
     let pacing = if inp.clock == Clock::TimeJump { Clock::Compressed } else { inp.clock };
     let mut runner = Runner::new(&agent, &decider, cfg.persona.clone(), &log, pacing, policy.clone(), Some(seed), assist, composer).with_visual(visual);
+    if inp.clocks_jumped {
+        runner.outlook_start = Some(cfg.runs.join("locks/outlook-start"));
+    }
     let world = World::new(&cfg.runs);
     let mut reactor = react.as_ref().map(|(llm, d)| {
         let mut r = crate::react::Reactor::new(cfg.persona.clone(), templates.clone(), policy.clone(), llm, cfg.runs.join("world").join("narrative.yaml"), &log).with_decider(d);

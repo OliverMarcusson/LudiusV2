@@ -195,7 +195,7 @@ fn main() -> Result<()> {
         let tz: chrono_tz::Tz = tz_name.parse().map_err(|e| anyhow::anyhow!("--timezone: {e}"))?;
         let (persona, day) = (plan.persona.clone(), plan.date.clone());
         // the persona's range worker plays it (it holds the desk); a running day of that date is joined
-        let got = tokio::runtime::Runtime::new()?.block_on(async { ludius::schedules::play(&ludius::schedules::connect(&temporal_addr, "default").await?, plan, tz, clock, canary).await })?;
+        let got = tokio::runtime::Runtime::new()?.block_on(async { ludius::schedules::play(&ludius::schedules::connect(&temporal_addr, "default").await?, plan, tz, clock, canary, false).await })?;
         let done = got.map_err(|e| anyhow::anyhow!("day {day} {persona}: {e}"))?;
         for d in &done {
             println!("  {} {}: {}", d.at, d.template, d.status);

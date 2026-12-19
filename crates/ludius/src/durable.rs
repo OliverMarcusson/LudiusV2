@@ -50,6 +50,9 @@ pub struct DayInput {
     pub retry_s: u64,
     #[serde(default)]
     pub canary: bool,
+    /// Only range warp moves the guest clocks before starting the day.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub clocks_jumped: bool,
     /// Continuous personas (agenda.rs, LUDIUS_CONTINUOUS): revise the remaining items before each regular slot.
     /// Off (the frozen baseline) is left out of the payload, so frozen inputs and histories are unchanged.
     #[serde(default, skip_serializing_if = "is_false")]
@@ -145,7 +148,7 @@ pub fn load_day(runs: &Path, persona: &str, fire: &Fire) -> Result<DayInput> {
     let at = fire.occurrence.with_timezone(&tz) + chrono::Duration::days(fire.schedule.day_offset);
     let plan = scheduled_plan(runs, persona, &at.format("%Y-%m-%d").to_string())?;
     use chrono::Offset as _;
-    Ok(DayInput { plan, clock: fire.schedule.clock, utc_offset_s: at.offset().fix().local_minus_utc() as i64, heartbeat_s: 300, retry_s: 30, canary: fire.schedule.canary, continuous: match fire.schedule.continuous { Some(mode) => mode, None => crate::agenda::enabled().map_err(|e| Final(e.to_string()))? } })
+    Ok(DayInput { plan, clock: fire.schedule.clock, utc_offset_s: at.offset().fix().local_minus_utc() as i64, heartbeat_s: 300, retry_s: 30, canary: fire.schedule.canary, clocks_jumped: false, continuous: match fire.schedule.continuous { Some(mode) => mode, None => crate::agenda::enabled().map_err(|e| Final(e.to_string()))? } })
 }
 
 /// The scheduled firing time (scheduled.occurrence_time), never the start time: a late start plays the same day.

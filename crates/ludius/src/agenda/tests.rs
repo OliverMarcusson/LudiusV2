@@ -120,7 +120,7 @@ fn activation_values() {
 #[test]
 fn frozen_day_input_payload_is_unchanged() {
     let plan = DayPlan { persona: "aberg".into(), date: "2026-11-02".into(), items: vec![] };
-    let frozen = DayInput { plan, clock: Clock::Compressed, utc_offset_s: 0, heartbeat_s: 300, retry_s: 30, canary: false, continuous: false };
+    let frozen = DayInput { plan, clock: Clock::Compressed, utc_offset_s: 0, heartbeat_s: 300, retry_s: 30, canary: false, clocks_jumped: false, continuous: false };
     let text = serde_json::to_string(&frozen).unwrap();
     assert!(!text.contains("continuous"), "{text}");
     assert_eq!(serde_json::from_str::<DayInput>(&text).unwrap(), frozen);

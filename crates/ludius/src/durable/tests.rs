@@ -25,7 +25,7 @@ fn schedules_distinguish_legacy_defaults_and_explicit_modes() {
 
 fn input(date: &str) -> DayInput {
     let plan: DayPlan = serde_json::from_value(serde_json::json!({"persona": "aberg", "date": date, "items": []})).unwrap();
-    DayInput { plan, clock: Clock::Realtime, utc_offset_s: 3600, heartbeat_s: 300, retry_s: 30, canary: false, continuous: false }
+    DayInput { plan, clock: Clock::Realtime, utc_offset_s: 3600, heartbeat_s: 300, retry_s: 30, canary: false, clocks_jumped: false, continuous: false }
 }
 
 #[test]

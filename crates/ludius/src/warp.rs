@@ -323,9 +323,6 @@ fn ensure_with_mailbox(runs: &Path, users: &[String], key: &str, model: Option<&
     ensure_days(&generate, &world, &target, &src, date)
 }
 
-/// The gap between personas' day starts in a warp, so their first apps do not all start at once.
-const START_STAGGER: std::time::Duration = std::time::Duration::from_secs(45);
-
 impl Days for Live {
     fn plan(&self, date: NaiveDate) -> BTreeMap<String, Result<DayPlan>> {
         let mailbox_date = self.logical.then(|| chrono::Utc::now().date_naive());
@@ -335,25 +332,19 @@ impl Days for Live {
     fn play(&self, plans: &BTreeMap<String, DayPlan>, canary: bool, sup: &mut Supervisor, stop: &AtomicBool) -> Result<Option<BTreeMap<String, Value>>> {
         self.rt.block_on(async {
             let client = crate::schedules::connect(&self.temporal, "default").await?;
-            let one = |(i, plan): (usize, &DayPlan)| {
+            let one = |plan: &DayPlan| {
                 let client = client.clone();
                 let plan = plan.clone();
                 let runs = self.runs.clone();
                 async move {
-                    // staggered starts: 8 personas opening Outlook at once after the clock jump hung it on 7 (warp 2026-11-02)
-                    if i > 0 {
-                        let wait_s = START_STAGGER.as_secs() * i as u64;
-                        crate::progress::write(&runs, &plan.persona, "preparing", "stagger", &format!("Waiting {wait_s}s staggered start"), &plan.date);
-                        tokio::time::sleep(START_STAGGER * i as u32).await;
-                    }
                     crate::progress::write(&runs, &plan.persona, "preparing", "starting", "Starting day workflow", &plan.date);
-                    Ok::<Value, anyhow::Error>(match crate::schedules::play(&client, plan, self.tz, self.clock, canary).await? {
+                    Ok::<Value, anyhow::Error>(match crate::schedules::play(&client, plan, self.tz, self.clock, canary, !self.logical).await? {
                         Ok(done) => json!(done.iter().map(|d| format!("{} {} {}", d.at, d.template, d.status)).collect::<Vec<_>>()),
                         Err(e) => json!(format!("failed: {e}")),
                     })
                 }
             };
-            let all = futures::future::join_all(plans.values().enumerate().map(one));
+            let all = futures::future::join_all(plans.values().map(one));
             tokio::pin!(all);
             let mut tick = 0u32;
             loop {

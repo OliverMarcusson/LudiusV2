@@ -228,6 +228,29 @@ pub struct Runner<'a> {
     routine: bool,
     focus_shared: bool,
     observe_ms: u64,
+    pub(crate) outlook_start: Option<std::path::PathBuf>,
+}
+
+// After a clock jump, simultaneous cold starts hung Outlook on 7 of 8 desktops.
+// Claim the first free start across workers. Sleep outside the lock and recheck
+// on wake so a late worker cannot start alongside a previously delayed one.
+fn outlook_wait(path: &Path, now: impl FnOnce() -> i64) -> Result<Option<Duration>> {
+    const GAP_MS: i64 = 45_000;
+    crate::clocklease::exclusive(path, || {
+        let now = now();
+        match std::fs::read_to_string(path) {
+            Ok(raw) => {
+                let age = now.saturating_sub(raw.parse::<i64>()?);
+                if (0..GAP_MS).contains(&age) {
+                    return Ok(Some(Duration::from_millis((GAP_MS - age) as u64)));
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
+        }
+        std::fs::write(path, now.to_string())?;
+        Ok(None)
+    })?
 }
 
 impl<'a> Runner<'a> {
@@ -263,6 +286,7 @@ impl<'a> Runner<'a> {
             routine: routine::enabled(),
             focus_shared: false,
             observe_ms: 0,
+            outlook_start: None,
         }
     }
 
@@ -372,6 +396,20 @@ impl<'a> Runner<'a> {
         }
     }
 
+    fn wait_for_outlook(&mut self, app: &str) -> Result<Duration> {
+        let Some(path) = &self.outlook_start else { return Ok(Duration::ZERO) };
+        if app != "outlook" || self.snap.windows.iter().chain(&self.snap.apps).any(|w| w.process_name.eq_ignore_ascii_case("outlook.exe")) {
+            return Ok(Duration::ZERO);
+        }
+        let start = Instant::now();
+        while let Some(wait) = outlook_wait(path, now_ms)? {
+            self.log.write(json!({"event": "outlook_start_wait", "host_ms": now_ms(), "wait_ms": wait.as_millis()}))?;
+            std::thread::sleep(wait);
+        }
+        self.outlook_start = None;
+        Ok(start.elapsed())
+    }
+
     fn run_task(&mut self, task: &mut Task, mut between: Option<Hook<'_, 'a>>, done: &mut Vec<String>) -> Result<Outcome> {
         let mut t0 = Instant::now();
         let mut steps: i64 = 0;
@@ -419,6 +457,7 @@ impl<'a> Runner<'a> {
             self.log.write(json!({"event": "task_end", "host_ms": now_ms(), "task": t, "status": "abandoned", "reason": reason, "steps": 0}))?;
             return Ok(Outcome::new("abandoned", 0, reason, done));
         }
+        t0 += self.wait_for_outlook(&task.template.app)?;
         let names = task.subgoal_names.clone();
         let budget_steps = i64::from(task.template.budget_steps);
         for (i, name) in names.iter().enumerate() {
