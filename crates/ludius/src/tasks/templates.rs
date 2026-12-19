@@ -267,7 +267,7 @@ impl Template {
 /// Range settings in a template's text: ${MAIL_DOMAIN} (LUDIUS_MAIL_DOMAIN) and ${CHAT_URL} (LUDIUS_CHAT_URL, the chat
 /// as personas type it in the browser; empty without the chat add-on).
 pub fn load_template(path: &Path) -> Result<Template> {
-    let text = std::fs::read_to_string(path)?.replace("${MAIL_DOMAIN}", crate::mail::domain()).replace("${CHAT_URL}", &std::env::var("LUDIUS_CHAT_URL").unwrap_or_default());
+    let text = crate::template::compose_file(path, &std::fs::read_to_string(path)?)?.replace("${MAIL_DOMAIN}", crate::mail::domain()).replace("${CHAT_URL}", &std::env::var("LUDIUS_CHAT_URL").unwrap_or_default());
     Template::from_yaml(&text).with_context(|| path.display().to_string())
 }
 
@@ -298,6 +298,9 @@ pub struct Persona {
     pub pointer_ms: (u32, u32),
     #[serde(default)]
     pub risk_profile: Vec<String>,
+    /// How far a new message from the manager may jump the queue. Zero keeps FIFO.
+    #[serde(default)]
+    pub manager_priority_minutes: u8,
     #[serde(default = "d_tz")]
     pub tz: String,
 }

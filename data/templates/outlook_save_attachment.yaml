@@ -13,13 +13,7 @@ budget_minutes: 10
 on_abandon: close_without_saving
 key_commits: [{keys: Enter, focus: {}}]
 subgoals:
-  open_outlook:
-    goal: "Bring Outlook to the foreground (click Outlook on the taskbar if it is running, or open it from the Start menu)"
-    launch: true
-    keys: [Win]
-    text: launch_query
-    steps: 8
-    done: {foreground: {process: outlook.exe, title: " - Outlook$"}}
+  open_outlook: {use: outlook_open}
   open_message_click:
     goal: "In the Inbox, double-click the mail with the subject {subject} to open it in its own window"
     steps: 20

@@ -14,7 +14,7 @@ Ludius generates realistic, coherent background user activity (noise) on Windows
 
 - **Human interface only for actions.** All input goes through the hypervisor's virtual keyboard and mouse, so artifacts match a person at the console.
 - **Privileged, minimal reading.** An in-guest observer reads the UI Automation tree; its forensic footprint is a design requirement.
-- **Each layer has one owner.** The LLM plans and writes content, code owns structure, policy and verification, Decisions makes step-level decisions. Decisions never plans, never writes text and never sees pixels.
+- **Each layer has one owner.** The LLM plans and writes content, code owns structure, policy and verification, Decisions makes step-level decisions by default, with the narrow navigation exception below. Decisions never plans, never writes text and never sees pixels.
 - **No LLM in the step loop.** LLM calls happen per day and per task, not per action.
 - **Noise must be coherent, varied and non-destructive.** Full human-like tasks, no trivially filterable patterns, never damage to scenario artifacts.
 - **Hypervisor-agnostic.** Everything hypervisor-specific sits behind the host agent.
@@ -134,10 +134,14 @@ The controller executes one subgoal at a time: observe, ask Decisions, enforce p
 
 1. Wait for a settled snapshot from the observer.
 2. Build the Decisions state and option set in code.
-3. Call Decisions once with three questions.
+3. Call Decisions once with three questions unless the optional Outlook selection routine applies.
 4. Apply policy to the chosen option; block or substitute if needed.
 5. Send input through the host agent.
 6. Verify on the next snapshot (code check first, Decisions `subgoal_done` as backup) and record `last_result`.
+
+### Optional Outlook selection routine
+
+With `LUDIUS_ROUTINE=1`, the first step of `select_mail` in Outlook archive, file and delete templates may select one unambiguous enabled mail row from the live options. This requires a complete, settled foreground observation without a popup and a matching click and selection check. Any uncertainty returns the choice to Decisions. The routine cannot perform the subsequent archive, move or deletion. Policy, foreground checks, budgets and proof requirements still apply. Ground truth identifies the choice as `local:routine`.
 
 ### Decisions state
 
@@ -215,7 +219,7 @@ Ownership is split three ways. **Code owns structure**: the day's slots and time
 | Day plan | Code (slots, eligibility), Decisions (task choice), LLM (content) | Nightly per persona | Mail in the morning, budget sheet, lunch, meeting prep |
 | Task instance | LLM writer, within the slot code fixed | At plan time | Reply to Anna about the Q3 draft, with attachment |
 | Subgoals | Template, or LLM-decomposed and validated | Per task | select mail → open reply → write body → send |
-| Action | Decisions | Per step | `click:[14]` |
+| Action | Decisions or the optional Outlook selection routine | Per step | `click:[14]` |
 | Verification | Code; LLM only for open-ended tasks | Per subgoal / task end | Sent count +1 |
 
 ### Company narrative and world state

@@ -153,6 +153,34 @@ fn repeat(xs: &[&Instance]) -> f64 {
     if sigs.is_empty() { 0.0 } else { 1.0 - sigs.iter().collect::<BTreeSet<_>>().len() as f64 / sigs.len() as f64 }
 }
 
+/// Nearest-rank percentiles. Missing instrumentation is unknown, never a zero-duration sample.
+fn timing(mut samples: Vec<u64>) -> Value {
+    samples.sort_unstable();
+    let n = samples.len();
+    let percentile = |p: usize| (n > 0).then(|| samples[(n * p).div_ceil(100) - 1]);
+    json!({"samples": n, "p50": percentile(50), "p95": percentile(95)})
+}
+
+fn performance(logs: &Logs) -> Value {
+    let (mut observe, mut settle, mut model) = (vec![], vec![], vec![]);
+    let mut routine = 0usize;
+    let mut statuses = BTreeMap::<&str, usize>::new();
+    for task in &logs.instances {
+        *statuses.entry(&task.status).or_default() += 1;
+        for step in &task.steps {
+            observe.extend(step["observe"]["ms"].as_u64());
+            settle.extend(step["observe"]["settle_ms"].as_u64());
+            if step["decision"]["model"] == crate::runner::ROUTINE_MODEL {
+                routine += 1;
+            } else {
+                model.extend(step["decision"]["latency_ms"].as_u64());
+            }
+        }
+    }
+    json!({"task_status": statuses, "routine_steps": routine, "observe_ms": timing(observe),
+        "settle_ms": timing(settle), "model_ms": timing(model)})
+}
+
 pub fn range_metrics(logs: &Logs) -> Value {
     let mut by_tpl: BTreeMap<&str, Vec<&Instance>> = BTreeMap::new();
     let mut by_persona: BTreeMap<&str, Vec<&Instance>> = BTreeMap::new();
@@ -171,6 +199,7 @@ pub fn range_metrics(logs: &Logs) -> Value {
     let per_hour = |n: usize, span: i64| if span != 0 { json!(round(n as f64 / (span as f64 / 3.6e6), 1)) } else { Value::Null };
     let total = steps + logs.orphans;
     json!({
+        "performance": performance(logs),
         "coherence": {
             "completion_by_template": by_tpl.iter().map(|(t, xs)| (t.to_string(), json!(rate(xs.iter().filter(|i| i.status == "done").count(), xs.len())))).collect::<Map<_, _>>(),
             "orphan_steps": logs.orphans,

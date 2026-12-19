@@ -5,6 +5,9 @@ use std::collections::HashMap;
 use anyhow::{Result, anyhow, bail};
 use fancy_regex::Regex;
 
+pub mod skills;
+pub use skills::{compose_file, load_skills};
+
 /// `str.format_map`: `{name}` is looked up, `{{`/`}}` are literal braces; a missing name is an error.
 pub fn format_map(s: &str, get: impl Fn(&str) -> Option<String>) -> Result<String> {
     let mut out = String::with_capacity(s.len());

@@ -124,6 +124,8 @@ pub struct DayRunner<'r> {
     pub set_clock: Option<SetClock<'r>>,
     pub reactor: Option<&'r mut dyn React>,
     pub results: Vec<ItemResult>,
+    /// Attached by the worker, never used to authorize an action.
+    pub memory: Option<(std::path::PathBuf, String)>,
     /// Long-lived apps kept open across tasks (e.g. Outlook once opened during the day).
     keep_apps: BTreeSet<String>,
 }
@@ -140,6 +142,7 @@ impl<'r> DayRunner<'r> {
             set_clock: None,
             reactor: None,
             results: vec![],
+            memory: None,
             keep_apps: BTreeSet::new(),
         }
     }
@@ -224,6 +227,7 @@ impl<'r> DayRunner<'r> {
             self.ended(day, item, "skipped")?;
             return Ok(());
         }
+        self.track(day, item, None)?;
         self.started(day, item)?;
         let mut task = Task::new(t, item.instance(), &mut self.rng)?;
         let mine: BTreeSet<String> = write_paths(&task)?.iter().map(|w| w.to_lowercase()).collect();
@@ -249,9 +253,37 @@ impl<'r> DayRunner<'r> {
             }
             Ok(())
         };
-        let status = desk.run(&mut task, Some(&mut between), !nested, &keep)?.status;
-        self.ended(day, item, &status)?;
+        let outcome = desk.run(&mut task, Some(&mut between), !nested, &keep)?;
+        self.ended(day, item, &outcome.status)?;
+        // A journal error after input must never cause a second delivery.
+        if let Err(e) = self.track(day, item, Some(&outcome)) {
+            self.log.write(json!({"event": "memory_error", "host_ms": now_ms(), "request": item.request, "error": e.to_string()}))?;
+        }
         Ok(())
+    }
+
+    fn track(&self, day: NaiveDate, item: &PlanItem, outcome: Option<&Outcome>) -> Result<()> {
+        use crate::persona::{self, Event};
+        let Some((root, user)) = &self.memory else { return Ok(()) };
+        let request = item.request.clone();
+        if request.is_empty() || persona::load(root, user)?.get(&request).is_none() {
+            return Ok(()); // A plan made before journals existed is still playable.
+        }
+        let at = Self::logical(day, &item.at);
+        let event = match outcome {
+            None => Event::Started { request, attempt: format!("{at}:{}", item.template), at },
+            Some(o) if o.status != "done" => Event::Abandoned { request, at, reason: format!("{}: {}", item.template, o.status) },
+            Some(o) if o.request_evidence.is_none() => return Ok(()),
+            Some(_) if self.templates[&item.template].cap() == "file.write" => Event::Suspended {
+                request, at, until: None, reason: "File checked, awaiting verified delivery".into(),
+            },
+            Some(o) => {
+                // Runner returns done for a request only after its task and request checks succeed.
+                let Some(proof) = o.request_evidence.as_deref().filter(|s| !s.is_empty()) else { return Ok(()) };
+                Event::Fulfilled { request, at, evidence: format!("{}: {proof}", item.template) }
+            }
+        };
+        persona::record(root, user, event)
     }
 
     fn reaction(&mut self, desk: &mut dyn Desk, day: NaiveDate, item: &PlanItem) -> Result<String> {

@@ -91,3 +91,11 @@ Not built, or still partial:
 - Offline forensic analysis pipeline (`analysis/`: Plaso -> DuckDB + Polars + LightGBM) and a recorded human baseline.
 - Pixels-only mode and host-side visual fallback (fixtures exist; not wired into the Rust controller's live loop).
 - Non-ASCII typing (the planner rejects it).
+
+## Persona commitments and performance
+
+Manager requests are recorded in `runs/world/personas/<user>/journal.jsonl`. Replay reconstructs commitments after restarts. A checked file save remains pending until delivery is verified. Inspect a persona at a logical range time with `ludius mind aberg 2026-12-19T09:00`. New manager requests currently start at normal priority with no due date. The optional persona setting `manager_priority_minutes` gives eligible manager messages a head start in mail selection.
+
+Deploy `data/skills` beside `data/templates`. Outlook templates expand shared subgoals before validation and substitution. Destructive permissions stay in the calling template.
+
+Set `LUDIUS_ROUTINE=1` to try local row selection in Outlook archive, file and delete tasks. Ambiguous selections use Decisions. Compare equivalent runs with `ludius metrics LOG.jsonl`. The performance section reports task outcomes, routine steps and median and 95th percentile observation, settling and model times in milliseconds.

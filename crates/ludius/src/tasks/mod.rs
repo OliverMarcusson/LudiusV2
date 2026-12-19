@@ -228,8 +228,7 @@ mod tests {
         // SAFETY: tests in this module only read LUDIUS_DATA.
         unsafe { std::env::set_var("LUDIUS_DATA", data_dir()) };
         let mut n = 0;
-        for e in std::fs::read_dir(data_dir().join("templates")).unwrap() {
-            let p = e.unwrap().path();
+        for p in crate::paths::yaml_files(&data_dir().join("templates")).unwrap() {
             load_template(&p).unwrap_or_else(|e| panic!("{}: {e:#}", p.display()));
             n += 1;
         }

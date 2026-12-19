@@ -285,6 +285,9 @@ pub fn generate_day(llm: &LlmClient, world: &World, persona: &Persona, src: &Sou
             None => requests::planned(&it, &src.templates, &world.root),
         };
         if let Some(why) = why {
+            crate::persona::record(&world.root, user, crate::persona::Event::Abandoned {
+                request: it.request.clone(), at: format!("{date}T00:00"), reason: format!("rejected: {why}").replace(['\r', '\n'], " "),
+            })?;
             requests::remember(&world.root, user, &it.request, &format!("rejected: {why}"))?;
             rejects.push(format!("request {} at {}: {why}", it.template, it.at));
             continue;

@@ -1,0 +1,7 @@
+skill: outlook_new_message_shortcut
+app: outlook
+about: "Open a new, empty mail window from Outlook's main window with Ctrl+N."
+subgoal:
+  goal: "Start a new mail with Ctrl+N"
+  keys: [Ctrl+N]
+  done: {window: {process: outlook.exe, title: "^Untitled - Message"}}

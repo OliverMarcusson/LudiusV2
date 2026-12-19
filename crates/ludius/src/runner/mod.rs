@@ -1,5 +1,6 @@
 //! The step loop: one task on one persona's desktop, subgoal by subgoal (port of loop.py).
 mod act;
+mod routine;
 mod steps;
 mod wrapup;
 
@@ -24,6 +25,7 @@ use crate::reply::{Composer, prepare_answer, prepare_archive, prepare_delete, pr
 use crate::requests;
 use crate::tasks::{Done, Persona, Subgoal, Task, file_baseline, mail_baseline, pixels_window};
 
+pub use routine::ROUTINE_MODEL;
 pub use wrapup::image_reason;
 
 pub const STUCK: &str = "stuck";
@@ -146,11 +148,12 @@ pub struct Outcome {
     pub steps: i64,
     pub reason: String,
     pub subgoals_done: Vec<String>,
+    pub request_evidence: Option<String>,
 }
 
 impl Outcome {
     fn new(status: &str, steps: i64, reason: impl Into<String>, done: &[String]) -> Self {
-        Self { status: status.into(), steps, reason: reason.into(), subgoals_done: done.to_vec() }
+        Self { status: status.into(), steps, reason: reason.into(), subgoals_done: done.to_vec(), request_evidence: None }
     }
 }
 
@@ -221,6 +224,8 @@ pub struct Runner<'a> {
     steps: i64,
     live: i64,
     image: bool,
+    /// LUDIUS_ROUTINE=1: local selection for proven navigation steps (see routine.rs).
+    routine: bool,
     focus_shared: bool,
     observe_ms: u64,
 }
@@ -255,6 +260,7 @@ impl<'a> Runner<'a> {
             steps: 0,
             live: 0,
             image: std::env::var("LUDIUS_DECISION_IMAGE").as_deref() == Ok("1"),
+            routine: routine::enabled(),
             focus_shared: false,
             observe_ms: 0,
         }
@@ -469,6 +475,7 @@ impl<'a> Runner<'a> {
             }
         }
         let (mut reason, mut status) = (String::new(), "done");
+        let mut evidence = None;
         if !task.inst.request.is_empty() {
             let (ok, why) = requests::fulfilled(task, &requests::root());
             self.log.write(json!({"event": "request_check", "host_ms": now_ms(), "task": t, "request": task.inst.request, "fulfilled": ok, "reason": why, "capability": task.template.capability}))?;
@@ -476,11 +483,12 @@ impl<'a> Runner<'a> {
                 // Unrecorded only blocks the delivery.
                 let _ = requests::remember(&requests::root(), &task.owner, &task.inst.request, requests::WRITTEN);
             }
+            if ok { evidence = Some(why.clone()); }
             reason = format!("request: {why}");
             status = if ok { "done" } else { "failed" };
         }
         self.log.write(json!({"event": "task_end", "host_ms": now_ms(), "task": t, "status": status, "steps": steps, "reason": reason}))?;
-        Ok(Outcome::new(status, steps, reason, done))
+        Ok(Outcome { request_evidence: evidence, ..Outcome::new(status, steps, reason, done) })
     }
 
     fn assisted(&mut self, task: &mut Task, name: &str, sg: &Subgoal, t0: Instant, steps: i64, why: &str) -> Result<i64> {

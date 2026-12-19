@@ -273,7 +273,7 @@ pub fn run_task<'a>(
             Err(e) if denied(&e) => {
                 let reason = "desktop not clean, escalation denied";
                 runner.log.write(json!({"event": "task_end", "host_ms": now_ms(), "task": task.template.task, "status": "abandoned", "reason": reason, "steps": 0}))?;
-                return Ok(crate::runner::Outcome { status: "abandoned".into(), steps: 0, reason: reason.into(), subgoals_done: vec![] });
+                return Ok(crate::runner::Outcome { status: "abandoned".into(), steps: 0, reason: reason.into(), subgoals_done: vec![], request_evidence: None });
             }
             r => _ = r?,
         }

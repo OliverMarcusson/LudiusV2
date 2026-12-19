@@ -216,6 +216,7 @@ fn day_thread(cfg: &Config, inp: &DayInput, ready: &mpsc::Sender<Result<()>>, jo
         r
     });
     let mut day = DayRunner::new(templates, &log, inp.clock, seed);
+    day.memory = Some((cfg.runs.clone(), user.clone()));
     day.reactor = reactor.as_mut().map(|r| r as &mut dyn crate::day::React);
     crate::progress::write(&cfg.runs, &user, "preparing", "ready", "Desktop connected, starting day", &inp.plan.date);
     let _ = ready.send(Ok(()));

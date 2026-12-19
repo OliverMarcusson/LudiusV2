@@ -19,6 +19,18 @@ const ATTEMPTS: usize = 2;
 const SHOWN: usize = 1500;
 const REPLY_GATE: f64 = 0.5;
 
+fn mail_rank(delivered: i64, manager: bool, minutes: u8) -> i64 {
+    if manager { delivered.saturating_sub(i64::from(minutes) * 60_000) } else { delivered }
+}
+
+#[test]
+fn manager_priority_is_bounded_and_optional() {
+    let older = mail_rank(0, false, 15);
+    assert!(mail_rank(600_000, true, 15) < older);
+    assert!(mail_rank(600_000, true, 0) > older);
+    assert!(mail_rank(960_000, true, 15) > older);
+}
+
 impl Reactor<'_> {
     /// Mail notifications per sender today and attempts per mail (from this day's ground truth).
     fn mail_counts(&self) -> Result<(HashMap<String, usize>, HashMap<String, usize>)> {
@@ -73,7 +85,11 @@ impl Reactor<'_> {
                     && !(boss.contains(&user) && request(m))
             })
             .collect();
-        new.sort_by_key(|m| m.delivery_ms);
+        let priority = self.persona.manager_priority_minutes;
+        new.sort_by_key(|m| {
+            let manager = m.sender.strip_suffix(&domain).is_some_and(|user| boss.contains(user));
+            mail_rank(m.delivery_ms, manager, priority)
+        });
         // ponytail: one mail per slot; the rest wait for the next slot (the per-sender cap still holds)
         let Some(m) = new.into_iter().next() else { return Ok(()) };
         let user = m.sender.strip_suffix(&domain).unwrap_or_default().to_string();

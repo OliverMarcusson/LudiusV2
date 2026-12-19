@@ -65,6 +65,7 @@ impl Runner<'_> {
         let outside = sg.done.as_ref().is_some_and(|d| d.outside());
         let mut committed = false;
         let mut unreadable_reads = 0;
+        let mut routine_used = false;
         while step < budget {
             step += 1;
             self.live = step;
@@ -238,20 +239,29 @@ impl Runner<'_> {
                 options = all;
             }
             let state = build_state(&v, task, sg, &history, &last_result)?;
-            let choices: Vec<(String, String)> = options.iter().map(|o| (o.key.clone(), o.text.clone())).collect();
-            let mut image = image_reason(shot_why, &snap, self.image);
-            shot_why = None;
-            let shot = if image.is_some() { self.shot(&here) } else { None };
-            if shot.is_none() {
-                image = None;
-            }
-            let decision = match self.decider.decide(&state, &choices, !recovering, shot.as_deref()) {
-                Err(e) if e.is::<DecisionError>() => {
-                    self.log.write(json!({"event": "decision_error", "host_ms": now_ms(), "task": t, "subgoal": name, "step": step, "error": short(&e.to_string(), 300)}))?;
-                    return failed(step - 1, "decision error");
+            // One local pick per subgoal attempt, never in recovery; if it does not finish the step, Decisions takes over.
+            let local = if self.routine && step == 1 && !recovering && !routine_used { self.routine(task, name, sg, &snap, &options, step)? } else { None };
+            routine_used |= local.is_some();
+            let mut image = None;
+            let decision = match local {
+                Some(d) => d,
+                None => {
+                    let choices: Vec<(String, String)> = options.iter().map(|o| (o.key.clone(), o.text.clone())).collect();
+                    image = image_reason(shot_why, &snap, self.image);
+                    let shot = if image.is_some() { self.shot(&here) } else { None };
+                    if shot.is_none() {
+                        image = None;
+                    }
+                    match self.decider.decide(&state, &choices, !recovering, shot.as_deref()) {
+                        Err(e) if e.is::<DecisionError>() => {
+                            self.log.write(json!({"event": "decision_error", "host_ms": now_ms(), "task": t, "subgoal": name, "step": step, "error": short(&e.to_string(), 300)}))?;
+                            return failed(step - 1, "decision error");
+                        }
+                        r => r?,
+                    }
                 }
-                r => r?,
             };
+            shot_why = None;
             let chosen = self.choose(&decision, &options)?;
 
             let mut decider_done = code_done.is_none() && ask.is_none() && decision.subgoal_done >= DONE_THRESHOLD && !recovering;

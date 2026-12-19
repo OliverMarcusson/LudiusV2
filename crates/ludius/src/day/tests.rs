@@ -21,7 +21,7 @@ impl Desk for Fake {
         if hygiene {
             self.calls.borrow_mut().push(if keep.is_empty() { "normalize".into() } else { format!("normalize keep {keep:?}") });
             if self.dirty && self.escalate().is_err() {
-                return Ok(Outcome { status: "abandoned".into(), steps: 0, reason: "escalation denied".into(), subgoals_done: vec![] });
+                return Ok(Outcome { status: "abandoned".into(), steps: 0, reason: "escalation denied".into(), subgoals_done: vec![], request_evidence: None });
             }
         }
         if let Some(t) = &self.time {
@@ -33,7 +33,7 @@ impl Desk for Fake {
             b(self)?;
         }
         let status = if self.fail.contains(&name) { "failed" } else { "done" };
-        Ok(Outcome { status: status.into(), steps: 1, reason: String::new(), subgoals_done: vec![] })
+        Ok(Outcome { status: status.into(), steps: 1, reason: String::new(), subgoals_done: vec![], request_evidence: None })
     }
     fn normalize(&mut self) -> Result<bool> {
         self.calls.borrow_mut().push("normalize".into());
@@ -169,4 +169,40 @@ fn denied_escalation_abandons_the_task_and_the_day_goes_on() {
     let got: Vec<String> = day.run(&mut desk, &plan(vec![note("09:00", false), note("10:00", false)])).unwrap().into_iter().map(|r| r.status).collect();
     assert_eq!(got, ["abandoned", "abandoned"]);
     assert!(!calls.borrow().iter().any(|c| c.starts_with("run")));
+}
+
+#[test]
+fn commitment_survives_restart_and_only_closes_on_verified_delivery() -> Result<()> {
+    use crate::persona::{self, Event, Status};
+    let log = log("commitment");
+    let root = log.path.with_extension("memory");
+    let date = NaiveDate::from_ymd_opt(2026, 11, 3).unwrap();
+    let user = "aberg";
+    let mut write = note("09:00", false);
+    write.request = "m1".into();
+    persona::record(&root, user, Event::Observed {
+        request: write.request.clone(), manager: "boss".into(), subject: "Expenses".into(),
+        task: write.template.clone(), at: "2026-11-02T09:00".into(), due: None, priority: Default::default(),
+    })?;
+    let mut day = DayRunner::new(crate::planner::templates()?, &log, Clock::Compressed, 0);
+    day.memory = Some((root.clone(), user.into()));
+    let state = || persona::load(&root, user).unwrap().get("m1").unwrap().clone();
+    day.track(date, &write, None)?;
+    day.track(date, &write, None)?;
+    assert_eq!(state().attempts, 1);
+    let mut result = Outcome { status: "done".into(), steps: 1, reason: String::new(), subgoals_done: vec![], request_evidence: Some("file checked".into()) };
+    day.track(date, &write, Some(&result))?;
+    assert_eq!(state().status, Status::Suspended);
+    let send = PlanItem { at: "09:30".into(), template: "outlook_send_attachment".into(), request: "m1".into(), ..Default::default() };
+    day.track(date, &send, None)?;
+    result.request_evidence = None;
+    day.track(date, &send, Some(&result))?;
+    assert_eq!(state().status, Status::InProgress);
+    result.request_evidence = Some("delivery verified".into());
+    day.track(date, &send, Some(&result))?;
+    day.track(date, &send, None)?;
+    assert_eq!(state().status, Status::Fulfilled);
+    assert_eq!(state().attempts, 2);
+    assert!(state().reason.is_none());
+    Ok(())
 }

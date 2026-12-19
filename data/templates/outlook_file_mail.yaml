@@ -13,19 +13,8 @@ budget_steps: 40
 budget_minutes: 8
 on_abandon: close_without_saving
 subgoals:
-  open_outlook:
-    goal: "Bring Outlook to the foreground (click Outlook on the taskbar if it is running, or open it from the Start menu)"
-    launch: true
-    keys: [Win]
-    text: launch_query
-    steps: 8
-    done: {foreground: {process: outlook.exe, title: " - Outlook$"}}
-  select_mail:
-    goal: "In the Inbox, click the mail from {sender_name} with the subject {subject} once to select it, even if it already looks selected (do not open it)"
-    steps: 10
-    done:
-      element: {name: 'From {sender_name}, Subject (?:\w+:\s*)*{subject}, ', selected: true}
-      clicked_on: {role: data item, name: 'From {sender_name}, Subject (?:\w+:\s*)*{subject}, '}
+  open_outlook: {use: outlook_open}
+  select_mail: {use: outlook_select_mail}
   open_move_ribbon:
     goal: "Open the Move Items dialog by clicking Move on the Home tab and then clicking Other Folder..."
     steps: 8

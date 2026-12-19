@@ -1,0 +1,10 @@
+skill: outlook_select_mail
+app: outlook
+params: [sender_name, subject]
+about: "Select (not open) one mail in the Inbox list by sender and subject; done only after a click on that row left it selected."
+subgoal:
+  goal: "In the Inbox, click the mail from {sender_name} with the subject {subject} once to select it, even if it already looks selected (do not open it)"
+  steps: 10
+  done:
+    element: {name: 'From {sender_name}, Subject (?:\w+:\s*)*{subject}, ', selected: true}
+    clicked_on: {role: data item, name: 'From {sender_name}, Subject (?:\w+:\s*)*{subject}, '}

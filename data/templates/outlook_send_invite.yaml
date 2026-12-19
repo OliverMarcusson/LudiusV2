@@ -13,13 +13,7 @@ budget_steps: 40
 budget_minutes: 8
 on_abandon: close_without_saving
 subgoals:
-  open_outlook:
-    goal: "Bring Outlook to the foreground (click Outlook on the taskbar if it is running, or open it from the Start menu)"
-    launch: true
-    keys: [Win]
-    text: launch_query
-    steps: 8
-    done: {foreground: {process: outlook.exe, title: " - Outlook$"}}
+  open_outlook: {use: outlook_open}
   new_meeting_ribbon:
     goal: "Start a new meeting by clicking New Items on the Home tab and then clicking Meeting"
     steps: 8

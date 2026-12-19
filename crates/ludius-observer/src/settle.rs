@@ -170,9 +170,26 @@ impl Settle {
             if now - start >= timeout_ms as u64 {
                 return (false, (now - start) as u32);
             }
-            std::thread::sleep(Duration::from_millis(25));
+            let elapsed = now - start;
+            let quiet = now.saturating_sub(self.last.load(Ordering::Relaxed));
+            let delay = poll_delay(quiet_ms as u64, quiet, timeout_ms as u64, elapsed);
+            std::thread::sleep(Duration::from_millis(delay));
         }
     }
+}
+
+// Keep checking foreground changes at least every 25ms, but avoid a full extra poll
+// when only a few milliseconds remain. Recheck both the HWND and event time after waking.
+fn poll_delay(quiet_ms: u64, quiet: u64, timeout_ms: u64, elapsed: u64) -> u64 {
+    25.min(quiet_ms.saturating_sub(quiet)).min(timeout_ms.saturating_sub(elapsed))
+}
+
+#[test]
+fn settle_poll_respects_both_deadlines() {
+    assert_eq!(poll_delay(300, 0, 5000, 0), 25);
+    assert_eq!(poll_delay(300, 297, 5000, 500), 3);
+    assert_eq!(poll_delay(300, 1, 5000, 4999), 1);
+    assert_eq!(poll_delay(300, 300, 5000, 500), 0);
 }
 
 fn duplicate() -> Result<IDXGIOutputDuplication> {

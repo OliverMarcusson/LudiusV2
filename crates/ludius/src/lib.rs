@@ -19,6 +19,7 @@ pub use ludius_mail as mail;
 pub mod nightly;
 pub mod options;
 pub mod paths;
+pub mod persona;
 pub mod planner;
 pub mod policy;
 pub mod progress;

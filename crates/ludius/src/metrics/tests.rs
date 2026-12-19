@@ -84,3 +84,21 @@ fn held_out_is_unavailable_rather_than_optimistic() {
     let inst = load(&shared, &root_of(&shared).unwrap()).unwrap().instances;
     assert!(held_out(&inst, &inst, HOLDOUT_FRACTION, HOLDOUT_SALT)["reason"].as_str().unwrap().contains("both labels"));
 }
+
+#[test]
+fn latency_excludes_local_choices_and_missing_samples() {
+    let d = dir("timings");
+    let file = log(d.join("test.jsonl"), 100, "start", 1);
+    let paths = [file];
+    let mut logs = load(&paths, &root_of(&paths).unwrap()).unwrap();
+    let steps = &mut logs.instances[0].steps;
+    steps[0]["decision"] = json!({"model": crate::runner::ROUTINE_MODEL, "latency_ms": 0});
+    steps[1]["decision"] = json!({"model": "remote", "latency_ms": 250});
+    steps[2]["observe"] = json!({"ms": 800});
+    let perf = performance(&logs);
+    assert_eq!(perf["model_ms"], json!({"samples": 1, "p50": 250, "p95": 250}));
+    assert_eq!(perf["routine_steps"], 1);
+    assert_eq!(perf["observe_ms"]["p50"], 800);
+    assert!(perf["settle_ms"]["p50"].is_null());
+    assert_eq!(timing((1..=100).rev().collect())["p95"], 95);
+}

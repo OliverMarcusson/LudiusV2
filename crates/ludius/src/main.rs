@@ -16,6 +16,7 @@ use ludius_proto::v1::lifecycle_request::Op;
 use rand::SeedableRng;
 
 const USAGE: &str = "usage: ludius [--agent ADDR] [--vm VM] run TASK.yaml [--persona P.yaml] [--clock realtime|compressed] [--seed N] [--variant N] [--model M] [--log PATH] [--restore CHECKPOINT]
+       ludius mind USER [YYYY-MM-DDTHH:MM]
        ludius plan-worker --temporal HOST:PORT [--model M]
        ludius [--agent ADDR] [--vm VM] worker --temporal HOST:PORT [--persona USER|P.yaml] [--model M]
        ludius [--agent ADDR] range up|status|interactions [USER...] [--temporal HOST:PORT] [--model M] [--timezone TZ] [--clock C] [--day-at HH:MM] [--plan-at HH:MM] [--today]
@@ -67,6 +68,16 @@ fn planner_llm(key: &str) -> Result<LlmClient> {
 fn main() -> Result<()> {
     load_env();
     let mut args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().is_some_and(|a| a == "mind") {
+        anyhow::ensure!((2..=3).contains(&args.len()), "usage: ludius mind USER [YYYY-MM-DDTHH:MM]");
+        let state = ludius::persona::load(&runs(), &args[1])?;
+        let attention = args.get(2).map(|at| state.attention(at)).transpose()?
+            .map(|ranked| ranked.iter().map(|c| c.request.clone()).collect::<Vec<_>>());
+        println!("{}", serde_json::to_string_pretty(&serde_json::json!({
+            "user": args[1], "commitments": state.commitments, "attention": attention
+        }))?);
+        return Ok(());
+    }
     if args.first().is_some_and(|a| a == "setup") {
         return ludius::setup::main(&args[1..], &root());
     }

@@ -1,0 +1,10 @@
+skill: outlook_open
+app: outlook
+about: "Bring Outlook's main window to the foreground, launching it from Start search if it is not running."
+subgoal:
+  goal: "Bring Outlook to the foreground (click Outlook on the taskbar if it is running, or open it from the Start menu)"
+  launch: true
+  keys: [Win]
+  text: launch_query
+  steps: 8
+  done: {foreground: {process: outlook.exe, title: " - Outlook$"}}

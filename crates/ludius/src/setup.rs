@@ -1245,6 +1245,7 @@ fn personas(spec: &Spec, l: &Layout) -> Result<()> {
                 think_mean_s: f64::from(rng.random_range(12..=25_u32)) / 10.0,
                 pointer_ms: (rng.random_range(180..=240), rng.random_range(480..=620)),
                 risk_profile: vec![],
+                manager_priority_minutes: rng.random_range(0..=45),
                 tz: spec.personas.tz.clone(),
             };
             std::fs::write(l.personas().join(format!("{}.yaml", persona.user)), serde_yaml::to_string(&persona)?)?;

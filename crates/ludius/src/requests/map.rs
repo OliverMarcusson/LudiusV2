@@ -13,10 +13,11 @@ use crate::decisions::{Decision, Options};
 use crate::mail::{self, Message};
 use crate::planner::{Person, PlanItem, World, load_plan};
 use crate::policy::Policy;
+use crate::persona::{self, Event};
 use crate::reply::{RECENT_DAYS, py_repr};
 use crate::tasks::{Persona, Template};
 
-/// The boss's sent requests in `user`'s Inbox not yet mapped or answered, newest first, at most MAPPED_MAX.
+/// The boss's sent requests in `user`'s Inbox not yet mapped or answered, in attention order, at most MAPPED_MAX.
 pub fn pending(world: &World, user: &str, boss: &Person, inbox: Option<&[Message]>, policy: &Policy, date: NaiveDate) -> Result<Vec<Message>> {
     let mut done: BTreeSet<String> = seen(&world.root, user)?.into_keys().collect();
     let suffix = format!("-{user}.yaml");
@@ -29,18 +30,32 @@ pub fn pending(world: &World, user: &str, boss: &Person, inbox: Option<&[Message
             done.extend(plan.items.into_iter().map(|it| it.request).filter(|r| !r.is_empty()));
         }
     }
-    let sent: BTreeSet<String> = days(&world.root)?.into_iter().flat_map(|d| d.requests).filter(|r| r.to == user && r.status.as_deref() == Some("sent")).map(|r| r.msgid).collect();
+    let Some(inbox) = inbox else { return Ok(vec![]) };
+    let sent: BTreeMap<_, _> = days(&world.root)?.into_iter().flat_map(|d| d.requests)
+        .filter(|r| r.to == user && r.manager == boss.user && r.status.as_deref() == Some("sent"))
+        .map(|r| (r.msgid, r.task)).collect();
     let since = (date - Duration::days(RECENT_DAYS)).and_hms_opt(0, 0, 0).unwrap().and_utc().timestamp_millis();
     let from = addr(&boss.user);
-    let mut out: Vec<Message> = inbox
-        .unwrap_or_default()
-        .iter()
-        .filter(|m| m.sender == from && m.cls == "IPM.Note" && sent.contains(&m.msgid) && !m.subject.is_empty() && !done.contains(&m.msgid) && m.delivery_ms >= since && !policy.mail_reserved(&m.sender, &m.subject, &m.body))
-        .cloned()
-        .collect();
-    out.sort_by_key(|m| -m.delivery_ms);
-    out.truncate(MAPPED_MAX);
-    Ok(out)
+    let mut eligible = BTreeMap::new();
+    for m in inbox {
+        let Some(task) = sent.get(&m.msgid) else { continue };
+        if m.sender != from || m.cls != "IPM.Note" || m.subject.trim().is_empty() || done.contains(&m.msgid)
+            || m.delivery_ms < since || policy.mail_reserved(&m.sender, &m.subject, &m.body) {
+            continue;
+        }
+        let Some(delivered) = chrono::DateTime::from_timestamp_millis(m.delivery_ms) else { continue };
+        persona::record(&world.root, user, Event::Observed {
+            request: m.msgid.clone(), manager: boss.user.clone(), subject: m.subject.clone(),
+            task: task.clone(), at: delivered.format("%Y-%m-%dT%H:%M:%S").to_string(),
+            due: None, priority: Default::default(),
+        })?;
+        eligible.insert(m.msgid.as_str(), m);
+    }
+    if eligible.is_empty() { return Ok(vec![]) }
+    // Memory can rank eligible mail, but can never make a missing or reserved message eligible.
+    let state = persona::load(&world.root, user)?;
+    Ok(state.attention(&format!("{date}T00:00"))?.into_iter()
+        .filter_map(|c| eligible.get(c.request.as_str()).copied()).take(MAPPED_MAX).cloned().collect())
 }
 
 /// Each pending mail mapped to one plan item: the Decider picks the task (fail closed), the LLM fills it in.
@@ -64,7 +79,11 @@ pub fn candidates(llm: &mut dyn FnMut(&str) -> Result<Item>, decide: &mut dyn Fn
         };
         let p = d.probabilities.get(&d.choice).copied().unwrap_or(0.0);
         let Some(t) = kinds.get(&d.choice).filter(|_| p >= DECISION_MIN) else {
-            remember(&world.root, &persona.user, &m.msgid, &format!("decision {} {p:.2}", d.choice))?;
+            let why = format!("decision {} {p:.2}", d.choice);
+            persona::record(&world.root, &persona.user, Event::Abandoned {
+                request: m.msgid.clone(), at: format!("{date}T00:00"), reason: why.clone(),
+            })?;
+            remember(&world.root, &persona.user, &m.msgid, &why)?;
             notes.push(format!("request {}: Decisions maps it to {} ({p:.2}), not planned", py_repr(&m.subject), d.choice));
             continue;
         };

@@ -358,3 +358,40 @@ fn off_track_recovery_dismisses_unexpected_popup_and_detour_acts_before_done_ask
     assert!(ok2, "detour should succeed after clicking: {why2}");
     assert!(steps2 >= 1 && agent2.clicks.get() >= 1, "detour exited in {steps2} steps / {} clicks without acting!", agent2.clicks.get());
 }
+
+#[test]
+fn routine_selects_one_live_mail_row_or_defers() -> Result<()> {
+    use ludius_proto::v1::Window;
+    let agent = Fake::default();
+    let log = log();
+    let mut r = runner(&agent, &log);
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/templates/outlook_archive_mail.yaml");
+    let t = crate::tasks::load_template(&path)?;
+    let inst = crate::tasks::TaskInstance { template: t.task.clone(), params: t.example.clone(), variant: Some(0), ..Default::default() };
+    let mut task = Task::new(t, inst, &mut StdRng::seed_from_u64(0))?;
+    task.values.insert("sender_name".into(), "Anna".into());
+    task.values.insert("subject".into(), "Expenses".into());
+    let sg = task.subgoal("select_mail")?;
+    let row = Element {
+        role: "data item".into(), enabled: true, name: "From Anna, Subject Expenses, ".into(),
+        bounds: Some(Rect { width: 100, height: 20, ..Default::default() }), ..Default::default()
+    };
+    let mut snap = Snapshot {
+        settled: true, elements: vec![row.clone()],
+        windows: vec![Window { process_name: "OUTLOOK.EXE".into(), kind: Kind::Foreground as i32, ..Default::default() }],
+        ..Default::default()
+    };
+    let options = [Opt { key: "click:1".into(), kind: "click".into(), element: Some(row.clone()), ..Default::default() }];
+    let mut pick = |name, snap: &Snapshot| r.routine(&task, name, &sg, snap, &options, 1);
+    assert_eq!(pick("select_mail", &snap)?.unwrap().model, ROUTINE_MODEL);
+    assert!(pick("archive_mail", &snap)?.is_none());
+    snap.settled = false;
+    assert!(pick("select_mail", &snap)?.is_none());
+    snap.settled = true;
+    snap.dropped_elements = 1;
+    assert!(pick("select_mail", &snap)?.is_none());
+    snap.dropped_elements = 0;
+    snap.elements.push(row);
+    assert!(pick("select_mail", &snap)?.is_none());
+    Ok(())
+}
