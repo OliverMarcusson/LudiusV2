@@ -560,9 +560,11 @@ export function RunManager({ catalog }: { catalog: Catalog | null }) {
                       if (typeof v[0] === "number") setSocial(v[0]);
                     }}
                   />
-                  <div className="mt-1.5 flex justify-between text-[11px] text-muted-foreground tabular-nums">
+                  <div className="relative mt-1.5 flex justify-between text-[11px] text-muted-foreground tabular-nums">
                     <span>Off (0×)</span>
-                    <span>Normal (1×)</span>
+                    <span className="absolute inset-x-2">
+                      <span className="absolute left-1/3 -translate-x-1/2 whitespace-nowrap">Normal (1×)</span>
+                    </span>
                     <span>High (3×)</span>
                   </div>
                 </div>
