@@ -1,0 +1,18 @@
+---
+# Local Hyper-V range server (ludius-local-srv01, hostname srv01): overrides on top of infra/ansible/group_vars/all/main.yml.
+# repo_root is the bundle root on the guest (guest-run.sh passes it); secrets come from the generated, ignored secrets.yml.
+hypervisor: hyperv
+mail_backend: grommunio
+range_personas: [{user: aberg}, {user: dkoster}, {user: eyilmaz}]
+narrative_file: "{{ repo_root }}/runs/world/narrative.yaml"
+intranet_dir: "{{ repo_root }}/data/intranet"
+intranet_json: "{{ repo_root }}/build/intranet.json"
+persona_dir: "{{ repo_root }}/data/personas"
+guest_out: "{{ repo_root }}/out"
+range_tls_ca: "{{ guest_out }}/range-ca.crt"
+chat_pki_dir: "{{ guest_out }}/chat"
+chat_role_dir: "{{ repo_root }}/infra/ansible/roles/chat01"
+intranet_host: intranet.{{ domain }}
+share_root: /srv/shares
+# The controller's share reader (ludius-share reads with smbclient as LUDIUS_EWS_USER): read-only on every team share.
+share_reader: "{{ ews_user }}"

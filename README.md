@@ -17,12 +17,12 @@ Built on Proxmox. An LLM planner (via OpenRouter, default `deepseek/deepseek-v4.
 | `data/` | Templates (Outlook, Word, Excel, PowerPoint, Notepad, WordPad, Explorer, Edge, Mattermost chat, PowerShell), personas, intranet pages and downloads, capabilities, hand-written task instances |
 | `web/console/` | Operator console UI (React, shadcn/ui, Vite), served by `ludius-console` |
 | `fixtures/` | Recorded snapshots + console frames + expected choices for offline replay |
-| `infra/` | Packer + Ansible provisioning for Proxmox (`packer/`, `ansible/`), compose stack (`compose/`, `box/`), Tailscale/Caddy console exposure (`console/`), and archived local Hyper-V scripts (`hyperv/`) |
+| `infra/` | Packer + Ansible provisioning for Proxmox (`packer/`, `ansible/`), compose stack (`compose/`, `box/`), Tailscale/Caddy console exposure (`console/`), and the [local Hyper-V lab](infra/hyperv/local/README.md) |
 | `guest/` | Test fixture apps (`drawnapp/`, `javaapp/`) |
 
 ## Setup
 
-The range runs on a Proxmox box: [docs/proxmox-bringup.md](docs/proxmox-bringup.md), [docs/range-operations.md](docs/range-operations.md), and [infra/README.md](infra/README.md). Add `OPENROUTER_API_KEY=...` (or `OPENROUTER_KEY_FILE`) to `.env`. (The local Hyper-V setup and the C# host agent and observer were dropped.)
+The range runs on a Proxmox box: [docs/proxmox-bringup.md](docs/proxmox-bringup.md), [docs/range-operations.md](docs/range-operations.md), and [infra/README.md](infra/README.md). Add `OPENROUTER_API_KEY=...` (or `OPENROUTER_KEY_FILE`) to `.env`. For a Windows host with one server and three desktops, see the [local Hyper-V lab](infra/hyperv/local/README.md).
 
 ## Run
 

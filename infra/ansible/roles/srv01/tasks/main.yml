@@ -177,6 +177,7 @@
   ansible.builtin.include_tasks: "{{ mail_backend }}.yml"
 
 - name: Outbound SMTP dropped
+  tags: [srv01_firewall]
   ansible.builtin.copy:
     dest: /etc/nftables.conf
     content: |
@@ -192,6 +193,7 @@
   register: nft
 
 - name: Load nftables
+  tags: [srv01_firewall]
   ansible.builtin.systemd_service:
     name: nftables
     enabled: true

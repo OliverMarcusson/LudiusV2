@@ -39,20 +39,40 @@ fn quoteattr(s: &str) -> String {
     format!("\"{}\"", esc(s).replace('"', "&quot;").replace('\n', "&#10;").replace('\r', "&#13;").replace('\t', "&#9;"))
 }
 
+fn persona_password(mailbox: &str, range_domain: &str, suffix: &str) -> Option<String> {
+    let (login, domain) = mailbox.split_once('@')?;
+    if !crate::user_ok(login) || domain.is_empty() || domain != range_domain || suffix.trim().is_empty() {
+        return None;
+    }
+    Some(format!("{login}{}", suffix.trim()))
+}
+
 /// The SOAP response text when every response message is Success; None = unknown.
 pub fn call(mailbox: &str, body: &str) -> Option<String> {
-    let (url, user, secret) = (env("LUDIUS_EWS_URL"), env("LUDIUS_EWS_USER"), env("LUDIUS_EWS_PASSWORD_FILE"));
-    if !url.starts_with("https://") || user.is_empty() || secret.is_empty() {
+    let url = env("LUDIUS_EWS_URL");
+    if !url.starts_with("https://") {
         return None;
     }
     let ca = std::env::var("LUDIUS_EWS_CA")
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|_| root().join("infra/ansible/build/range-ca.crt"));
+    let (user, password, impersonation) = if env("LUDIUS_EWS_AUTH") == "persona" {
+        // Grommunio community mailboxes sign in directly. Never try another account on failure.
+        let suffix = std::fs::read_to_string(env("LUDIUS_PERSONA_PASSWORD_SUFFIX_FILE")).ok()?;
+        let password = persona_password(mailbox, crate::domain(), &suffix)?;
+        (mailbox.to_string(), password, String::new())
+    } else {
+        let user = env("LUDIUS_EWS_USER");
+        let password = std::fs::read_to_string(env("LUDIUS_EWS_PASSWORD_FILE")).ok()?.trim().to_string();
+        if user.is_empty() || password.is_empty() {
+            return None;
+        }
+        let header = format!("<t:ExchangeImpersonation><t:ConnectingSID><t:PrimarySmtpAddress>{}</t:PrimarySmtpAddress></t:ConnectingSID></t:ExchangeImpersonation>", esc(mailbox));
+        (user, password, header)
+    };
     let envelope = format!(
-        r#"<?xml version="1.0" encoding="utf-8"?><soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/" xmlns:t="{T}" xmlns:m="{M}"><soap:Header><t:RequestServerVersion Version="Exchange2016"/><t:ExchangeImpersonation><t:ConnectingSID><t:PrimarySmtpAddress>{}</t:PrimarySmtpAddress></t:ConnectingSID></t:ExchangeImpersonation></soap:Header><soap:Body>{body}</soap:Body></soap:Envelope>"#,
-        esc(mailbox)
+        r#"<?xml version="1.0" encoding="utf-8"?><soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/" xmlns:t="{T}" xmlns:m="{M}"><soap:Header><t:RequestServerVersion Version="Exchange2016"/>{impersonation}</soap:Header><soap:Body>{body}</soap:Body></soap:Envelope>"#
     );
-    let password = std::fs::read_to_string(secret).ok()?.trim().to_string();
     let cert = reqwest::Certificate::from_pem(&std::fs::read(ca).ok()?).ok()?;
     // a redirect is never followed: it could point out of the range
     let mut b = reqwest::blocking::Client::builder().redirect(reqwest::redirect::Policy::none()).tls_certs_only([cert]).timeout(Duration::from_secs(30));
@@ -334,6 +354,16 @@ pub fn send(sender: &str, sender_name: &str, to: &str, to_name: &str, subject: &
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn direct_auth_is_scoped_to_one_range_mailbox() {
+        let domain = "corp.ludius.test";
+        assert_eq!(persona_password("alex@corp.ludius.test", domain, "-test\n").as_deref(), Some("alex-test"));
+        for mailbox in ["alex", "@corp.ludius.test", "alex@outside.invalid", "alex@other@corp.ludius.test", "../alex@corp.ludius.test"] {
+            assert!(persona_password(mailbox, domain, "-test").is_none());
+        }
+        assert!(persona_password("alex@corp.ludius.test", domain, " ").is_none());
+    }
 
     #[test]
     fn parses_an_item() {

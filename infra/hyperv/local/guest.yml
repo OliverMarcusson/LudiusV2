@@ -1,0 +1,465 @@
+---
+# Local Hyper-V range server: Samba AD + grommunio (srv01 role, unchanged), Mattermost (chat01 role's files, minus its
+# NTP client and default_server vhost, since srv01 is the range time source and grommunio owns the default vhost),
+# intranet (dc01 role's page template) and team shares, all on one Debian 13 guest. Runs on the guest itself
+# (guest-run.sh, connection local) while the guest still has its build uplink; provision.ps1 seals the uplink afterwards.
+- name: Local srv01
+  hosts: localhost
+  connection: local
+  become: true
+  gather_facts: false
+  vars_files:
+    - "{{ repo_root }}/infra/ansible/group_vars/all/main.yml"
+    - guest-vars.yml
+    - "{{ repo_root }}/build/secrets.yml"
+  tasks:
+    - name: Inputs (personas in the narrative, licence cap, generated secrets)
+      ansible.builtin.assert:
+        that:
+          - personas | length > 0 and personas | length <= grommunio_login_mailboxes | int
+          - personas | difference(people | map(attribute='user')) | length == 0
+          - people | map(attribute='user') | select('match', '^[a-z][a-z0-9._-]{0,19}$') | list | length == people | length
+          - ews_user not in people | map(attribute='user')
+          - dc_admin_password is match('^(?=.*[a-z])(?=.*[A-Z])(?=.*[0-9]).{12,}$')
+          - grommunio_admin_password | length >= 12 and ews_password | length >= 12 and user_password_suffix | length >= 6
+        fail_msg: personas missing from {{ narrative_file }} or over the grommunio licence (5), unsafe users, or a weak or missing secret
+
+    - name: Range address on a NIC and the build uplink (default route) on another
+      ansible.builtin.shell: |
+        set -eo pipefail
+        range=$(ip -o -4 addr show | awk -v a="{{ srv01_ip }}/24" '$4 == a {print $2; exit}')
+        up=$(ip -4 route show default | awk '{print $5; exit}')
+        test -n "$range" || { echo "no NIC has {{ srv01_ip }}/24" >&2; exit 1; }
+        test -n "$up" || { echo 'no default route: the build uplink is not up' >&2; exit 1; }
+        test "$range" != "$up" || { echo "the default route uses the range NIC $range" >&2; exit 1; }
+        echo "$up"
+      args:
+        executable: /bin/bash
+      register: uplink_if
+      changed_when: false
+
+    - name: Uplink interface for the srv01 role (Samba's DNS forwarder while provisioning)
+      ansible.builtin.set_fact:
+        srv01_uplink_if: "{{ uplink_if.stdout }}"
+
+    - name: Output folders (fetched back to the host)
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        mode: "0700"
+      loop: ["{{ guest_out }}", "{{ chat_pki_dir }}"]
+
+    - name: Samba AD, NTP, grommunio (srv01 role)
+      ansible.builtin.include_role:
+        name: srv01
+
+    # ---- Team shares on the DC (narrative shares; members change, the share reader reads) ----
+
+    - name: Smbclient (share checks here; the controller reads the same way)
+      ansible.builtin.apt:
+        name: [smbclient, python3]
+
+    - name: Share reader account {{ share_reader }}
+      ansible.builtin.shell: |
+        set -e
+        if samba-tool user show "$U" >/dev/null 2>&1; then
+          samba-tool user setpassword "$U" --newpassword="$P" >/dev/null
+        else
+          samba-tool user create "$U" "$P" --description='Ludius share and mail-check reader' >/dev/null
+        fi
+        samba-tool user setexpiry "$U" --noexpiry >/dev/null
+      environment:
+        U: "{{ share_reader }}"
+        P: "{{ ews_password }}"
+      changed_when: false
+      no_log: true
+
+    - name: Share root (users traverse it; each share's NT ACL guards the share itself)
+      ansible.builtin.file:
+        path: "{{ share_root }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0711"
+
+    - name: Share folders (owner and mode then come from the NT ACL below)
+      ansible.builtin.file:
+        path: "{{ share_root }}/{{ item.key }}"
+        state: directory
+      loop: "{{ team_shares | dict2items }}"
+      loop_control:
+        label: "{{ item.key }}"
+
+    - name: Share ACLs (SYSTEM and admins full, members modify, reader read)
+      ansible.builtin.shell: |
+        set -eo pipefail
+        sid() { wbinfo --name-to-sid "{{ domain_netbios }}\\$1" | awk '{print $1}'; }
+        acl="O:BAG:DUD:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;$(sid {{ share_reader }}))"
+        for u in {{ item.value | join(' ') }}; do acl+="(A;OICI;0x1301bf;;;$(sid "$u"))"; done
+        samba-tool ntacl set "$acl" "{{ share_root }}/{{ item.key }}"
+      args:
+        executable: /bin/bash
+      loop: "{{ team_shares | dict2items }}"
+      loop_control:
+        label: "{{ item.key }}"
+      changed_when: false
+
+    - name: Share definitions
+      ansible.builtin.blockinfile:
+        path: /etc/samba/smb.conf
+        marker: "# {mark} ludius team shares"
+        block: |
+          {% for name, members in team_shares.items() %}
+          [{{ name }}]
+              path = {{ share_root }}/{{ name }}
+              read only = no
+              valid users = {{ (members + [share_reader]) | map('regex_replace', '^', domain_netbios ~ '\\') | join(' ') }}
+              read list = {{ domain_netbios }}\{{ share_reader }}
+          {% endfor %}
+        validate: testparm -s --suppress-prompt %s
+      register: shares_conf
+
+    - name: Reload Samba shares
+      ansible.builtin.command: smbcontrol all reload-config
+      when: shares_conf is changed
+      changed_when: true
+
+    # ---- Chat (Mattermost, sign-in by client certificate), from the chat01 role's files ----
+
+    - name: Chat packages
+      ansible.builtin.apt:
+        name: [postgresql, nginx, python3, curl, openssl]
+
+    - name: PostgreSQL running
+      ansible.builtin.systemd_service:
+        name: postgresql
+        state: started
+        enabled: true
+
+    - name: PostgreSQL socket up (the cluster starts after the package)
+      ansible.builtin.wait_for:
+        path: /var/run/postgresql/.s.PGSQL.5432
+        timeout: 120
+
+    - name: Mattermost account
+      ansible.builtin.user:
+        name: mattermost
+        system: true
+        home: /opt/mattermost
+        create_home: false
+        shell: /usr/sbin/nologin
+
+    - name: Mattermost database (peer auth over the socket)
+      ansible.builtin.shell: |
+        set -eu
+        q() { runuser -u postgres -- psql -tAc "$1"; }
+        [ "$(q "select 1 from pg_roles where rolname = 'mattermost'")" = 1 ] || { runuser -u postgres -- createuser mattermost; echo changed; }
+        [ "$(q "select 1 from pg_database where datname = 'mattermost'")" = 1 ] || { runuser -u postgres -- createdb -O mattermost mattermost; echo changed; }
+      args:
+        chdir: /
+      register: db
+      changed_when: "'changed' in db.stdout"
+
+    - name: Mattermost release, checked
+      ansible.builtin.get_url:
+        url: "{{ mattermost_url }}"
+        dest: /opt/{{ mattermost_url | basename }}
+        checksum: sha256:{{ mattermost_sha256 }}
+        mode: "0644"
+
+    - name: Mattermost unpacked
+      ansible.builtin.unarchive:
+        src: /opt/{{ mattermost_url | basename }}
+        dest: /opt
+        remote_src: true
+        owner: mattermost
+        group: mattermost
+        creates: /opt/mattermost/bin/mattermost
+
+    - name: Mattermost data and SSO folders
+      ansible.builtin.file:
+        path: "{{ item.path }}"
+        state: directory
+        owner: "{{ item.owner }}"
+        group: "{{ item.owner }}"
+        mode: "{{ item.mode }}"
+      loop:
+        - { path: /opt/mattermost/data, owner: mattermost, mode: "0750" }
+        - { path: /etc/ludius-chat, owner: root, mode: "0755" }
+
+    - name: SSO client secret (made once)
+      ansible.builtin.shell: umask 077 && openssl rand -hex 32 > /etc/ludius-chat/sso-secret
+      args:
+        creates: /etc/ludius-chat/sso-secret
+
+    - name: SSO client secret read
+      ansible.builtin.slurp:
+        src: /etc/ludius-chat/sso-secret
+      register: sso_secret
+
+    - name: Mattermost settings
+      ansible.builtin.template:
+        src: "{{ chat_role_dir }}/templates/mattermost.env.j2"
+        dest: /etc/mattermost.env
+        mode: "0600"
+      vars:
+        chat_sso_secret: "{{ sso_secret.content | b64decode | trim }}"
+      no_log: true
+      register: mm_env
+
+    - name: Mattermost service
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/mattermost.service
+        mode: "0644"
+        content: |
+          [Unit]
+          Description=Mattermost
+          After=network.target postgresql.service
+          Requires=postgresql.service
+
+          [Service]
+          Type=notify
+          ExecStart=/opt/mattermost/bin/mattermost
+          EnvironmentFile=/etc/mattermost.env
+          Environment=MALLOC_ARENA_MAX=2
+          WorkingDirectory=/opt/mattermost
+          User=mattermost
+          Group=mattermost
+          TimeoutStartSec=600
+          KillMode=mixed
+          Restart=always
+          RestartSec=10
+          LimitNOFILE=49152
+
+          [Install]
+          WantedBy=multi-user.target
+      register: mm_unit
+
+    - name: Narrative people for the SSO shim (account -> id, address, name)
+      ansible.builtin.copy:
+        dest: /etc/ludius-chat/users.json
+        mode: "0644"
+        content: |
+          {
+          {% for p in people %}
+            {{ p.user | to_json }}: {"id": {{ (p.user | hash('sha1'))[:12] | int(base=16) }}, "email": {{ (p.user ~ '@' ~ mail_domain) | to_json }}, "name": {{ p.name | to_json }}}{{ '' if loop.last else ',' }}
+          {% endfor %}
+          }
+      register: sso_users
+
+    - name: SSO shim and chat-post
+      ansible.builtin.copy:
+        src: "{{ chat_role_dir }}/files/{{ item.src }}"
+        dest: "{{ item.dest }}"
+        mode: "0755"
+      loop:
+        - { src: chat-sso.py, dest: /usr/local/lib/chat-sso.py }
+        - { src: chat-post.py, dest: /usr/local/sbin/chat-post }
+      register: sso_code
+
+    - name: SSO shim service (loopback only, no privileges)
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/chat-sso.service
+        mode: "0644"
+        content: |
+          [Unit]
+          Description=Ludius chat SSO (client certificate via nginx -> GitLab-style OAuth for Mattermost)
+
+          [Service]
+          ExecStart=/usr/bin/python3 /usr/local/lib/chat-sso.py
+          Environment=CLIENT_ID=ludius-chat USERS=/etc/ludius-chat/users.json
+          Environment=REDIRECT=https://{{ chat_host }}/signup/gitlab/complete
+          LoadCredential=secret:/etc/ludius-chat/sso-secret
+          DynamicUser=true
+          Restart=always
+
+          [Install]
+          WantedBy=multi-user.target
+      register: sso_unit
+
+    - name: Chat services up (restarted on a change)
+      ansible.builtin.systemd_service:
+        name: "{{ item.name }}"
+        state: "{{ 'restarted' if item.changed else 'started' }}"
+        enabled: true
+        daemon_reload: true
+      loop:
+        - { name: chat-sso, changed: "{{ sso_users is changed or sso_code is changed or sso_unit is changed }}" }
+        - { name: mattermost, changed: "{{ mm_env is changed or mm_unit is changed }}" }
+      loop_control:
+        label: "{{ item.name }}"
+
+    - name: Chat CA, server certificate and one client certificate per person (made once, keys stay here)
+      ansible.builtin.shell: |
+        set -euo pipefail
+        umask 077; mkdir -p /etc/ludius-chat/pki/clients; cd /etc/ludius-chat/pki
+        sign() { local f=$1; shift; openssl x509 -req -in "$f.csr" -CA ca.crt -CAkey ca.key -CAcreateserial -days 3650 -out "$f.crt" -extfile <(printf '%s\n' "$@" basicConstraints=CA:false); }
+        [ -f ca.crt ] || { openssl req -x509 -newkey rsa:3072 -nodes -keyout ca.key -out ca.crt -days 3650 -subj "/CN=Ludius chat CA" \
+          -addext basicConstraints=critical,CA:true -addext keyUsage=critical,keyCertSign,cRLSign; rm -f server.crt clients/*; echo changed; }
+        [ -f server.crt ] || { openssl req -newkey rsa:2048 -nodes -keyout server.key -out server.csr -subj "/CN={{ chat_host }}"
+          sign server subjectAltName=DNS:{{ chat_host }} extendedKeyUsage=serverAuth; echo changed; }
+        for u in {{ people | map(attribute='user') | join(' ') }}; do
+          [ -f "clients/$u.p12" ] && continue
+          openssl req -newkey rsa:2048 -nodes -keyout "clients/$u.key" -out "clients/$u.csr" -subj "/CN=$u" 2>/dev/null
+          sign "clients/$u" extendedKeyUsage=clientAuth
+          # 3DES and SHA1, so the PFX import of Windows 10 reads it
+          openssl pkcs12 -export -in "clients/$u.crt" -inkey "clients/$u.key" -out "clients/$u.p12" -passout pass: \
+            -certpbe PBE-SHA1-3DES -keypbe PBE-SHA1-3DES -macalg sha1
+          echo changed
+        done
+      args:
+        executable: /bin/bash
+      register: pki
+      changed_when: "'changed' in pki.stdout"
+
+    - name: Chat CA and the personas' client certificates to the output folder
+      ansible.builtin.copy:
+        src: /etc/ludius-chat/pki/{{ item }}
+        dest: "{{ chat_pki_dir }}/{{ item | basename }}"
+        remote_src: true
+        mode: "0600"
+      loop: "{{ ['ca.crt'] + personas | map('regex_replace', '^(.*)$', 'clients/\\1.p12') | list }}"
+
+    # ---- Intranet (dc01 role's page and the intranet downloads, served by nginx on port 80) ----
+
+    - name: Intranet index (ludius intranet check, made on the host by provision.ps1)
+      tags: [local_checks]
+      ansible.builtin.stat:
+        path: "{{ intranet_json }}"
+      register: intranet_index
+
+    - name: Intranet site
+      when: intranet_index.stat.exists
+      block:
+        - name: Intranet pages
+          tags: [local_checks]
+          ansible.builtin.set_fact:
+            intranet_articles: "{{ lookup('ansible.builtin.file', intranet_json) | from_json }}"
+
+        - name: Intranet folders
+          ansible.builtin.file:
+            path: /var/www/intranet/files
+            state: directory
+            mode: "0755"
+
+        - name: Intranet page
+          ansible.builtin.template:
+            src: "{{ repo_root }}/infra/ansible/roles/dc01/templates/intranet.html.j2"
+            dest: /var/www/intranet/index.html
+            mode: "0644"
+          vars:
+            intranet_company: "{{ (lookup('ansible.builtin.file', narrative_file) | from_yaml).company }}"
+
+        - name: Intranet downloads
+          ansible.builtin.copy:
+            src: "{{ intranet_dir }}/files/{{ item }}"
+            dest: /var/www/intranet/files/{{ item }}
+            mode: "0644"
+          loop: "{{ intranet_articles | map(attribute='files') | flatten | unique }}"
+
+        - name: Intranet download listing
+          ansible.builtin.find:
+            paths: /var/www/intranet/files
+            file_type: any
+          register: intranet_have
+
+        - name: Stray intranet downloads removed
+          ansible.builtin.file:
+            path: "{{ item.path }}"
+            state: absent
+          loop: "{{ intranet_have.files | rejectattr('path', 'in', intranet_articles | map(attribute='files') | flatten | map('regex_replace', '^', '/var/www/intranet/files/') | list) | list }}"
+          loop_control:
+            label: "{{ item.path | basename }}"
+
+    # ---- Web front: chat and intranet vhosts next to grommunio's ----
+
+    - name: Nginx vhosts (grommunio keeps the default server; chat and intranet by name)
+      ansible.builtin.copy:
+        dest: /etc/nginx/sites-enabled/ludius.conf
+        mode: "0644"
+        content: |
+          {{ lookup('ansible.builtin.template', chat_role_dir ~ '/templates/nginx.conf.j2') | regex_replace(' default_server', '') }}
+          {% if intranet_index.stat.exists %}
+          server {
+              listen 80;
+              server_name {{ intranet_host }};
+              root /var/www/intranet;
+              location = /connecttest.txt { default_type text/plain; return 200 'Ludius Range'; }
+              location / { try_files $uri /index.html; }
+              location /files/ { default_type application/octet-stream; }
+          }
+          {% endif %}
+      register: site
+
+    - name: Nginx config valid, reloaded on a change
+      ansible.builtin.shell: nginx -t && systemctl reload-or-restart nginx
+      when: pki is changed or site is changed
+      changed_when: true
+
+    - name: Chat setup script
+      ansible.builtin.template:
+        src: "{{ chat_role_dir }}/templates/chat-setup.sh.j2"
+        dest: /usr/local/sbin/chat-setup
+        mode: "0755"
+      vars:
+        chat: "{{ lookup('ansible.builtin.file', repo_root ~ '/data/chat.yaml') | from_yaml }}"
+
+    - name: Mattermost API up
+      ansible.builtin.command: curl -fsS http://127.0.0.1:8065/api/v4/system/ping
+      register: mm_ping
+      retries: 100
+      delay: 3
+      until: mm_ping is succeeded
+      changed_when: false
+
+    - name: Team, channels and users (SSO only)
+      ansible.builtin.command: /usr/local/sbin/chat-setup
+      register: setup
+      changed_when: "'changed' in setup.stdout"
+
+    - name: Chat and intranet names in the range DNS
+      ansible.builtin.shell: |
+        for n in chat {{ 'intranet' if intranet_index.stat.exists else '' }}; do
+          samba-tool dns add 127.0.0.1 {{ domain }} $n A {{ srv01_ip }} -U Administrator --password "$ADMINPASS" >/dev/null 2>&1 || true
+        done
+      environment:
+        ADMINPASS: "{{ dc_admin_password }}"
+      changed_when: false
+      no_log: true
+
+    # ---- Checks: outcomes from outside the configuration (DNS, Kerberos, mail delivery, EWS, shares, chat, intranet) ----
+
+    - name: Local checks (mail inside the domain only, EWS log-in, shares, chat, intranet)
+      tags: [local_checks]
+      ansible.builtin.command:
+        argv: [python3, "{{ repo_root }}/infra/hyperv/local/guest-check.py"]
+        stdin: "{{ check_input | to_json }}"
+      vars:
+        check_input:
+          domain: "{{ domain }}"
+          netbios: "{{ domain_netbios }}"
+          ip: "{{ srv01_ip }}"
+          ca: /etc/grommunio-common/ssl/ca.crt
+          personas: "{{ personas }}"
+          suffix: "{{ user_password_suffix }}"
+          admin_password: "{{ dc_admin_password }}"
+          reader: "{{ share_reader }}"
+          reader_password: "{{ ews_password }}"
+          shares: "{{ team_shares }}"
+          chat_host: "{{ chat_host }}"
+          intranet_host: "{{ intranet_host if intranet_index.stat.exists else '' }}"
+          intranet_id: "{{ (intranet_articles | default([{}]) | first).id | default('') }}"
+      no_log: true
+      failed_when: false
+      register: checks
+      changed_when: false
+
+    - name: Check results
+      tags: [local_checks]
+      ansible.builtin.debug:
+        msg: "{{ checks.stdout_lines }}"
+
+    - name: Require all local probes to pass
+      tags: [local_checks]
+      ansible.builtin.assert:
+        that: checks.rc == 0
