@@ -213,8 +213,8 @@ export function RunManager({ catalog }: { catalog: Catalog | null }) {
   const [social, setSocial] = useState(1.0);
   const [selected, setSelected] = useState<string[] | null>(null);
   const [assist, setAssist] = useState(true);
-  const [visual, setVisual] = useState(false);
-  const [adaptive, setAdaptive] = useState(false);
+  const [visual, setVisual] = useState(true);
+  const [adaptive, setAdaptive] = useState(true);
   const [escalate, setEscalate] = useState(true);
   const [decisionCap, setDecisionCap] = useState("");
   const [llmCap, setLlmCap] = useState("");

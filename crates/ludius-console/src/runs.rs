@@ -248,11 +248,11 @@ pub struct StartRequest {
     pub social: f64,
     #[serde(default = "default_true")]
     pub assist: bool,
-    #[serde(default)]
+    #[serde(default = "default_true")]
     pub visual: bool,
     #[serde(default = "default_true")]
     pub escalate: bool,
-    #[serde(default)]
+    #[serde(default = "default_true")]
     pub adaptive: bool,
     #[serde(default)]
     pub decision_cap: Option<u32>,
@@ -782,6 +782,14 @@ mod tests {
             timezone: default_timezone(),
             today: false,
         }
+    }
+
+    #[test]
+    fn visual_and_adaptive_default_on_but_allow_opt_out() {
+        let defaults: StartRequest = serde_json::from_str("{}").unwrap();
+        assert!(defaults.visual && defaults.adaptive);
+        let disabled: StartRequest = serde_json::from_str(r#"{"visual":false,"adaptive":false}"#).unwrap();
+        assert!(!disabled.visual && !disabled.adaptive);
     }
 
     #[test]

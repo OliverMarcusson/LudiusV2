@@ -125,6 +125,9 @@ pub fn check_done(
             return Ok(Some(false));
         }
     }
+    if folder_mismatch(&done.breadcrumb, snap, task)?.is_some() {
+        return Ok(Some(false));
+    }
     if let Some(c) = &done.element {
         let candidates: Vec<&Element> = match &c.at {
             None => snap.elements.iter().collect(),
@@ -218,6 +221,27 @@ pub fn guard_matches(e: &Element, c: &ElementCheck, task: &Task) -> Result<bool>
     Ok(e.actions.iter().any(|a| a == "value") && (e.value.is_ascii() || resolved) && element_matches(e, c, task)?)
 }
 
+fn folder_mismatch(expected: &[String], snap: &Snapshot, task: &Task) -> Result<Option<String>> {
+    if !expected.is_empty() {
+        let got = explorer_crumbs(snap, foreground(snap));
+        let ok = match &got {
+            Some(g) if g.len() == expected.len() => {
+                let mut all = true;
+                for (c, x) in expected.iter().zip(g) {
+                    all &= fullmatch(&task.fmt_re(c)?, x, false);
+                }
+                all
+            }
+            _ => false,
+        };
+        if !ok {
+            let shown = got.unwrap_or_else(|| vec!["unknown".into()]).join(" > ");
+            return Ok(Some(format!("the folder is {shown:?}, not {:?}", expected.join(" > "))));
+        }
+    }
+    Ok(None)
+}
+
 pub fn preconditions(sg: &Subgoal, snap: &Snapshot, task: &Task, target: Option<&Element>) -> Result<Option<String>> {
     let fg = foreground(snap);
     if (!sg.require.is_empty() || sg.in_window.is_some()) && target.is_some_and(|t| Some(t.window as usize) != fg) {
@@ -233,22 +257,8 @@ pub fn preconditions(sg: &Subgoal, snap: &Snapshot, task: &Task, target: Option<
             return Ok(Some(format!("precondition: the foreground window is not {:?}", task.fmt(&want)?)));
         }
     }
-    if !sg.breadcrumb.is_empty() {
-        let got = explorer_crumbs(snap, fg);
-        let ok = match &got {
-            Some(g) if g.len() == sg.breadcrumb.len() => {
-                let mut all = true;
-                for (c, x) in sg.breadcrumb.iter().zip(g) {
-                    all &= fullmatch(&task.fmt_re(c)?, x, false);
-                }
-                all
-            }
-            _ => false,
-        };
-        if !ok {
-            let shown = got.unwrap_or_else(|| vec!["unknown".into()]).join(" > ");
-            return Ok(Some(format!("precondition: the folder is {shown:?}, not {:?}", sg.breadcrumb.join(" > "))));
-        }
+    if let Some(reason) = folder_mismatch(&sg.breadcrumb, snap, task)? {
+        return Ok(Some(format!("precondition: {reason}")));
     }
     let in_fg = |e: &&Element| Some(e.window as usize) == fg;
     for c in &sg.require {

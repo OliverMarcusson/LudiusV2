@@ -1,6 +1,6 @@
 # Adaptive persona days
 
-The normal day uses the saved plan. Enable **Adaptive planning** in the run controls or set `LUDIUS_CONTINUOUS=1` on the day client and worker to let the persona revise the remaining plan before each regular slot. A running workflow keeps its initial mode. This is slot-based planning, so new mail does not start a separate worker or interrupt an arbitrary click.
+New console runs enable **Adaptive planning** by default. Personas can revise the remaining plan before each regular slot. Turn it off to follow the saved plan. Standalone CLI runs use the saved plan unless you set `LUDIUS_CONTINUOUS=1` on the day client and worker. A running workflow keeps its initial mode. This is slot-based planning, so new mail does not start a separate worker or interrupt an arbitrary click.
 
 New schedules capture this setting when created. Legacy schedules without a setting use the worker default. In realtime mode, adaptive days can check incoming work halfway through a gap of at least 30 minutes, up to six times a day. Checks run between tasks, skip the wait leading into a break and consume the same reaction budgets as ordinary slots. Compressed days use slot checks only.
 

@@ -282,6 +282,7 @@ impl FileCheck {
 pub struct Done {
     pub window: Option<WindowCheck>,
     pub foreground: Option<WindowCheck>,
+    pub breadcrumb: Vec<String>,
     pub element: Option<ElementCheck>,
     pub added: Option<AddedCheck>,
     pub typed: bool,
@@ -342,6 +343,7 @@ impl Done {
     pub(crate) fn on_screen(&self) -> bool {
         self.window.is_some()
             || self.foreground.is_some()
+            || !self.breadcrumb.is_empty()
             || self.element.is_some()
             || self.added.is_some()
             || self.typed

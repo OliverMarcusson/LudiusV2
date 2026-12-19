@@ -242,6 +242,45 @@ mod tests {
     }
 
     #[test]
+    fn picker_requires_the_foreground_documents_path() -> Result<()> {
+        let t = load_template(&data_dir().join("templates/chat_share_file.yaml"))?;
+        let inst = TaskInstance { template: t.task.clone(), params: t.example.clone(), ..Default::default() };
+        let mut task = Task::new(t, inst, &mut rand::rng())?;
+        task.values.insert("persona_name".into(), "Karin Lindqvist".into());
+        let sg = task.subgoal("go_documents")?;
+        let mut snap = Snapshot {
+            windows: vec![Window { kind: Kind::Foreground as i32, process_name: "msedge.exe".into(), title: "Open".into(), ..Default::default() }],
+            elements: ["All locations", "Karin Lindqvist", "Documents", "Refresh"].into_iter()
+                .map(|name| Element { name: name.into(), role: if name == "Refresh" { "button" } else { "split button" }.into(), ..Default::default() }).collect(),
+            ..Default::default()
+        };
+        let mut ready = |s: &Snapshot| check_done(sg.done.as_ref(), s, &mut task, false, false, false, false, None);
+        assert_eq!(ready(&snap)?, Some(true));
+        snap.elements[1].name = "Another user".into();
+        assert_eq!(ready(&snap)?, Some(false));
+        snap.elements[1].name = "This PC".into();
+        assert_eq!(ready(&snap)?, Some(true));
+        snap.elements[2].window = 1;
+        assert_eq!(ready(&snap)?, Some(false));
+        snap.elements[2].window = 0;
+        snap.windows[0].title = "Save As".into();
+        assert_eq!(ready(&snap)?, Some(false));
+        Ok(())
+    }
+
+    #[test]
+    fn deck_variants_offer_title_to_content_shortcut() -> Result<()> {
+        let t = load_template(&data_dir().join("templates/powerpoint_short_deck.yaml"))?;
+        for variant in &t.variants {
+            for title in ["write_slide_title", "write_slide2_title"] {
+                let i = variant.iter().position(|name| name == title).unwrap();
+                assert!(t.subgoals[&variant[i + 1]].keys.iter().any(|key| key == "Ctrl+Enter"));
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
     fn all_repo_templates_load() {
         // SAFETY: tests in this module only read LUDIUS_DATA.
         unsafe { std::env::set_var("LUDIUS_DATA", data_dir()) };

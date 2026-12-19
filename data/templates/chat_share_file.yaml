@@ -43,12 +43,12 @@ subgoals:
     steps: 8
     in_window: &open {process: msedge.exe, title: "^Open$"}
     avoid: [{role: list item}, {role: edit}, {role: combo box}, {role: menu item}, {name: '^(Open|Delete|Rename|New folder)$'}]
-    done: {ask: "Does the Open dialog show the persona's own Documents folder ({persona_name} > Documents) with its files listed?"}
+    done: {foreground: *open, breadcrumb: &crumbs ['This PC|{persona_name}', Documents]}
   select_file:
     goal: "Click the file {file_name} once to select it, without opening it"
     steps: 6
     in_window: *open
-    breadcrumb: &crumbs ['This PC|{persona_name}', Documents]
+    breadcrumb: *crumbs
     avoid: [{role: edit}, {role: combo box}, {role: menu item}, {name: '^(Open|Delete|Rename|New folder)$'}]
     done: {element: {role: list item, name: '^({file_name}|{file_name_stem})$', selected: true}}
   upload_file:
