@@ -111,6 +111,25 @@ fn rejected(items: &[PlanItem], i: usize, c: &Context) -> Result<Option<String>>
     Ok(planner::validate(items, c)?.into_iter().find(|(k, _)| *k == i).map(|(_, why)| why))
 }
 
+fn verified_owned(world: &World, user: &str, day: &str, policy: &Policy) -> Result<BTreeMap<String, String>> {
+    let mut owned = owned_files(&world.root, user, day)?;
+    // The observer checks every parent before reporting a missing leaf. A stale
+    // folder, link or unavailable desktop cannot establish a move destination.
+    let mut agent = None;
+    owned.retain(|rel, _| {
+        let parts = crate::guestfile::split(rel);
+        if parts.len() != 2 || parts[0] != "documents" || parts[1].contains('.') {
+            return true;
+        }
+        let probe = format!(r"Documents\{}\.ludius-folder-check", parts[1]);
+        let Some(path) = crate::guestfile::profile_path(user, &probe) else { return false };
+        if policy.path_reserved(&path) || policy.path_reserved(rel) { return false; }
+        agent.get_or_insert_with(|| crate::hostagent::HostAgent::from_env(&crate::rangerun::vm_of(user)).ok())
+            .as_ref().is_some_and(|a| a.read_file(&path, 1).is_ok())
+    });
+    Ok(owned)
+}
+
 /// Plan `persona`'s `date`: revise the story if due, have the manager's requests sent, map the ones waiting in
 /// the persona's Inbox, write the day with the LLM and merge the mapped requests in.
 pub fn generate_day(llm: &LlmClient, world: &World, persona: &Persona, src: &Sources, date: NaiveDate, shared: &Shared) -> Result<Generated> {
@@ -207,7 +226,7 @@ pub fn generate_day(llm: &LlmClient, world: &World, persona: &Persona, src: &Sou
     let followups: indexmap::IndexMap<String, String> = world_state::due(&state, user, date).into_iter().map(|f| (f.id.clone(), f.about.clone())).collect();
     let threads = world_state::mail_threads(&state, user);
     let existing = world_state::existing_files(world, user)?;
-    let owned = owned_files(&world.root, user, &date.format("%Y-%m-%d").to_string())?;
+    let owned = verified_owned(world, user, &date.format("%Y-%m-%d").to_string(), &src.policy)?;
     let inbox: BTreeSet<(String, String)> = inbox.into_iter().collect();
     // Fetch Sent Items once instead of one mail server roundtrip per inbox message; only fall back to per-subject matching when Sent Items hits the newest() page cap.
     let sent_recent = if inbox.is_empty() { None } else { mail::newest(user, "sent") };
@@ -365,7 +384,7 @@ pub fn check_existing(world: &World, persona: &Persona, date: NaiveDate, src: &S
         day: day.clone(),
         inbox,
         teams: member(&n.channels, user),
-        owned: owned_files(&world.root, user, &day)?,
+        owned: verified_owned(world, user, &day, &src.policy)?,
         shares: member(&n.shares, user),
         invites,
     };

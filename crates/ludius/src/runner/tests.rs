@@ -114,7 +114,8 @@ fn guarded_submit_rechecks_the_live_draft_before_pressing_enter() -> Result<()> 
     assert_eq!(steps::guarded_key(&task, &sg), Some("Enter"));
     assert_eq!(steps::guarded_key(&task, &task.subgoal("open_conversation")?), None);
     let draft = Element { name: format!("Write to {}", task.values["to_name"]), value: task.values["message"].clone(),
-        focused: true, enabled: true, role: "edit".into(), actions: vec!["value".into()], ..Default::default() };
+        focused: true, enabled: true, role: "edit".into(), actions: vec!["value".into()],
+        bounds: Some(Rect { width: 200, height: 24, ..Default::default() }), ..Default::default() };
     let snap = Snapshot { settled: true, elements: vec![draft], windows: vec![Window { handle: 10,
         process_name: "msedge.exe".into(), kind: Kind::Foreground as i32, ..Default::default() }], ..Default::default() };
     let write = task.subgoal("write_message")?;
@@ -126,21 +127,54 @@ fn guarded_submit_rechecks_the_live_draft_before_pressing_enter() -> Result<()> 
     assert!(!act::editor_option(&Opt { kind: "click".into(), element: Some(stale.elements[0].clone()), ..Default::default() }, &stale, &task, &write)?);
     r.snap = snap.clone();
     let enter = Opt { kind: "key".into(), keys: "Enter".into(), ..Default::default() };
-    for n in 0..4 {
+    for n in 0..5 {
         let mut changed = snap.clone();
         match n {
             0 => changed.elements[0].name = "Write to Off-Topic".into(),
             1 => changed.elements[0].value.clear(),
             2 => changed.windows[0].handle += 1,
+            3 => changed.elements[0].bounds = None,
             _ => changed.elements[0].focused = false,
         }
         *agent.snapshot.borrow_mut() = Some(changed);
         assert!(r.act(&enter, &task, Some(&sg))?.is_some());
     }
     assert!(agent.chords.borrow().is_empty());
+    let mut popup = snap.clone();
+    popup.windows.push(Window { kind: Kind::Owned as i32, process_name: "msedge.exe".into(), ..Default::default() });
+    assert!(r.policy.key_allowed("Enter", &popup, &[]).is_none());
+    popup.windows[1].modal = true;
+    assert!(r.policy.key_allowed("Enter", &popup, &[]).is_some());
+    *agent.snapshot.borrow_mut() = Some(popup.clone());
+    assert!(r.act(&enter, &task, Some(&sg))?.is_some());
+    popup.windows[1].modal = false;
+    *agent.snapshot.borrow_mut() = Some(popup.clone());
+    r.refocus(&task, "send_message", &sg, &popup)?;
+    assert_eq!(agent.clicks.get(), 1);
+    assert!(agent.chords.borrow().is_empty());
     *agent.snapshot.borrow_mut() = Some(snap);
     assert_eq!(r.act(&enter, &task, Some(&sg))?, None);
     assert_eq!(agent.chords.borrow().len(), 1);
+    Ok(())
+}
+
+#[test]
+fn edge_cleanup_can_restore_its_taskbar_button_from_outlook() -> Result<()> {
+    use ludius_proto::v1::Window;
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/templates/chat_read_messages.yaml");
+    let t = crate::tasks::load_template(&path)?;
+    let inst = crate::tasks::TaskInstance { template: t.task.clone(), params: t.example.clone(), variant: Some(4), ..Default::default() };
+    let task = Task::new(t, inst, &mut StdRng::seed_from_u64(0))?;
+    let sg = task.subgoal("close_edge")?;
+    let mut snap = Snapshot::default();
+    snap.windows.push(Window { process_name: "OUTLOOK.EXE".into(), kind: Kind::Foreground as i32, ..Default::default() });
+    snap.windows.push(Window { process_name: "explorer.exe".into(), class_name: "Shell_TrayWnd".into(), kind: Kind::Shell as i32, ..Default::default() });
+    snap.apps.push(Window { process_name: "msedge.exe".into(), title: "Chat - Microsoft\u{200b} Edge".into(), ..Default::default() });
+    snap.elements.push(Element { window: 1, name: "Microsoft Edge".into(), role: "button".into(), enabled: true,
+        bounds: Some(Rect { width: 40, height: 24, ..Default::default() }), ..Default::default() });
+    let v = crate::options::view(&snap, &task, &sg, &Policy::default());
+    assert_eq!(v.allowed.len(), 1);
+    assert_eq!(v.allowed[0].name, "Microsoft Edge");
     Ok(())
 }
 

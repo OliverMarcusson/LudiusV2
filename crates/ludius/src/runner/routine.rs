@@ -137,7 +137,8 @@ impl Runner<'_> {
     /// Subgoals of another shape fall back silently; an eligible one logs why it fell back.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn routine(&mut self, task: &Task, name: &str, sg: &Subgoal, snap: &Snapshot, options: &[Opt], step: i64) -> Result<Option<Decision>> {
-        let mail = task.template.app == "outlook";
+        let shortcut = super::steps::navigation_key(sg).filter(|k| matches!(*k, "Ctrl+Shift+Q" | "Ctrl+Shift+V"));
+        let mail = task.template.app == "outlook" && shortcut.is_none();
         if mail && (subgoal_reason(name, sg).is_some() || !matches!(task.template.task.as_str(), "outlook_archive_mail" | "outlook_file_mail" | "outlook_delete_mail")
             || ["sender_name", "subject"].iter().any(|k| task.values.get(*k).is_none_or(|v| v.trim().is_empty()))) {
             return Ok(None);
@@ -145,7 +146,10 @@ impl Runner<'_> {
         let mut why = screen_reason(snap, task);
         let mut chosen = None;
         if !mail && why.is_none() {
-            chosen = navigate(name, sg, snap, options).cloned();
+            chosen = match shortcut {
+                Some(key) => options.iter().find(|o| o.kind == "key" && o.keys == key),
+                None => navigate(name, sg, snap, options),
+            }.cloned();
             if chosen.is_none() { return Ok(None) }
         } else if !mail {
             return Ok(None);

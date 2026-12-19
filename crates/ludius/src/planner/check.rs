@@ -222,6 +222,10 @@ pub fn owned_problem(it: &PlanItem, t: &Template, owned: &BTreeMap<String, Strin
     let sources = t.dones().filter_map(|d| d.file.as_ref()).any(|f| f.source.is_some() || f.export_of.is_some() || f.extract_of.is_some() || f.moved_from.is_some());
     let named = input_paths(t);
     let values = it.values();
+    if cap == "file.move" && let Some(folder) = values.get("folder_name")
+        && (folder.contains(['.', '/', '\\']) || !owned.contains_key(&casefold(&format!(r"Documents\{folder}")))) {
+        return Some("folder_name: choose a verified existing Documents folder".into());
+    }
     let Ok(paths) = named.iter().map(|w| fill(w, &values)).collect::<Result<Vec<_>>>() else { return Some("missing parameters".into()) };
     if paths.is_empty() || paths.iter().any(|p| !owned.contains_key(&casefold(p))) {
         let verb = if recycle {

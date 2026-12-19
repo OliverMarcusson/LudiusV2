@@ -9,7 +9,7 @@ variants:
   - [open_explorer_taskbar, go_documents, new_folder_button, name_folder, close_explorer]
   - [open_explorer_taskbar, go_documents, new_folder_button, name_folder_typo, rename_folder, close_explorer]
   - [open_explorer_keys, go_documents, new_folder_shortcut, name_folder, close_explorer]
-weights: [1, 0.2, 0.1]
+weights: [1, 0, 0.1]
 budget_steps: 35
 budget_minutes: 6
 subgoals:
@@ -27,7 +27,10 @@ subgoals:
     goal: "Name the new folder {folder_name} and confirm the name"
     text: folder_name
     keys: [Enter]
-    done: {ask: "Does File Explorer show the user's own Documents folder containing the folder \"{folder_name}\", with folder-name editing finished?"}
+    done:
+      foreground: {process: explorer.exe, class_name: CabinetWClass}
+      breadcrumb: ['This PC|{persona_name}', Documents]
+      element: {role: list item, name: '^{folder_name}$'}
   name_folder_typo:
     goal: "Name the new folder {folder_name_typo} and confirm the name"
     text: folder_name_typo
@@ -37,7 +40,10 @@ subgoals:
     goal: "Rename the folder {folder_name_typo} to {folder_name}: select it, press F2, type the name, press Enter"
     text: folder_name
     keys: [F2, Enter]
-    done: {ask: "Does File Explorer show the user's own Documents folder containing the folder \"{folder_name}\", with folder-name editing finished?"}
+    done:
+      foreground: {process: explorer.exe, class_name: CabinetWClass}
+      breadcrumb: ['This PC|{persona_name}', Documents]
+      element: {role: list item, name: '^{folder_name}$'}
   close_explorer:
     goal: "Close File Explorer by clicking its Close button"
     done: {window: {process: explorer.exe, class_name: CabinetWClass, absent: true}}

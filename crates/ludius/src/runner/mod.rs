@@ -478,6 +478,9 @@ impl<'a> Runner<'a> {
             let mut detours = 0;
             while !result.0
                 && !task.outside_unknown
+                && steps::guarded_key(task, &sg).is_none()
+                && name != "close_edge"
+                && !(task.template.cap() == "calendar.invite" && sg.replace)
                 && (result.2 == "step budget" || result.2.starts_with(STUCK))
                 && self.assist.is_some()
                 && detours < MAX_DETOURS

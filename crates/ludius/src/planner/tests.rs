@@ -20,6 +20,17 @@ fn item(template: &str, at: &str, params: &[(&str, &str)]) -> PlanItem {
 }
 
 #[test]
+fn move_needs_the_exact_owned_destination() {
+    setup();
+    let t = &templates().unwrap()["explorer_rename_move"];
+    let it = item("explorer_rename_move", "09:00", &[("file_name", "report"), ("file_ext", "txt"), ("new_name", "final"), ("folder_name", "Review-08")]);
+    let mut owned = BTreeMap::from([(r"documents\report.txt".into(), String::new()), (r"documents\review-088".into(), String::new())]);
+    assert!(check::owned_problem(&it, t, &owned, "2027-01-13", &[]).is_some());
+    owned.insert(r"documents\review-08".into(), String::new());
+    assert!(check::owned_problem(&it, t, &owned, "2027-01-13", &[]).is_none());
+}
+
+#[test]
 fn office_creation_normalizes_one_format_suffix() {
     for (template, ext) in [("word_short_document", ".DOCX"), ("excel_new_workbook", ".xlsx")] {
         let mut it = item(template, "09:00", &[("file_name", &format!("report{ext}"))]);

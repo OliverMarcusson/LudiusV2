@@ -35,4 +35,5 @@ subgoals:
     done: {ask: "Is the direct message conversation with {to_name} open, its name shown above the messages, scrolled to the newest message at the bottom? An empty conversation with no messages yet also counts."}
   close_edge:
     goal: "Close Microsoft Edge"
+    keys: [Alt+F4]
     done: {window: {process: msedge.exe, absent: true}}

@@ -108,6 +108,27 @@ pub(crate) fn chat_post_ok(c: &ChatPostCheck, task: &Task) -> Result<Option<bool
     Ok(chat::posted(&task.owner, &to, &task.fmt(&c.message)?, task.started_ms).map(|n| n > 0))
 }
 
+// Outlook splits a typed subject into MAPI prefix and normalized subject.
+// Replies already carry the normalized subject of the original message.
+fn mail_subject(c: &MailCheck, task: &Task) -> Result<String> {
+    let subject = task.fmt(&c.subject)?;
+    Ok(if c.reply_to.is_empty() { mail::imap::split_subject(&subject).1 } else { subject })
+}
+
+#[test]
+fn new_mail_uses_outlooks_normalized_subject_once() -> Result<()> {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/templates/outlook_send_mail.yaml");
+    let t = load_template(&path)?;
+    let inst = TaskInstance { template: t.task.clone(), params: t.example.clone(), ..Default::default() };
+    let mut task = Task::new(t, inst, &mut rand::rng())?;
+    task.values.insert("subject".into(), "Re: January close purchase orders".into());
+    let mut c: MailCheck = serde_yaml::from_str("mailbox: '{to}'")?;
+    assert_eq!(mail_subject(&c, &task)?, "January close purchase orders");
+    c.reply_to = "{reply_to}".into();
+    assert_eq!(mail_subject(&c, &task)?, "Re: January close purchase orders");
+    Ok(())
+}
+
 pub(crate) fn mail_ok(c: &MailCheck, task: &Task) -> Result<Option<bool>> {
     let sender = if task.owner.is_empty() { String::new() } else { format!("{}@{}", task.owner, mail::domain()) };
     let mut attachment = None;
@@ -119,7 +140,7 @@ pub(crate) fn mail_ok(c: &MailCheck, task: &Task) -> Result<Option<bool>> {
     Ok(mail::delivered(
         &task.fmt(&c.mailbox)?,
         &c.folder,
-        &task.fmt(&c.subject)?,
+        &mail_subject(c, task)?,
         &task.fmt(&c.body)?,
         &sender,
         task.started_ms,
@@ -187,7 +208,11 @@ pub fn mail_baseline(task: &Task) -> Result<Option<mail::Seen>> {
     let mut seen = mail::Seen::new();
     for sg in task.template.subgoals.values() {
         if let Some((mb, folder, subject, mine)) = sent_check(sg.done.as_ref()) {
-            match mail::present(&task.fmt(&mb)?, &folder, &task.fmt(&subject)?, &sender, mine) {
+            let subject = match sg.done.as_ref().and_then(|d| d.mail.as_ref()) {
+                Some(c) => mail_subject(c, task)?,
+                None => task.fmt(&subject)?,
+            };
+            match mail::present(&task.fmt(&mb)?, &folder, &subject, &sender, mine) {
                 Some(found) => seen.extend(found),
                 None => return Ok(None),
             }

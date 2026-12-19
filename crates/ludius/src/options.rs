@@ -115,7 +115,8 @@ pub fn view(snap: &Snapshot, task: &Task, sg: &Subgoal, policy: &Policy) -> Step
         }
     }
     let mut hidden = BTreeSet::new();
-    if !sg.launch && fg(snap).is_none_or(|w| SHELL_PROCESSES.contains(&w.process_name.to_lowercase().as_str())) {
+    let closing_edge = sg.done.as_ref().and_then(|d| d.window.as_ref()).is_some_and(|w| w.absent && w.process.as_deref() == Some("msedge.exe"));
+    if !sg.launch && ((!owner_is_app && closing_edge) || fg(snap).is_none_or(|w| SHELL_PROCESSES.contains(&w.process_name.to_lowercase().as_str()))) {
         hidden = snap
             .apps
             .iter()

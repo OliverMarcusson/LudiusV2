@@ -668,6 +668,15 @@ impl React for Reactor<'_> {
     }
 
     fn react(&mut self, day: &str, at: &str, run: &mut dyn FnMut(&PlanItem) -> Result<String>) -> Result<()> {
+        // Leave the last part of a capped day for scheduled desktop work.
+        // Defer before polling so unread messages remain eligible next time.
+        if let Some(cap) = std::env::var("LUDIUS_CAP_PERSONA_DECISION").ok().and_then(|v| v.parse::<i64>().ok()).filter(|c| *c > 0) {
+            let (used, _) = crate::calls::persona_day(&self.persona.user, Some(crate::calls::today()));
+            if cap - used <= (cap / 5).min(40) {
+                self.write(json!({"event": "reaction_deferred", "day": day, "at": at, "used": used, "cap": cap}))?;
+                return Ok(());
+            }
+        }
         // each part runs only on a range that has its backend; neither depends on the other
         if self.chat {
             self.react_once(day, at, run)?;

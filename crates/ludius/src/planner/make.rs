@@ -262,6 +262,10 @@ impl Slots<'_> {
         let (t, owned, day) = (&self.templates[k], &self.d.owned, self.d.day());
         let (mut fits, mut known) = (Vec::new(), owned.is_empty());
         let recycle = t.cap() == "file.recycle";
+        let folder = owned.keys().filter_map(|p| p.strip_prefix("documents\\")).find(|p| !p.contains(['.', '\\']));
+        if t.cap() == "file.move" && folder.is_none() {
+            return Some(vec![]);
+        }
         for path in owned.keys() {
             let name = path.rsplit('\\').next().unwrap_or(path);
             let (stem, ext) = name.rsplit_once('.').unwrap_or(("", name));
@@ -276,7 +280,10 @@ impl Slots<'_> {
                 continue;
             }
             for c in [vec![("file_name", name)], vec![("file_name", stem)], vec![("file_name", stem), ("file_ext", ext)]] {
-                let params: IndexMap<String, String> = c.into_iter().map(|(a, b)| (a.to_string(), b.to_string())).collect();
+                let mut params: IndexMap<String, String> = c.into_iter().map(|(a, b)| (a.to_string(), b.to_string())).collect();
+                if t.cap() == "file.move" && let Some(folder) = folder {
+                    params.insert("folder_name".into(), folder.into());
+                }
                 let it = PlanItem { at: "00:00".into(), template: k.into(), params: params.clone(), ..Default::default() };
                 let why = owned_problem(&it, t, owned, &day, &[]);
                 known |= why.as_deref() != Some("missing parameters");

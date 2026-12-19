@@ -8,7 +8,7 @@ example: {to: "mvellinga@${MAIL_DOMAIN}", to_name: Marcus Vellinga, subject: lun
 variants:
   - [open_outlook, new_meeting_ribbon, fill_to, fill_subject, fill_location, fill_date, fill_start, fill_end, write_body, send_button]
   - [open_outlook, new_meeting_shortcut, fill_to, fill_subject, fill_location, fill_date, fill_start, fill_end, write_body, send_button]
-weights: [1, 0.1]
+weights: [0, 1]
 budget_steps: 40
 budget_minutes: 8
 on_abandon: close_without_saving
@@ -26,6 +26,7 @@ subgoals:
   fill_to:
     goal: "Type {to} into the Required field of the new meeting"
     text: to
+    replace: true
     done: {element: {role: edit, name: "^Required$", value: '^({to}|{to_name}|{to_name} <{to}>);?\s*$'}}
   fill_subject:
     goal: "Type the meeting title into the Title field: {subject}"
@@ -35,6 +36,7 @@ subgoals:
   fill_location:
     goal: "Type the meeting place into the Location field: {location}, then click or Tab out of the field"
     text: location
+    replace: true
     done: {element: {role: edit, name: "^Location$", value: "^{location}$"}}
   fill_date:
     goal: "Replace the Start date with {date_ui}"
@@ -49,6 +51,7 @@ subgoals:
   fill_end:
     goal: "Replace the End time with {end}"
     text: end
+    field: "^End time, combo$"
     replace: true
     done: {ask: "In the Outlook meeting invitation to {to_name}, are the subject \"{subject}\", location \"{location}\", start date {date_ui}, start time {start}, end date {date_ui} and end time {end} shown correctly?"}
   write_body:

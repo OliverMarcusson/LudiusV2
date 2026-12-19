@@ -63,7 +63,7 @@ subgoals:
     in_window: *documents
     require: [{role: list item, name: '^{file_name}\.docx$', selected: true}]
     forbid: [{role: list item, name: '^(?!{file_name}\.docx$)', selected: true}]
-    confirm: "Does File Explorer show the user's own Documents folder with only {file_name}.docx selected?"
+    breadcrumb: ['This PC|{persona_name}', Documents]
     avoid: [{role: edit}, {role: menu item}]
     done: {pressed: true}
   close_explorer:

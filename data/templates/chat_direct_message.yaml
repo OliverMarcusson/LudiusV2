@@ -39,4 +39,5 @@ subgoals:
     done: {chat_post: {to: "{to}"}}
   close_edge:
     goal: "Close Microsoft Edge"
+    keys: [Alt+F4]
     done: {window: {process: msedge.exe, absent: true}}

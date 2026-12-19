@@ -8,7 +8,7 @@ example: {sender: "mvellinga@${MAIL_DOMAIN}", subject: "Points for tomorrow's ER
 variants:
   - [open_outlook, select_mail, open_move_ribbon, pick_folder, move]
   - [open_outlook, select_mail, open_move, pick_folder, move]
-weights: [1, 0.1]
+weights: [0, 1]
 budget_steps: 40
 budget_minutes: 8
 on_abandon: close_without_saving

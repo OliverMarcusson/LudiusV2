@@ -186,7 +186,17 @@ impl Policy {
         if !ACTIVATION_KEYS.contains(&k.as_str()) {
             return None;
         }
-        let owned = snap.windows.iter().any(|w| w.kind == Kind::Owned as i32);
+        // Edge can keep an inactive auxiliary window alongside a focused web
+        // editor. Only a readable, nonmodal window without focus or selection
+        // can be passive. Modal dialogs and popups retain priority.
+        let edge_editor = k == "enter" && snap.dropped_elements == 0 && !snap.windows.iter().any(|w| w.kind() == Kind::Popup)
+            && snap.elements.iter().filter(|e| e.focused).count() == 1
+            && snap.elements.iter().any(|e| e.focused && e.enabled && !e.read_only && e.role == "edit"
+                && snap.windows.get(e.window as usize).is_some_and(|w| w.kind() == Kind::Foreground && w.process_name.eq_ignore_ascii_case("msedge.exe")));
+        let owned = snap.windows.iter().enumerate().any(|(i, w)| w.kind() == Kind::Owned
+            && (!edge_editor || w.modal || !w.process_name.eq_ignore_ascii_case("msedge.exe") || w.no_tree || w.incomplete
+                || w.unresponsive || w.elevated_unreadable || !w.read_error.is_empty()
+                || snap.elements.iter().any(|e| e.window as usize == i && (e.focused || e.selected))));
         let top = if owned { Kind::Owned } else { Kind::Foreground } as i32;
         let live: Vec<u32> = snap.windows.iter().enumerate().filter(|(_, w)| w.kind == Kind::Popup as i32 || w.kind == top).map(|(i, _)| i as u32).collect();
         let here: Vec<&Element> = snap

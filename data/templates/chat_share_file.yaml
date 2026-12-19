@@ -67,4 +67,5 @@ subgoals:
     done: {chat_file: {path: 'Documents\{file_name}'}}
   close_edge:
     goal: "Close Microsoft Edge"
+    keys: [Alt+F4]
     done: {window: {process: msedge.exe, absent: true}}

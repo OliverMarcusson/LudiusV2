@@ -33,6 +33,25 @@ pub(super) fn guarded_key<'a>(task: &Task, sg: &'a Subgoal) -> Option<&'a str> {
         .then_some(key)
 }
 
+pub(super) fn navigation_key(sg: &Subgoal) -> Option<&str> {
+    let [key] = sg.keys.as_slice() else { return None };
+    match key.as_str() {
+        "Ctrl+Shift+Q" | "Ctrl+Shift+V" => Some(key),
+        "Ctrl+C" if !sg.breadcrumb.is_empty() && !sg.require.is_empty() => Some(key),
+        _ => None,
+    }
+}
+
+pub(super) fn navigation_ready(sg: &Subgoal, snap: &Snapshot) -> bool {
+    match navigation_key(sg) {
+        Some("Ctrl+C") => snap.elements.iter().filter(|e| e.role == "list item" && e.selected).count() == 1
+            && !snap.elements.iter().any(|e| e.focused && e.role == "edit"),
+        Some(_) => foreground(snap).is_some_and(|w| w.process_name.eq_ignore_ascii_case("outlook.exe") && w.class_name == "rctrl_renwnd32")
+            && !snap.windows.iter().any(|w| matches!(w.kind(), ludius_proto::v1::window::Kind::Owned | ludius_proto::v1::window::Kind::Popup)),
+        None => true,
+    }
+}
+
 fn failed(steps: i64, why: impl Into<String>) -> Result<Res> {
     Ok((false, steps, why.into()))
 }
@@ -277,7 +296,8 @@ impl Runner<'_> {
             // Once a guarded editor is ready, keep unrelated navigation out of
             // the commit decision. The decider can still wait or decline.
             let commit = guarded_key(task, sg);
-            let mut all = if recovering && commit.is_none() { recovery_options(&v) } else { build_options(&v, task, sg, &self.policy)? };
+            let constrained = commit.is_some() || navigation_key(sg).is_some() || name == "close_edge" || (task.template.cap() == "calendar.invite" && sg.replace);
+            let mut all = if recovering && !constrained { recovery_options(&v) } else { build_options(&v, task, sg, &self.policy)? };
             if sg.replace {
                 let mut valid = Vec::new();
                 for option in all {
@@ -287,14 +307,37 @@ impl Runner<'_> {
                 }
                 all = valid;
             }
-            if let Some(key) = commit {
+            if name == "close_edge" {
+                let edge = foreground(&snap).is_some_and(|w| w.process_name.eq_ignore_ascii_case("msedge.exe"));
+                let blocked = snap.windows.iter().any(|w| w.modal || w.kind() == ludius_proto::v1::window::Kind::Popup);
+                all.retain(|o| o.kind == "rescan" || !blocked && if edge {
+                    o.kind == "key" && o.keys == "Alt+F4"
+                } else {
+                    o.kind == "click" && o.element.as_ref().is_some_and(|e| {
+                        e.role == "button" && e.name.replace('\u{200b}', "").contains("Microsoft Edge")
+                            && snap.windows.get(e.window as usize).is_some_and(|w| matches!(w.class_name.as_str(), "Shell_TrayWnd" | "Shell_SecondaryTrayWnd"))
+                    })
+                });
+                if !edge && all.iter().filter(|o| o.kind == "click").count() != 1 {
+                    all.retain(|o| o.kind == "rescan");
+                }
+            }
+            if let Some(key) = commit.or_else(|| navigation_key(sg)) {
                 let mut offered = false;
-                all.retain(|o| o.kind == "rescan" || (o.kind == "key" && o.keys == key && !std::mem::replace(&mut offered, true)));
+                all.retain(|o| o.kind == "rescan" || (o.kind == "key" && o.keys == key && navigation_ready(sg, &snap) && !std::mem::replace(&mut offered, true)));
             }
             if all.len() == 1 && all[0].kind == "rescan" {
                 // A filtered-out key is never permission to submit. A single
                 // option is not a valid Decisions request either.
                 unavailable += 1;
+                if let Some(key) = commit {
+                    let why = self.policy.key_allowed(key, &snap, &declared_commits(task, sg)).unwrap_or_else(|| "ambiguous editor focus".into());
+                    self.log.write(json!({"event":"key_unavailable","task":t,"subgoal":name,"reason":why,"host_ms":now_ms()}))?;
+                    if unavailable == 1 {
+                        self.refocus(task, name, sg, &snap)?;
+                    }
+                    std::thread::sleep(BLOCKED_WAIT);
+                }
                 if unavailable >= 3 {
                     return failed(step - 1, format!("{STUCK}: no safe action for the focused control"));
                 }

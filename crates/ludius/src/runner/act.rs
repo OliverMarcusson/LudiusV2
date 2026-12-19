@@ -23,7 +23,11 @@ pub(crate) fn replace_field(e: &Element, task: &Task, sg: &Subgoal) -> Result<bo
 // A browser can update the title before replacing the previous conversation's editor.
 // Apply the same rule to the offered choices and the fresh observation before typing.
 pub(super) fn editor_option(o: &Opt, snap: &Snapshot, task: &Task, sg: &Subgoal) -> Result<bool> {
-    if !sg.replace || !sg.done.as_ref().and_then(|d| d.element.as_ref()).is_some_and(|c| c.focused == Some(true) && c.value.is_some()) {
+    let meeting = task.template.cap() == "calendar.invite" && sg.replace;
+    if meeting && o.kind != "type" {
+        return Ok(o.kind == "rescan" || (o.kind == "key" && o.keys == "Tab"));
+    }
+    if !meeting && (!sg.replace || !sg.done.as_ref().and_then(|d| d.element.as_ref()).is_some_and(|c| c.focused == Some(true) && c.value.is_some())) {
         return Ok(true);
     }
     if o.kind != "type" && !(o.kind == "click" && o.element.as_ref().is_some_and(|e| e.role == "edit")) {
@@ -39,7 +43,26 @@ pub(super) fn editor_option(o: &Opt, snap: &Snapshot, task: &Task, sg: &Subgoal)
         }
     };
     let Some(e) = target else { return Ok(false) };
-    Ok(Some(e.window as usize) == crate::tasks::foreground(snap) && replace_field(e, task, sg)?)
+    Ok((!meeting || e.role == "edit") && Some(e.window as usize) == crate::tasks::foreground(snap) && replace_field(e, task, sg)?)
+}
+
+// Classic Outlook swaps Location for an inline room picker while editing.
+// Require the transition immediately after our click in the same meeting.
+fn inline_location(before: &Snapshot, after: &Snapshot, field: &Element) -> bool {
+    use ludius_proto::v1::window::Kind;
+    let Some((was, now)) = foreground(before).zip(foreground(after)) else { return false };
+    let fg = crate::tasks::foreground(after);
+    field.role == "edit" && field.name == "Location" && field.enabled && !field.read_only
+        && Some(field.window as usize) == crate::tasks::foreground(before)
+        && window_id(was) == window_id(now) && now.process_name.eq_ignore_ascii_case("outlook.exe")
+        && now.class_name == "rctrl_renwnd32" && now.title.contains(" - Meeting")
+        && !after.locked && !after.secure_desktop && unreadable_foreground(after).is_none()
+        && after.dropped_elements == 0 && !now.incomplete && now.read_error.is_empty()
+        && !after.windows.iter().any(|w| matches!(w.kind(), Kind::Owned | Kind::Popup))
+        && !after.elements.iter().any(|e| (e.role == "edit" && e.name == "Location")
+            || (e.focused && !e.read_only && matches!(e.role.as_str(), "edit" | "document" | "combo box")))
+        && ["Location", "Room Finder"].iter().all(|name| after.elements.iter().any(|e|
+            Some(e.window as usize) == fg && e.role == "button" && e.name == *name))
 }
 
 pub(crate) fn launch_text(sg: &Subgoal) -> bool {
@@ -59,6 +82,9 @@ pub(crate) fn typed_text(o: &Opt, task: &Task) -> Result<String> {
 
 impl Runner<'_> {
     pub(super) fn refocus(&mut self, task: &Task, name: &str, sg: &Subgoal, snap: &Snapshot) -> Result<()> {
+        if snap.windows.iter().any(|w| w.modal || w.kind() == ludius_proto::v1::window::Kind::Popup) {
+            return Ok(());
+        }
         let mut loose_sg = sg.clone();
         for c in &mut loose_sg.require {
             c.focused = None;
@@ -72,7 +98,9 @@ impl Runner<'_> {
             loose.focused = None;
             let mut hits = Vec::new();
             for e in &snap.elements {
-                if Some(e.window) == fg && !e.focused && guard_matches(e, &loose, task)? && self.policy.element_allowed(e, &sg.allow_destructive, Some(snap)).is_none() {
+                if Some(e.window) == fg && (!e.focused || super::steps::guarded_key(task, sg).is_some())
+                    && e.enabled && e.bounds.is_some_and(|b| b.width > 0 && b.height > 0)
+                    && guard_matches(e, &loose, task)? && self.policy.element_allowed(e, &sg.allow_destructive, Some(snap)).is_none() {
                     hits.push(e.clone());
                 }
             }
@@ -143,6 +171,18 @@ impl Runner<'_> {
                     self.move_to(&t)?;
                     self.agent.click(1)?;
                     std::thread::sleep(Duration::from_millis(150));
+                    if task.template.cap() == "calendar.invite" && sg.text.as_deref() == Some("location") {
+                        let after = self.agent.observe(true, 300, 5000)?;
+                        if inline_location(&self.snap, &after, &t) && !crate::policy::overwrite_prompt(&after) && !self.front_moved()? {
+                            self.agent.chord(chord("Ctrl+A")?)?;
+                            self.type_text(&text)?;
+                            if !self.front_moved()? {
+                                self.agent.chord(chord("Tab")?)?;
+                            }
+                            // The normal exact-value check runs on the restored edit.
+                            return Ok(None);
+                        }
+                    }
                     let (why, again) = self.type_target(o, task, sg, &text)?;
                     if why.is_some() {
                         return Ok(why);
@@ -167,14 +207,17 @@ impl Runner<'_> {
             }
             ("key", _) => {
                 if let Some(s) = sg
-                    && task.template.key_commits.iter().any(|c| c.keys.to_lowercase() == o.keys.to_lowercase())
+                    && (task.template.key_commits.iter().any(|c| c.keys.eq_ignore_ascii_case(&o.keys))
+                        || super::steps::navigation_key(s) == Some(o.keys.as_str()))
                 {
                     let fresh = self.agent.observe(false, 300, 5000)?;
-                    if super::steps::guarded_key(task, s).is_some() {
+                    if super::steps::guarded_key(task, s).is_some() || super::steps::navigation_key(s).is_some() {
                         let same = foreground(&fresh).zip(foreground(&self.snap)).is_some_and(|(a,b)| window_id(a) == window_id(b));
-                        if !same || unreadable_foreground(&fresh).is_some() || fresh.elements.iter().filter(|e| e.focused).count() != 1
+                        if !same || unreadable_foreground(&fresh).is_some() || (super::steps::guarded_key(task, s).is_some() && fresh.elements.iter().filter(|e| e.focused).count() != 1)
+                            || self.policy.key_allowed(&o.keys, &fresh, &crate::tasks::declared_commits(task, s)).is_some()
+                            || !super::steps::navigation_ready(s, &fresh)
                             || preconditions(s, &fresh, task, None)?.is_some() {
-                            return Ok(Some("the guarded editor changed before submission".into()));
+                            return Ok(Some("the guarded window or selection changed before input".into()));
                         }
                     }
                     if commits_unguarded(&o.keys, fresh.elements.iter().find(|x| x.focused), task, s)? {

@@ -39,4 +39,5 @@ subgoals:
     done: {ask: "Is the {channel} channel open with posts visible in it?"}
   close_edge:
     goal: "Close Microsoft Edge"
+    keys: [Alt+F4]
     done: {window: {process: msedge.exe, absent: true}}

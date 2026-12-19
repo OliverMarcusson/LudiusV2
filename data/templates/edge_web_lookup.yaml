@@ -29,4 +29,5 @@ subgoals:
     done: {ask: "In Edge, is an intranet result page open whose visible content addresses \"{search_query}\", rather than a search results page or an error page?"}
   close_edge:
     goal: "Close Microsoft Edge"
+    keys: [Alt+F4]
     done: {window: {process: msedge.exe, absent: true}}
