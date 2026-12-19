@@ -175,6 +175,7 @@ fn day_slots_are_seeded_and_spaced() {
         persona: &persona,
         date: chrono::NaiveDate::from_ymd_opt(2026, 10, 28).unwrap(),
         world: String::new(),
+        waiting_chat: Some(Default::default()),
         history: vec![],
         policy: Default::default(),
         scenario: None,
@@ -203,6 +204,10 @@ fn day_slots_are_seeded_and_spaced() {
     for it in items.iter().filter(|it| it.params.contains_key("to")) {
         assert_eq!(it.params["to"], format!("bek@{}", crate::mail::domain()));
     }
+    let dms = ts.iter().filter(|(_, t)| t.cap() == "chat.dm").map(|(k,t)| (k.clone(),t.clone())).collect();
+    d.waiting_chat = Some(BTreeSet::from(["bek".to_string()]));
+    let quiet = make::day_slots(&d, &dms, vec![], &Default::default(), &Default::default(), &[]).unwrap();
+    assert!(quiet.iter().all(|it| it.template == BREAK));
     let replies = ts.into_iter().filter(|(_, t)| t.cap() == "mail.reply").collect();
     let key = ("bek".to_string(), "Lead times".to_string());
     d.inbox.insert(key.clone());
@@ -323,6 +328,7 @@ fn slots_prefill_downloads_and_avoid_recycle_conflicts() {
         persona: &persona,
         date: chrono::NaiveDate::from_ymd_opt(2026, 10, 28).unwrap(),
         world: String::new(),
+        waiting_chat: Some(Default::default()),
         history: vec![],
         policy: Default::default(),
         scenario: None,
@@ -344,6 +350,18 @@ fn slots_prefill_downloads_and_avoid_recycle_conflicts() {
         assert!(!it.params.get("page").unwrap_or(&String::new()).is_empty());
         assert!(!it.params.get("file_name").unwrap_or(&String::new()).is_empty());
     }
+    let paired = all.iter().filter(|(k, _)| matches!(k.as_str(), "edge_download_file" | "explorer_file_download")).map(|(k,t)| (k.clone(), t.clone())).collect();
+    let mut tasks = make::day_slots(&d, &paired, vec![], &Default::default(), &Default::default(), &[]).unwrap();
+    tasks.retain(|it| it.template != BREAK);
+    assert_eq!(tasks.len(), 2);
+    let source = check::producer(&tasks[1], &tasks, &paired).unwrap();
+    assert_eq!(source.0.template, "edge_download_file");
+    assert_eq!(source.0.params["file_name"], tasks[1].params["file_name"]);
+    tasks[0].interrupt = true;
+    assert!(check::producer(&tasks[1], &tasks, &paired).is_none());
+    tasks[0].interrupt = false;
+    tasks[1].params.insert("file_name".into(), "unrelated.csv".into());
+    assert!(check::producer(&tasks[1], &tasks, &paired).is_none());
     // Recycling the only owned file must not conflict with another own-file slot on the same day
     let own_only: BTreeMap<_, _> = all.iter().filter(|(k, _)| matches!(k.as_str(), "explorer_recycle_file" | "explorer_rename_move")).map(|(k, v)| (k.clone(), v.clone())).collect();
     for day in 1..=10 {

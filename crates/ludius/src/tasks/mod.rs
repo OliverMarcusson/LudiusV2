@@ -104,6 +104,12 @@ impl Task {
                 have.insert(k.clone(), crate::template::format(v, &snapshot)?);
             }
         }
+        // Search by account while keeping the exact roster name for conversation and send checks.
+        if template.defaults.contains_key("chat_account") {
+            let (account, _) = have.get("to").and_then(|v| v.split_once('@')).context("missing chat address")?;
+            ensure!(!account.is_empty() && account.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'-' | b'_')), "invalid chat account");
+            have.insert("chat_account".into(), account.to_owned());
+        }
         // Local desktops may have no search-provider policy. Never submit plain queries to the browser default.
         let query = match t.as_str() {
             "edge_download_file" => Some("page"),

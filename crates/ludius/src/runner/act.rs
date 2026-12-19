@@ -20,6 +20,28 @@ pub(crate) fn replace_field(e: &Element, task: &Task, sg: &Subgoal) -> Result<bo
     Ok(search(&task.fmt_re(&field)?, &e.name, false))
 }
 
+// A browser can update the title before replacing the previous conversation's editor.
+// Apply the same rule to the offered choices and the fresh observation before typing.
+pub(super) fn editor_option(o: &Opt, snap: &Snapshot, task: &Task, sg: &Subgoal) -> Result<bool> {
+    if !sg.replace || !sg.done.as_ref().and_then(|d| d.element.as_ref()).is_some_and(|c| c.focused == Some(true) && c.value.is_some()) {
+        return Ok(true);
+    }
+    if o.kind != "type" && !(o.kind == "click" && o.element.as_ref().is_some_and(|e| e.role == "edit")) {
+        return Ok(true);
+    }
+    let target = match &o.element {
+        Some(e) => snap.elements.iter().find(|x| x.key == e.key),
+        None => {
+            let mut focused = snap.elements.iter().filter(|e| e.focused);
+            let first = focused.next();
+            if focused.next().is_some() { return Ok(false); }
+            first
+        }
+    };
+    let Some(e) = target else { return Ok(false) };
+    Ok(Some(e.window as usize) == crate::tasks::foreground(snap) && replace_field(e, task, sg)?)
+}
+
 pub(crate) fn launch_text(sg: &Subgoal) -> bool {
     sg.text.as_deref() == Some(LAUNCH_TEXT)
 }
@@ -148,6 +170,13 @@ impl Runner<'_> {
                     && task.template.key_commits.iter().any(|c| c.keys.to_lowercase() == o.keys.to_lowercase())
                 {
                     let fresh = self.agent.observe(false, 300, 5000)?;
+                    if super::steps::guarded_key(task, s).is_some() {
+                        let same = foreground(&fresh).zip(foreground(&self.snap)).is_some_and(|(a,b)| window_id(a) == window_id(b));
+                        if !same || unreadable_foreground(&fresh).is_some() || fresh.elements.iter().filter(|e| e.focused).count() != 1
+                            || preconditions(s, &fresh, task, None)?.is_some() {
+                            return Ok(Some("the guarded editor changed before submission".into()));
+                        }
+                    }
                     if commits_unguarded(&o.keys, fresh.elements.iter().find(|x| x.focused), task, s)? {
                         return Ok(Some(format!("{} commits in the focused field: only the guarded send step may, in its field", o.keys)));
                     }
@@ -203,6 +232,9 @@ impl Runner<'_> {
         };
         if moved {
             return no(FRONT_MOVED);
+        }
+        if !editor_option(o, &fresh, task, sg)? {
+            return no(REPLACE_REASON);
         }
         let allowed = |key: &str| v.allowed.iter().find(|e| e.key == key);
         let Some(want) = &o.element else {

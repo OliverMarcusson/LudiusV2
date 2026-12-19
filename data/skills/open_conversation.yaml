@@ -1,0 +1,8 @@
+skill: open_conversation
+app: edge
+params: [chat_account, to_name]
+subgoal:
+    goal: "Open the direct messages with {to_name}: click their name under Direct Messages or press Ctrl+K, type {chat_account} and press Enter"
+    text: chat_account
+    keys: [Ctrl+K, Enter]
+    done: {ask: "Is the direct message conversation with {to_name} open in the chat, the name shown above the messages?"}

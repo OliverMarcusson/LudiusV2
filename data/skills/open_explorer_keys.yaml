@@ -1,0 +1,6 @@
+skill: open_explorer_keys
+subgoal:
+    goal: "Open File Explorer with Win+E"
+    launch: true
+    keys: [Win+E]
+    done: {foreground: {process: explorer.exe, class_name: CabinetWClass}}

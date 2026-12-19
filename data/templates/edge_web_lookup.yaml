@@ -12,16 +12,8 @@ variants:
 budget_steps: 40
 budget_minutes: 8
 subgoals:
-  open_edge_start:
-    goal: "Open Microsoft Edge from the Start menu"
-    launch: true
-    keys: [Win]
-    text: app_query
-    done: {foreground: {process: msedge.exe}}
-  open_edge_taskbar:
-    goal: "Open Microsoft Edge from its taskbar button"
-    launch: true
-    done: {foreground: {process: msedge.exe}}
+  open_edge_start: {use: open_edge_start}
+  open_edge_taskbar: {use: open_edge_taskbar}
   search:
     goal: "Open the supplied intranet URL in the address bar to search the web for: {search_query}"
     text: intranet_search

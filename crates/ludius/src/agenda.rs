@@ -133,13 +133,31 @@ pub fn ties(n: &Narrative, user: &str, sent: &[String], policy: &Policy) -> BTre
 #[derive(Default)]
 pub struct Contacts {
     sent: Vec<String>,
+    pub(crate) waiting_chat: BTreeSet<String>,
     channel: BTreeMap<String, String>,
     questions: BTreeMap<String, (String, String, i64)>,
     handled: BTreeSet<String>,
 }
 
 impl Contacts {
+    /// Rebuild contact history from external outcomes, including reaction sends.
+    pub(crate) fn recent(world: &World, user: &str, date: NaiveDate, policy: &Policy) -> Result<Contacts> {
+        let mut contacts = Contacts::default();
+        for back in (0..=RECENT_DAYS).rev() {
+            let path = world.day_log(user, &(date - Duration::days(back)).to_string());
+            if !path.try_exists()? { continue }
+            for line in std::fs::read_to_string(path)?.lines() {
+                contacts.observe(&serde_json::from_str(line)?, back, policy);
+            }
+        }
+        Ok(contacts)
+    }
+
     fn observe(&mut self, r: &Value, age: i64, policy: &Policy) {
+        if r["event"] == "chat_read_check" && r["ok"] == true {
+            if let Some(user) = r["sender"].as_str() { self.waiting_chat.remove(user); }
+            return;
+        }
         if r["event"] == EVENT {
             for change in r["changes"].as_array().into_iter().flatten() {
                 if change["initiative"] == true && let Some(reason) = change["why"].as_str() {
@@ -163,6 +181,9 @@ impl Contacts {
             Some("outlook_send_mail") => "mail.send",
             _ => return,
         };
+        if channel == "chat.dm" && body.contains('?') {
+            self.waiting_chat.insert(user.clone());
+        }
         self.sent.push(user.clone());
         self.channel.insert(user.clone(), channel.into());
         // A later contact supersedes an older question to the same person.
@@ -239,7 +260,7 @@ struct Draft<'a> {
 
 impl Draft<'_> {
     fn pinned(&self, it: &PlanItem) -> bool {
-        it.template == BREAK || it.interrupt || self.s.started.contains(&(it.at.clone(), it.template.clone()))
+        it.template == BREAK || it.interrupt || (!it.objective.is_empty() && it.request.is_empty()) || self.s.started.contains(&(it.at.clone(), it.template.clone()))
     }
 
     fn cap(&self, it: &PlanItem) -> String {
@@ -261,8 +282,14 @@ impl Draft<'_> {
     fn shift(&mut self, i: usize, to: String, rank: u8, why: String) {
         let (it, r) = &mut self.items[i];
         self.changes.push(Change::Move { from: it.at.clone(), to: to.clone(), template: it.template.clone(), why });
-        it.at = to;
+        let old = (it.at.clone(), it.template.clone());
+        it.at = to.clone();
         *r = rank;
+        for (next, _) in &mut self.items {
+            if let Some(edge) = &mut next.requires && *edge == old {
+                edge.0 = to.clone();
+            }
+        }
         self.moves += 1;
     }
 
@@ -346,6 +373,16 @@ pub fn revise(s: &Situation, remaining: &[PlanItem], write: Option<&Write>) -> R
     let mut notes = vec![];
     let now_t = format!("{}T{}", s.date.format("%Y-%m-%d"), s.now);
     let now = minutes(&s.now);
+
+    // A reply, manager request or promised handoff still runs. Defer unrelated questions.
+    if let Some(c) = s.contacts {
+        d.drop_where(|d, it| {
+            let user = account(it.value("to")?);
+            (d.cap(it) == "chat.dm" && it.request.is_empty() && it.followup.is_empty()
+                && it.value("message")?.contains('?') && c.waiting_chat.contains(&user))
+                .then(|| format!("waiting for {user} to respond before asking another question"))
+        });
+    }
 
     // 1. Memory: work for a commitment that is closed is dropped; suspended work waits until its resume time.
     if let Some(j) = s.journal {
@@ -462,9 +499,9 @@ pub fn revise(s: &Situation, remaining: &[PlanItem], write: Option<&Write>) -> R
             }
         }
         if s.social && idle && s.used.initiated == 0 {
-            let best = s.ties.iter().filter(|(u, _)| Some(*u) != s.boss.as_ref() && !s.contacts.is_some_and(|c| c.questions.contains_key(*u))).max_by(|a, b| a.1.total_cmp(b.1).then(b.0.cmp(a.0)));
+            let best = s.ties.iter().filter(|(u, _)| Some(*u) != s.boss.as_ref() && !s.contacts.is_some_and(|c| c.questions.contains_key(*u) || c.waiting_chat.contains(*u))).max_by(|a, b| a.1.total_cmp(b.1).then(b.0.cmp(a.0)));
             if let Some((u, _)) = best {
-                intents.push((u.clone(), "ask one short question related to your current work. Do not invent a deadline, client, project, document or transaction".into(), String::new()));
+                intents.push((u.clone(), "Ask only about a specific need in the current work. Continue in plain conversational language without a greeting or sign-off. Do not invent a deadline, client, project, document or transaction".into(), String::new()));
             }
         }
         for (to, purpose, request) in intents.into_iter().take(1) {
@@ -473,7 +510,7 @@ pub fn revise(s: &Situation, remaining: &[PlanItem], write: Option<&Write>) -> R
                 else { format!("self-initiated about request {request}") };
             if !request.is_empty() && s.contacts.is_some_and(|c| c.handled.contains(&why)) { break }
             let prefer_mail = s.contacts.and_then(|c| c.channel.get(&to)).is_some_and(|v| v == "mail.send");
-            let chat = d.template_for("chat.dm").filter(|_| !prefer_mail || d.template_for("mail.send").is_none()).filter(|_| s.ctx.people.get(&to).is_some_and(|name| name.is_ascii()));
+            let chat = d.template_for("chat.dm").filter(|_| !prefer_mail || d.template_for("mail.send").is_none());
             let Some(template) = chat.or_else(|| d.template_for("mail.send")) else {
                 notes.push("initiative: no chat or mail template for this persona".into());
                 break;
@@ -570,19 +607,6 @@ impl<'r> Agenda<'r> {
         self
     }
 
-    /// Rebuild contact history from external outcomes, including reaction sends.
-    fn contacts(&self, date: NaiveDate) -> Result<Contacts> {
-        let world = World::new(&self.runs);
-        let mut contacts = Contacts::default();
-        for back in (0..=RECENT_DAYS).rev() {
-            let path = world.day_log(&self.persona.user, &(date - Duration::days(back)).to_string());
-            if !path.try_exists()? { continue }
-            for line in std::fs::read_to_string(path)?.lines() {
-                contacts.observe(&serde_json::from_str(line)?, back, &self.policy);
-            }
-        }
-        Ok(contacts)
-    }
 
 }
 
@@ -620,7 +644,7 @@ impl Replan for Agenda<'_> {
         };
         let inbox = (self.inbox)(&user);
         let chat = (self.chat)(&user);
-        let mut contacts = self.contacts(date).ok();
+        let mut contacts = Contacts::recent(&World::new(&self.runs), &user, date, &self.policy).ok();
         let answered = match (&mut contacts, &inbox) {
             (Some(c), Some(messages)) => {
                 let found = c.answered(messages);
@@ -672,7 +696,14 @@ impl Replan for Agenda<'_> {
         };
         let (items, changes, notes) = revise(&s, &remaining, self.write.as_ref().filter(|_| contacts.is_some()))?;
         let known = json!({"journal": journal.is_some(), "inbox": inbox.is_some(), "chat": chat.is_some(), "ties": ties.len()});
-        record(&items, &changes, &notes, json!({"known": known, "answered": answered, "contacts_known": contacts.is_some()}))?;
+        let memory = json!({
+            "open": journal.as_ref().map(|j| j.open().count()),
+            "pending": contacts.as_ref().filter(|_| inbox.is_some()).map(|c|
+                c.questions.values().filter(|(id, _, _)| !c.handled.contains(id)).count()),
+            "channels": contacts.as_ref().map(|c| &c.channel),
+            "waiting_chat": contacts.as_ref().map(|c| c.waiting_chat.len()),
+        });
+        record(&items, &changes, &notes, json!({"known": known, "answered": answered, "contacts_known": contacts.is_some(), "memory": memory}))?;
         Ok(items)
     }
 }

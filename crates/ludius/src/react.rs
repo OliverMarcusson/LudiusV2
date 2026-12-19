@@ -109,6 +109,12 @@ pub struct Reaction {
     pub i_wait_for: String,
     #[serde(default)]
     pub they_offer: String,
+    #[serde(default)]
+    pub answers: Vec<String>,
+    #[serde(default)]
+    pub reply: String,
+    #[serde(default)]
+    pub covered: Vec<bool>,
     pub items: Vec<TaskInstance>,
 }
 
@@ -325,6 +331,11 @@ impl<'r> Reactor<'r> {
                 keys.push(p.key());
             }
         }
+        // A read receipt can outlive an interrupted or rejected response.
+        // Revisit one such conversation on a quiet boundary, never as new work.
+        if keys.is_empty() {
+            self.review_missed(day, at, &people, run)?;
+        }
         for key in keys {
             let channel = key.strip_prefix('~').unwrap_or_default().to_string();
             let mine: Vec<Post> = posts.iter().filter(|p| p.key() == key && tries.get(&p.id).copied().unwrap_or(0) < ATTEMPTS && people.contains_key(&p.sender)).cloned().collect();
@@ -406,6 +417,13 @@ impl<'r> Reactor<'r> {
             if new.is_empty() {
                 return Ok(());
             }
+            // The thread can update while the desktop is open, before another notification.
+            if !key.starts_with('~') {
+                let extra: Vec<_> = new.iter().filter(|p| p.sender == key && !mine.iter().any(|m| m.id == p.id)).map(|p| &p.id).collect();
+                if !extra.is_empty() {
+                    self.write(json!({"event":"chat_viewed_more","sender":key,"posts":extra}))?;
+                }
+            }
             answered.extend(ids(&new));
             let mut outcome = String::new();
             for _ in 0..2 {
@@ -438,6 +456,11 @@ impl<'r> Reactor<'r> {
     /// The items this persona does now about `posts` from `sender` (a user, or ~channel); empty when rejected.
     #[allow(clippy::too_many_arguments)]
     pub fn plan(&self, sender: &str, people: &BTreeMap<String, String>, posts: &[Post], at: &str, day: &str, talk: &[Post], outcome: &str, members: &[String]) -> Result<Vec<PlanItem>> {
+        self.plan_turn(sender, people, posts, at, day, talk, outcome, members, false)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn plan_turn(&self, sender: &str, people: &BTreeMap<String, String>, posts: &[Post], at: &str, day: &str, talk: &[Post], outcome: &str, members: &[String], review: bool) -> Result<Vec<PlanItem>> {
         let persona = &self.persona;
         let domain = crate::mail::domain();
         let channel = sender.strip_prefix('~').unwrap_or_default();
@@ -455,12 +478,23 @@ impl<'r> Reactor<'r> {
             .collect();
         let all = lines.join("\n");
         let text: String = all.chars().skip(all.chars().count().saturating_sub(SHOWN)).collect();
-        let (rules, news, keep) = self.triage(&text, posts, &allowed)?;
+        if review && text != all {
+            // A truncated thread could hide an answer or drop a reviewed message.
+            return self.write(json!({"event":"chat_review_unknown","sender":sender,"reason":"truncated conversation"})).map(|_| vec![]);
+        }
+        let (rules, news, keep) = if review {
+            (vec![], false, BTreeSet::from([DM.to_owned()]))
+        } else {
+            self.triage(&text, posts, &allowed)?
+        };
         allowed.retain(|k, _| keep.contains(k));
         let cat = catalog(&allowed, "");
         let cat_lines: Vec<&str> = cat.lines().collect();
         let tasks = cat_lines[..cat_lines.len().saturating_sub(1)].join("\n");
-        let mut system = vec![SYSTEM];
+        let mut system = vec![if review { memory::REVIEW } else { SYSTEM }];
+        if channel.is_empty() {
+            system.push(memory::THREAD);
+        }
         system.extend(RULES.iter().filter(|r| rules.contains(&r.0)).map(|r| r.1));
         if !channel.is_empty() {
             system.push(CHANNEL_RULES);
@@ -504,16 +538,23 @@ impl<'r> Reactor<'r> {
             )
         };
         let style = if persona.style.is_empty() { "ordinary" } else { &persona.style };
+        let focus = if review { "earlier messages marked (review), already read" } else { "(new) messages" };
+        let text = if review { text.replace("(new) ", "(review) ") } else { text };
         let user = format!(
-            "You are {}, {} ({}). Style: {style}\n\n{place}; you just read the (new) ones:\n<<<\n{text}\n>>>\n\nTask catalog:\n{tasks}\n\n{retry}\
+            "You are {}, {} ({}). Style: {style}\n\n{place}; today is {day}. Consider the {focus}:\n<<<\n{text}\n>>>\n\nTask catalog:\n{tasks}\n\n{retry}\
 Return JSON {{\"they_ask_me\": \"...\", \"they_ask_question\": \"...\", \"they_offer\": \"...\", \"i_wait_for\": \"...\", \"items\": [...]}}: \
-first, in a few words each, what {who} ask of you in the (new) messages, a question {who} ask you there, something {who} offered to send \
+first, in a few words each, what {who} ask of you in the {focus}, all questions {who} ask you there, something {who} offered to send \
 you if you need it (when set and you do the work, the done line asks them to send it), and what you asked of {who} that is still open \
 ('' for none); then 0-{ITEMS_MAX} items in the order {} does them now, never for what you asked of {who}. Each item: template (a catalog \
 name), params (object with every listed parameter as a string), context (one sentence: why). {answer}{gossip}",
             persona.name, persona.role, persona.department, persona.name
         );
-        let (reaction, llm_cost) = match (self.llm)(&system.join(" "), &user) {
+        let user = if review {
+            format!("You are {}, {}. Style: {style}. Today is {day}. {place}:\n<<<\n{text}\n>>>\nReturn JSON {{\"answers\":[...],\"reply\":\"...\",\"items\":[]}}. In answers give {} private notes, one per (review) line in order. Use an empty string for settled, obsolete or purely social topics. In reply, write one natural DM to {who} covering the open points together. Combine related unknowns, vary phrasing, and ask at most one useful question. Avoid labels, lists, parallel sentences and restating each question. Leave reply empty if all notes are empty.", persona.name, persona.role, posts.len())
+        } else if channel.is_empty() && posts.len() > 1 {
+            format!("{user} Include a top-level covered array of {} booleans, one per (new) post in chronological order. Check each request against your actual reply and planned work. Use false if any part still needs a response, true if fully addressed or no response needed.", posts.len())
+        } else { user };
+        let (mut reaction, llm_cost) = match (self.llm)(&system.join(" "), &user) {
             Ok(r) => r,
             Err(e) if e.is::<CapReached>() => return Err(e),
             Err(e) => {
@@ -521,6 +562,30 @@ name), params (object with every listed parameter as a string), context (one sen
                 return Ok(vec![]);
             }
         };
+        if review {
+            if reaction.answers.len() != posts.len() || !reaction.items.is_empty() {
+                self.write(json!({"event":"reaction_plan","sender":sender,"error":"incomplete thread review"}))?;
+                return Ok(vec![]);
+            }
+            let message = reaction.reply.trim().to_owned();
+            if message.is_empty() != reaction.answers.iter().all(|s| s.trim().is_empty()) {
+                self.write(json!({"event":"reaction_plan","sender":sender,"error":"inconsistent thread review"}))?;
+                return Ok(vec![]);
+            }
+            if message.is_empty() {
+                self.write(json!({"event":"chat_review_skip","sender":sender,"posts":new}))?;
+            } else {
+                if !self.grounded(&text, &message, day)? {
+                    self.write(json!({"event":"reaction_plan","sender":sender,"error":"unverified thread review"}))?;
+                    return Ok(vec![]);
+                }
+                reaction.items.push(TaskInstance {
+                    template: DM.into(),
+                    params: [("to".into(), addresses[0].clone()), ("message".into(), message)].into(),
+                    ..Default::default()
+                });
+            }
+        }
         let mut items: Vec<PlanItem> = reaction
             .items
             .into_iter()
@@ -565,10 +630,21 @@ name), params (object with every listed parameter as a string), context (one sen
                 rejects.push((i, format!("channel must be {channel}")));
             }
         }
+        // Preserve chronological alignment before sorting the audit IDs. Missing coverage
+        // leaves the batch available for a read-only review against later replies.
+        let mut pending_posts = Vec::new();
+        if !review && channel.is_empty() && posts.len() > 1 {
+            for (i, p) in posts.iter().enumerate() {
+                if reaction.covered.len() != posts.len() || !reaction.covered[i] {
+                    pending_posts.push(&p.id);
+                }
+            }
+        }
         let mut ids: Vec<&str> = new.into_iter().collect();
         ids.sort();
         self.write(json!({
-            "event": "reaction_plan", "sender": sender, "posts": ids, "they_ask_me": reaction.they_ask_me,
+            "event": "reaction_plan", "sender": sender, "posts": ids, "review": review, "pending_posts": pending_posts,
+            "addressed": posts.iter().zip(&reaction.answers).filter(|(_, s)| !s.trim().is_empty()).map(|(p, _)| &p.id).collect::<Vec<_>>(), "they_ask_me": reaction.they_ask_me,
             "they_ask_question": reaction.they_ask_question, "they_offer": reaction.they_offer, "i_wait_for": reaction.i_wait_for,
             "items": items, "gossip_to": if rejects.is_empty() { passed } else { vec![] },
             "rejects": rejects.iter().map(|(i, why)| format!("{}: {why}", items[*i].template)).collect::<Vec<_>>(),
@@ -597,6 +673,7 @@ impl React for Reactor<'_> {
     }
 }
 
+mod memory;
 mod mail;
 mod manager;
 

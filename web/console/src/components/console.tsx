@@ -997,6 +997,74 @@ function outcomeVariant(status: string | undefined) {
         : "outline";
 }
 
+function DayEvidence({ day }: { day: Daybook }) {
+  const data = day.evaluation;
+  if (!data) return null;
+  const { benchmark, memory, objectives, reasons } = data;
+  const ratio = (count: [number, number] | null) =>
+    count ? count.join(" of ") : "Unknown";
+  const ms = (value: number | null) =>
+    value == null ? "Unknown" : value.toLocaleString() + " ms";
+  const channels = Object.entries(memory?.channels ?? {});
+  return (
+    <section className="mt-4 rounded-lg border bg-card text-sm">
+      <div className="grid gap-5 p-4 md:grid-cols-2">
+        <div>
+          <h2 className="font-semibold">Behavior & communication</h2>
+          <dl className="mt-2 grid grid-cols-[1fr_auto] gap-x-3 gap-y-1 tabular-nums">
+            <dt>Tasks of a familiar type</dt><dd>{ratio(data.repeats)}</dd>
+            <dt>DMs with the same first two words</dt><dd>{ratio(data.openings)}</dd>
+            <dt>Repeated messages</dt><dd>{ratio(data.duplicates)}</dd>
+            <dt>Messages with a question mark</dt><dd>{ratio(data.questions)}</dd>
+            <dt>Questions with a time cue</dt><dd>{ratio(data.timed)}</dd>
+          </dl>
+          <p className="mt-2 text-xs text-muted-foreground">
+            Verified work compared with {data.days} completed days in the previous 10.
+            Message matches ignore case and spacing. Time cues are a rough measure of specificity.
+          </p>
+        </div>
+        <div className="min-w-0">
+          <h2 className="font-semibold">Memory & planning{memory?.at && ` at ${memory.at}`}</h2>
+          {memory ? (
+            <>
+              <dl className="mt-2 grid grid-cols-[1fr_auto] gap-x-3 gap-y-1 tabular-nums">
+                <dt>Open commitments</dt><dd>{memory.open ?? "Unknown"}</dd>
+                <dt>Mail questions awaiting follow-up</dt><dd>{memory.pending ?? "Unknown"}</dd>
+                <dt>DM threads awaiting a turn</dt><dd>{memory.waiting ?? "Unknown"}</dd>
+                <dt>Colleague relationships</dt><dd>{memory.ties ?? "Unknown"}</dd>
+              </dl>
+              <p className="mt-2 text-xs text-muted-foreground wrap-anywhere">
+                Last contact by colleague · {memory.channels == null ? "Unknown" :
+                  channels.map(([user, k]) => user + (k === "mail.send" ? " by mail" : " by chat")).join(", ") || "None recorded"}
+              </p>
+            </>
+          ) : <p className="mt-2 text-muted-foreground">No memory snapshot recorded</p>}
+        </div>
+      </div>
+      <div className="space-y-1 border-t px-4 py-3 wrap-anywhere">
+        {Object.entries(objectives).map(([goal, count]) => (
+          <p key={goal}><strong>{ratio(count)} outcomes verified</strong> · {goal}</p>
+        ))}
+        <p>Agenda reviews · {data.revisions} &nbsp; Recorded changes · {reasons.length}</p>
+        {data.review != null && <p>Earlier messages reviewed · {data.review} · {data.sentReview ? "Reply verified" : "No verified reply"}</p>}
+        {data.blocked?.map((why, i) => <p key={i}><strong>Response blocked</strong> · {why}</p>)}
+        {reasons.map((why, i) => <p key={i} className="text-muted-foreground">{why}</p>)}
+      </div>
+      {benchmark && (
+        <div className="flex flex-wrap gap-x-5 gap-y-1 border-t px-4 py-3 text-xs tabular-nums">
+          <strong>Roster medians</strong>
+          <span>Task {ms(benchmark.task)}</span>
+          <span>Observation {ms(benchmark.observe)} including settling</span>
+          <span>Settling {ms(benchmark.settle)}</span>
+          <span>Reported cost {benchmark.usd == null ? "unknown" : "$" + benchmark.usd.toFixed(5)}
+            {" · "}{benchmark.priced ?? "?"}/{benchmark.responses ?? "?"} responses priced
+            {" · "}Requests without usage · {benchmark.missing ?? "?"}</span>
+        </div>
+      )}
+    </section>
+  );
+}
+
 function DaybookView({
   date,
   user,
@@ -1056,6 +1124,7 @@ function DaybookView({
             "Clock mode unknown"}
         </span>
       </div>
+      <DayEvidence day={day} />
       <div className="mt-6 mb-3 flex items-center justify-between gap-4">
         <h2 className="text-base font-semibold">Intent & outcome</h2>
         <Button

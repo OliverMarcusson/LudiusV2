@@ -14,15 +14,8 @@ budget_steps: 44
 budget_minutes: 9
 on_abandon: close_without_saving
 subgoals:
-  open_explorer_keys:
-    goal: "Open File Explorer with Win+E"
-    launch: true
-    keys: [Win+E]
-    done: {foreground: {process: explorer.exe, class_name: CabinetWClass}}
-  open_explorer_taskbar:
-    goal: "Open File Explorer from its taskbar button"
-    launch: true
-    done: {foreground: {process: explorer.exe, class_name: CabinetWClass}}
+  open_explorer_keys: {use: open_explorer_keys}
+  open_explorer_taskbar: {use: open_explorer_taskbar}
   go_documents:
     goal: "Go to the Documents folder under This PC"
     done:

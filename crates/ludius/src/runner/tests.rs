@@ -73,6 +73,53 @@ impl Agent for Fake {
     }
 }
 
+#[test]
+fn guarded_submit_rechecks_the_live_draft_before_pressing_enter() -> Result<()> {
+    use ludius_proto::v1::Window;
+    let agent = Fake::default();
+    let log = log();
+    let mut r = runner(&agent, &log);
+    let t = crate::tasks::load_template(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/templates/chat_direct_message.yaml"))?;
+    let mut inst = crate::tasks::TaskInstance { template: t.task.clone(), params: t.example.clone(), ..Default::default() };
+    inst.params.insert("to_name".into(), "Mikael Bergström".into());
+    inst.params.insert("to".into(), format!("mbergstrom@{}", crate::mail::domain()));
+    let task = Task::new(t, inst, &mut StdRng::seed_from_u64(0))?;
+    assert_eq!(task.values["chat_account"], "mbergstrom");
+    assert_eq!(task.subgoal("open_conversation")?.text.as_deref(), Some("chat_account"));
+    let sg = task.subgoal("send_message")?;
+    assert_eq!(steps::guarded_key(&task, &sg), Some("Enter"));
+    assert_eq!(steps::guarded_key(&task, &task.subgoal("open_conversation")?), None);
+    let draft = Element { name: format!("Write to {}", task.values["to_name"]), value: task.values["message"].clone(),
+        focused: true, enabled: true, role: "edit".into(), actions: vec!["value".into()], ..Default::default() };
+    let snap = Snapshot { settled: true, elements: vec![draft], windows: vec![Window { handle: 10,
+        process_name: "msedge.exe".into(), kind: Kind::Foreground as i32, ..Default::default() }], ..Default::default() };
+    let write = task.subgoal("write_message")?;
+    let typing = Opt { kind: "type".into(), ..Default::default() };
+    assert!(act::editor_option(&typing, &snap, &task, &write)?);
+    let mut stale = snap.clone();
+    stale.elements[0].name = "Write to Off-Topic".into();
+    assert!(!act::editor_option(&typing, &stale, &task, &write)?);
+    assert!(!act::editor_option(&Opt { kind: "click".into(), element: Some(stale.elements[0].clone()), ..Default::default() }, &stale, &task, &write)?);
+    r.snap = snap.clone();
+    let enter = Opt { kind: "key".into(), keys: "Enter".into(), ..Default::default() };
+    for n in 0..4 {
+        let mut changed = snap.clone();
+        match n {
+            0 => changed.elements[0].name = "Write to Off-Topic".into(),
+            1 => changed.elements[0].value.clear(),
+            2 => changed.windows[0].handle += 1,
+            _ => changed.elements[0].focused = false,
+        }
+        *agent.snapshot.borrow_mut() = Some(changed);
+        assert!(r.act(&enter, &task, Some(&sg))?.is_some());
+    }
+    assert!(agent.chords.borrow().is_empty());
+    *agent.snapshot.borrow_mut() = Some(snap);
+    assert_eq!(r.act(&enter, &task, Some(&sg))?, None);
+    assert_eq!(agent.chords.borrow().len(), 1);
+    Ok(())
+}
+
 struct NoDecider;
 
 impl Decider for NoDecider {

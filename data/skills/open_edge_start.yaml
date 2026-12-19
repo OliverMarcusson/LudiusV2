@@ -1,0 +1,8 @@
+skill: open_edge_start
+app: edge
+subgoal:
+    goal: "Open Microsoft Edge from the Start menu"
+    launch: true
+    keys: [Win]
+    text: app_query
+    done: {foreground: {process: msedge.exe}}

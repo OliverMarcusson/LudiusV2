@@ -229,6 +229,7 @@ pub fn generate_day(llm: &LlmClient, world: &World, persona: &Persona, src: &Sou
         date,
         world: world_text,
         history: world.history(user)?,
+        waiting_chat: crate::agenda::Contacts::recent(&world, user, date, &src.policy).ok().map(|c| c.waiting_chat),
         policy: src.policy.clone(),
         scenario: None,
         followups: followups.clone(),

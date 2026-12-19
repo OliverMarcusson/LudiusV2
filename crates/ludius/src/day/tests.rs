@@ -96,6 +96,19 @@ pub(crate) fn d() -> NaiveDate {
 }
 
 #[test]
+fn failed_producer_skips_the_dependent_desktop_action() {
+    let (log, calls) = (log("dependency"), Calls::default());
+    let mut desk = Fake { calls: calls.clone(), fail: ["note 0900".into()].into(), ..Default::default() };
+    let mut day = time_jump(&log, &calls, false);
+    let source = note("09:00", false);
+    let mut dependent = note("10:00", false);
+    dependent.requires = Some((source.at.clone(), source.template.clone()));
+    let results = day.run(&mut desk, &plan(vec![source, dependent, note("11:00", false)])).unwrap();
+    assert_eq!(results.iter().map(|r| r.status.as_str()).collect::<Vec<_>>(), ["failed", "skipped", "done"]);
+    assert!(!calls.borrow().iter().any(|c| c == "run note 1000"));
+}
+
+#[test]
 fn time_jump_day_keeps_order_breaks_and_interrupts() {
     let p = plan(vec![note("10:00", false), note("08:55", true), note("09:00", false), note("09:10", true), brk("12:00"), note("12:05", true)]);
     let got: Vec<(String, Vec<String>)> = slots(&p).into_iter().map(|(i, xs)| (i.at, xs.into_iter().map(|x| x.at).collect())).collect();

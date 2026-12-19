@@ -19,8 +19,8 @@ pub fn image_reason(why: Option<&'static str>, snap: &Snapshot, forced: bool) ->
     why.or(if unreadable { Some("unreadable") } else if forced { Some("forced") } else { None })
 }
 
-pub(crate) fn window_id(w: &Window) -> (String, String, i32, String) {
-    (w.process_name.to_lowercase(), w.class_name.clone(), w.kind, if pixels_window(w) { String::new() } else { w.title.clone() })
+pub(crate) fn window_id(w: &Window) -> (i64, String, String, i32, String) {
+    (w.handle, w.process_name.to_lowercase(), w.class_name.clone(), w.kind, if pixels_window(w) { String::new() } else { w.title.clone() })
 }
 
 pub(crate) fn typed_landed(snap: &Snapshot, o: &Opt, sg: &Subgoal) -> bool {

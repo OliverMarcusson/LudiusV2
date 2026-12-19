@@ -495,6 +495,9 @@ impl<'a> Runner<'a> {
         let snap = self.observe(5000)?;
         let v = crate::options::view(&snap, task, sg, &self.policy);
         let why = if why.starts_with(STUCK) { why.to_string() } else { format!("{STUCK}: {why}") };
+        let why = if !sg.require.is_empty() {
+            format!("{why}. Restore the missing prerequisite by navigation only. Return to the intended view or editor, dismiss a preview or refocus the matching draft. Do not send, submit, edit or discard anything.")
+        } else { why };
         let state = crate::options::build_state(&v, task, sg, &[], &why)?;
         let proposal = self.assist.as_ref().expect("assisted only with an assist").next_subgoal(&state)?;
         self.log.write(json!({"event": "llm_subgoal", "host_ms": now_ms(), "task": task.template.task, "subgoal": name, "goal": proposal.goal, "why": why}))?;

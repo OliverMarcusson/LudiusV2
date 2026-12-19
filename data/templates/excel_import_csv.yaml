@@ -13,11 +13,7 @@ budget_minutes: 11
 on_abandon: close_without_saving
 key_commits: [{keys: Enter, focus: {}}]
 subgoals:
-  open_explorer_keys:
-    goal: "Open File Explorer with Win+E"
-    launch: true
-    keys: [Win+E]
-    done: {foreground: {process: explorer.exe, class_name: CabinetWClass}}
+  open_explorer_keys: {use: open_explorer_keys}
   go_downloads:
     goal: "Go to the Downloads folder"
     avoid: [{role: edit}, {role: menu item}]

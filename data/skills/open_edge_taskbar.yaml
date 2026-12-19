@@ -1,0 +1,6 @@
+skill: open_edge_taskbar
+app: edge
+subgoal:
+    goal: "Open Microsoft Edge from its taskbar button"
+    launch: true
+    done: {foreground: {process: msedge.exe}}

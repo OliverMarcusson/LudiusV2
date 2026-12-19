@@ -1,0 +1,4 @@
+skill: explorer_documents
+subgoal:
+    goal: "Go to the Documents folder"
+    done: {foreground: {process: explorer.exe, class_name: CabinetWClass, title: "^Documents( - File Explorer)?$"}}

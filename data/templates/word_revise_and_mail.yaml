@@ -18,11 +18,7 @@ subgoals:
     goal: "Open File Explorer by clicking its taskbar button"
     launch: true
     done: {foreground: {process: explorer.exe, class_name: CabinetWClass}}
-  open_explorer_keys:
-    goal: "Open File Explorer with Win+E"
-    launch: true
-    keys: [Win+E]
-    done: {foreground: {process: explorer.exe, class_name: CabinetWClass}}
+  open_explorer_keys: {use: open_explorer_keys}
   go_documents:
     goal: "Go to the Documents folder"
     avoid: [{role: edit}, {role: menu item}]
@@ -54,7 +50,7 @@ subgoals:
     goal: "In File Explorer, turn on File name extensions on the View tab, so the file shows as {file_name}.docx"
     steps: 8
     avoid: [{role: edit}, {name: '(?i)^(hidden items|item check boxes|hide selected items|options)$'}]
-    done: {element: {role: check box, name: '^File name extensions$', value: '^on$'}}
+    done: {ask: "Is the full file name {file_name}.docx visible including its extension, or is File name extensions checked on the View ribbon?"}
   select_file:
     goal: "Click the file {file_name}.docx once to select it"
     in_window: *documents

@@ -25,6 +25,14 @@ pub(super) fn history_command(o: &Opt) -> bool {
             && (e.name.eq_ignore_ascii_case("undo") || e.name.eq_ignore_ascii_case("redo")))
 }
 
+pub(super) fn guarded_key<'a>(task: &Task, sg: &'a Subgoal) -> Option<&'a str> {
+    let [key] = sg.keys.as_slice() else { return None };
+    (sg.done.as_ref().is_some_and(|d| d.outside())
+        && sg.require.iter().any(|c| c.focused == Some(true) && c.value.is_some())
+        && task.template.key_commits.iter().any(|c| c.keys.eq_ignore_ascii_case(key)))
+        .then_some(key)
+}
+
 fn failed(steps: i64, why: impl Into<String>) -> Result<Res> {
     Ok((false, steps, why.into()))
 }
@@ -74,7 +82,9 @@ impl Runner<'_> {
         let mut committed = false;
         let mut unreadable_reads = 0;
         let mut routine_used = false;
-        while step < budget {
+        let mut restored_folder = false;
+        let mut unavailable = 0;
+        while step < budget || committed {
             step += 1;
             self.live = step;
             if t0.elapsed().as_secs_f64() > task.template.budget_minutes * 60.0 {
@@ -224,7 +234,35 @@ impl Runner<'_> {
             }
             blocks = if blocked.is_some() { blocks + 1 } else { 0 };
             if let Some(b) = blocked {
-                if blocks >= STUCK_WAITS && may_detour {
+                // A detour or a collapsed ribbon can leave Explorer in the wrong
+                // folder. Restore a known view once, then re-evaluate every guard.
+                if blocks == 2 && !restored_folder && self.routine
+                    && let Some(want) = &sg.in_window
+                    && let Some(fg) = foreground(&snap)
+                    && fg.class_name == "CabinetWClass" && fg.process_name.eq_ignore_ascii_case("explorer.exe")
+                    && !window_matches(fg, want, task)?
+                    && let Some(nav) = match want.title.as_deref() {
+                        Some("^Downloads( - File Explorer)?$") => Some("go_downloads"),
+                        Some("^Documents( - File Explorer)?$") => Some("go_documents"),
+                        _ => None,
+                    }
+                    && let Ok(route) = task.subgoal(nav)
+                    && route.keys.is_empty() && no_text(&route) && route.require.is_empty() && route.allow_destructive.is_empty()
+                {
+                    let opts = build_options(&view(&snap, task, &route, &self.policy), task, &route, &self.policy)?;
+                    if let Some(decision) = self.routine(task, nav, &route, &snap, &opts, step)? {
+                        let choice = self.choose(&decision, &opts)?;
+                        if self.post_check(&choice, &route, task)?.is_none() {
+                            restored_folder = true;
+                            let start = now_ms();
+                            let refused = self.act(&choice, task, Some(&route))?;
+                            snap = self.observe(5000)?;
+                            self.log_step(task, name, &snap, &choice, &decision, refused.as_deref().unwrap_or("restore folder"), step, start, &opts, None, code_done, None)?;
+                            continue;
+                        }
+                    }
+                }
+                if blocks >= STUCK_WAITS {
                     return failed(step - 1, format!("{STUCK}: {b}"));
                 }
                 self.log.write(json!({"event": "wait", "host_ms": now_ms(), "task": t, "subgoal": name, "step": step, "reason": b}))?;
@@ -236,7 +274,35 @@ impl Runner<'_> {
                 continue;
             }
             let v = view(&snap, task, sg, &self.policy);
-            let all = if recovering { recovery_options(&v) } else { build_options(&v, task, sg, &self.policy)? };
+            // Once a guarded editor is ready, keep unrelated navigation out of
+            // the commit decision. The decider can still wait or decline.
+            let commit = guarded_key(task, sg);
+            let mut all = if recovering && commit.is_none() { recovery_options(&v) } else { build_options(&v, task, sg, &self.policy)? };
+            if sg.replace {
+                let mut valid = Vec::new();
+                for option in all {
+                    if super::act::editor_option(&option, &snap, task, sg)? {
+                        valid.push(option);
+                    }
+                }
+                all = valid;
+            }
+            if let Some(key) = commit {
+                let mut offered = false;
+                all.retain(|o| o.kind == "rescan" || (o.kind == "key" && o.keys == key && !std::mem::replace(&mut offered, true)));
+            }
+            if all.len() == 1 && all[0].kind == "rescan" {
+                // A filtered-out key is never permission to submit. A single
+                // option is not a valid Decisions request either.
+                unavailable += 1;
+                if unavailable >= 3 {
+                    return failed(step - 1, format!("{STUCK}: no safe action for the focused control"));
+                }
+                self.log.write(json!({"event":"wait","task":t,"subgoal":name,"step":step,"host_ms":now_ms(),"reason":"only rescan is allowed"}))?;
+                snap = self.observe(5000)?;
+                continue;
+            }
+            unavailable = 0;
             let here = fingerprint(&snap);
             let front = foreground(&snap).map(|w| w.handle);
             // Typed once, judged by an ask: an unsure "no" must not type it all again (warp9: aberg, lsmit and nokafor
@@ -246,6 +312,9 @@ impl Runner<'_> {
             let mut options: Vec<Opt> = all.iter().filter(|o| !dead.get(&here).is_some_and(|d| d.contains(&ident(o)))).cloned().collect();
             if options.len() < 2 {
                 options = all;
+            }
+            for (index, option) in options.iter_mut().enumerate() {
+                option.key = format!("o{}", index + 1);
             }
             let state = build_state(&v, task, sg, &history, &last_result)?;
             // One local pick per subgoal attempt, never in recovery; if it does not finish the step, Decisions takes over.
@@ -326,7 +395,10 @@ impl Runner<'_> {
             let after = fingerprint(&snap);
             let (changed, revisit) = (after != here, seen.contains(&after));
             seen.insert(after);
-            committed = outside && changed && refused.is_none() && commits(&chosen, sg) && closed(front, &snap);
+            // An inline post leaves the window open. Never repeat it while
+            // waiting for the server to confirm delivery.
+            committed = refused.is_none() && ((chosen.kind == "key" && commit == Some(chosen.keys.as_str()))
+                || (outside && changed && commits(&chosen, sg) && closed(front, &snap)));
             if chosen.kind == "type" {
                 asked = None; // typed text may not show in the element tree, so the same fingerprint can be a new answer
                 typed_ok = refused.is_none() && typed_landed(&snap, &chosen, sg);
@@ -364,7 +436,7 @@ impl Runner<'_> {
                 self.log.write(json!({"event": "ladder", "step": 1, "action": "rescan", "host_ms": now_ms(), "task": t}))?;
             } else if no_change >= 3 {
                 ladders += 1;
-                if may_detour && ladders >= 2 {
+                if ladders >= 2 {
                     return failed(step, format!("{STUCK}: no progress, even after in-app recovery"));
                 }
                 recovering = true;

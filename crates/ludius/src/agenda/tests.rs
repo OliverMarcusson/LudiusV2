@@ -380,3 +380,27 @@ fn follow_up_needs_known_inbox_and_is_reserved_once() {
     revise(&again, &plan, Some(&w)).unwrap();
     assert_eq!(calls.get(), 1);
 }
+
+#[test]
+fn verified_chat_question_pauses_optional_asks_until_the_next_incoming_turn() {
+    let f = fix(&ALL);
+    let mut c = Contacts::default();
+    let mut it = PlanItem { at:"11:00".into(), template:"chat_direct_message".into(), ..Default::default() };
+    it.params.insert("to".into(), "bob@ludius.test".into());
+    it.params.insert("message".into(), "Which supplier?".into());
+    let sent = json!({"event":"item_end","template":"chat_direct_message","status":"done","params":{"to":"bob@ludius.test","message":"Is the order ready?"}});
+    c.observe(&sent, 1, &Policy::default());
+    let revise_for = |c: &Contacts, it: &PlanItem| {
+        let mut s = situation(&f, "10:00", None);
+        s.contacts = Some(c);
+        revise(&s, std::slice::from_ref(it), None).unwrap().0.len()
+    };
+    assert_eq!(revise_for(&c,&it),0);
+    it.request = "manager".into();
+    assert_eq!(revise_for(&c,&it),1);
+    it.request.clear();
+    for ok in [false,true] {
+        c.observe(&json!({"event":"chat_read_check","sender":"bob","ok":ok}),0,&Policy::default());
+        assert_eq!(revise_for(&c,&it),usize::from(ok));
+    }
+}

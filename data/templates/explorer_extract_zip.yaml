@@ -11,11 +11,7 @@ variants:
 budget_steps: 45
 budget_minutes: 9
 subgoals:
-  open_explorer_keys:
-    goal: "Open File Explorer with Win+E"
-    launch: true
-    keys: [Win+E]
-    done: {foreground: {process: explorer.exe, class_name: CabinetWClass}}
+  open_explorer_keys: {use: open_explorer_keys}
   go_documents:
     goal: "Go to the Documents folder"
     avoid: [{role: edit}, {role: menu item}]
@@ -24,7 +20,7 @@ subgoals:
     goal: "Turn on File name extensions on File Explorer's View tab, so the archive shows as {file_name}.zip"
     steps: 8
     avoid: [{role: edit}, {name: '(?i)^(hidden items|item check boxes|hide selected items|options)$'}]
-    done: {element: {role: check box, name: '^File name extensions$', value: '^on$'}}
+    done: {ask: "Is the full file name {file_name}.zip visible including its extension, or is File name extensions checked on the View ribbon?"}
   select_file:
     goal: "Click the archive {file_name}.zip once to select it"
     in_window: &documents {process: explorer.exe, class_name: CabinetWClass, title: "^Documents( - File Explorer)?$"}

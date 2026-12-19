@@ -114,8 +114,8 @@ fn valid_key(k: &str) -> bool {
 }
 
 pub fn build_request(model: &str, state: &Value, options: &Options, ask_progress: bool, image: Option<&[u8]>) -> Result<Value> {
-    if !(1..=MAX_OPTIONS).contains(&options.len()) {
-        return err(format!("option count {} outside 1..{MAX_OPTIONS}", options.len()));
+    if !(2..=MAX_OPTIONS).contains(&options.len()) {
+        return err(format!("option count {} outside 2..{MAX_OPTIONS}", options.len()));
     }
     for (k, t) in options {
         if !valid_key(k) || t.trim().is_empty() {
@@ -123,6 +123,9 @@ pub fn build_request(model: &str, state: &Value, options: &Options, ask_progress
         }
     }
     let criteria: Map<String, Value> = options.iter().map(|(k, t)| (k.clone(), json!(t))).collect();
+    if criteria.len() != options.len() {
+        return err("duplicate option keys");
+    }
     let mut q = Map::new();
     q.insert("action".into(), json!({"type": "choice", "instructions": ACTION_INSTRUCTIONS, "criteria": criteria}));
     if ask_progress {
@@ -411,7 +414,10 @@ mod tests {
 
     #[test]
     fn request_checks_options() {
-        let bad = vec![("bad key".to_string(), "x".to_string())];
+        let one = vec![("o1".to_string(), "rescan".to_string())];
+        assert!(build_request("m", &json!({}), &one, true, None).is_err());
+        assert!(build_request("m", &json!({}), &[one.clone(), one].concat(), true, None).is_err());
+        let bad = vec![("bad key".to_string(), "x".to_string()), ("o2".into(),"wait".into())];
         assert!(build_request("m", &json!({}), &bad, true, None).is_err());
         let r = build_request("m", &json!({}), &opts(), false, None).unwrap();
         assert!(r["questions"].get("subgoal_done").is_none());

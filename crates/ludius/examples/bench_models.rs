@@ -333,6 +333,7 @@ fn bench_planner(key: &str, models: &[String]) -> Result<()> {
             let mut existing: Vec<String> = Vec::new();
             for date in day_dates {
                 let d = Day {
+                    waiting_chat: Some(Default::default()),
                     narrative: &narrative,
                     persona: p,
                     date,
@@ -437,6 +438,7 @@ fn bench_week(key: &str, model: &str, narrative_path: &Path) -> Result<()> {
                 for date in dates {
                     let day_str = date.format("%Y-%m-%d").to_string();
                     let d = Day {
+                        waiting_chat: Some(Default::default()),
                         narrative: &narrative,
                         persona: &p,
                         date,

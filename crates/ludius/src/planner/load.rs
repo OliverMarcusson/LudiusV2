@@ -67,5 +67,10 @@ pub fn load_plan(path: &Path, history: bool) -> Result<DayPlan> {
             bail!("{}: {why}", at(it));
         }
     }
+    let edges: Vec<_> = plan.items.iter().map(|it| super::check::producer(it, &plan.items, &templates)
+        .map(|(x, _)| (x.at.clone(), x.template.clone()))).collect();
+    for (item, edge) in plan.items.iter_mut().zip(edges) {
+        item.requires = edge;
+    }
     Ok(plan)
 }

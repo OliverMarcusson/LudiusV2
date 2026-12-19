@@ -63,7 +63,39 @@ export interface DayEvent {
   by?: string
   clock?: string
 }
+type Ratio = [number, number] | null
 export interface Daybook {
+  evaluation?: {
+    days: number
+    repeats: Ratio
+    duplicates: Ratio
+    openings: Ratio
+    review: number | null
+    sentReview: boolean | null
+    questions: Ratio
+    timed: Ratio
+    revisions: number
+    blocked: string[]
+    reasons: string[]
+    objectives: Record<string, [number, number]>
+    memory: {
+      at: string
+      open: number | null
+      pending: number | null
+      waiting: number | null
+      ties: number | null
+      channels: Record<string,string> | null
+    } | null
+    benchmark: {
+      observe: number | null
+      settle: number | null
+      task: number | null
+      usd: number | null
+      priced: number | null
+      responses: number | null
+      missing: number | null
+    } | null
+  } | null
   date: string
   user: string
   plan: PlanItem[] | null

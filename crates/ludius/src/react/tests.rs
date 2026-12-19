@@ -136,7 +136,7 @@ fn chat_notification_reads_then_reacts_outside_the_plan() {
     let dom = crate::mail::domain();
     for fail in ["", "erp roles", "read", "read ui"] {
         let dir = tmp(&format!("notify{}", fail.replace(' ', "")));
-        let narrative = world(&dir, &[("aberg", "Anna Berg"), ("lnord", "Lars Nord")], &[]);
+        let narrative = world(&dir, &[("aberg", "Anna Berg"), ("lnord", "Lars Nörd")], &[]);
         let p = post("p1", "lnord", "could you put the erp roles in a note and ping me", 100, "");
         let talk = vec![post("p0", "aberg", "morning lars", 50, ""), p.clone(), post("p2", "lnord", "the dock list too", 150, "")];
         let polls = queue(vec![vec![p.clone()], if fail == "read" { vec![p.clone()] } else { vec![] }], vec![]);
@@ -174,8 +174,8 @@ fn chat_notification_reads_then_reacts_outside_the_plan() {
         }
         assert_eq!(fail != "read", l.prompts.iter().any(|p| p.contains("could you put the erp roles in a note")));
         if fail != "read" {
-            assert!(l.prompts[0].contains("You: morning lars\n(new) Lars Nord: could you"));
-            assert!(l.prompts[0].contains("(new) Lars Nord: the dock list too"));
+            assert!(l.prompts[0].contains("You: morning lars\n(new) Lars Nörd: could you"));
+            assert!(l.prompts[0].contains("(new) Lars Nörd: the dock list too"));
         }
         drop(l);
         assert_eq!(results.iter().map(|r| r.item.at.as_str()).collect::<Vec<_>>(), ["10:00"]);
@@ -183,7 +183,7 @@ fn chat_notification_reads_then_reacts_outside_the_plan() {
         assert_eq!(ends, [json!("notepad_write_note")]);
 
         llm.borrow_mut().items = json!([{"template": "chat_direct_message", "params": {"message": "hi"}, "content": {"to": format!("mvellinga@{dom}"), "to_name": "Marcus Vellinga"}}]);
-        let people: BTreeMap<String, String> = [("aberg", "Anna Berg"), ("lnord", "Lars Nord"), ("mvellinga", "Marcus Vellinga")].map(|(u, n)| (u.to_string(), n.to_string())).into();
+        let people: BTreeMap<String, String> = [("aberg", "Anna Berg"), ("lnord", "Lars Nörd"), ("mvellinga", "Marcus Vellinga")].map(|(u, n)| (u.to_string(), n.to_string())).into();
         assert!(r.plan("lnord", &people, &[p], "10:05", "2026-11-02", &[], "", &[]).unwrap().is_empty());
         let last = records(&log).pop().unwrap();
         assert_eq!(last["event"], "reaction_plan");
@@ -428,4 +428,74 @@ fn manager_answers_report_chat_once() {
         let want = if yes.is_some() { vec![json!(["p1", "p2"])] } else { vec![] };
         assert_eq!(decided, want, "{yes:?} {recs:?}");
     }
+}
+
+#[test]
+fn missed_questions_survive_a_later_unrelated_reply_without_replaying_work() {
+    let dir = tmp("missed");
+    let narrative = world(&dir, &[("aberg", "Anna Berg"), ("lnord", "Lars Nord")], &[]);
+    let prior = [
+        json!({"event":"chat_notification","sender":"lnord","posts":["p1","p3"]}),
+        json!({"event":"chat_read_check","sender":"lnord","ok":true}),
+        json!({"event":"chat_viewed_more","sender":"lnord","posts":["p2"]}),
+        json!({"event":"reaction_plan","sender":"lnord","posts":["p1"],"rejects":["bad name"]}),
+        json!({"event":"reaction_plan","sender":"lnord","posts":["p2","p3"],"pending_posts":["p2"],"rejects":[]}),
+    ];
+    std::fs::write(dir.join("2026-11-01-aberg.jsonl"), prior.iter().map(Value::to_string).collect::<Vec<_>>().join("\n")).unwrap();
+    let llm = Shared::default();
+    for day in ["2026-11-02", "2026-11-03"] {
+        let log = GroundTruth::open(&dir.join(format!("{day}-aberg.jsonl"))).unwrap();
+        let mut r = reactor(("Anna Berg","aberg"),narrative.clone(),&log,&llm);
+        r.decider = Some(Box::new(|_,_| Ok(Answers { answers:json!({"grounded":{"type":"noul","noul":0.97}}), cost:None })));
+        let shared = llm.clone();
+        r.llm = Box::new(move |_, prompt| {
+            shared.borrow_mut().prompts.push(prompt.to_string());
+            Ok((serde_json::from_value(json!({"answers":["supplier unknown", "available Monday"],"reply":"Monday works, but I still need the supplier name.","items":[]}))?,0.0))
+        });
+        r.talk = Box::new(|_,_| Some((vec![
+            post("p1","lnord","Which supplier?",10,""),
+            post("p2","lnord","Does Monday work?",20,""),
+            post("p3","lnord","Mail or chat?",30,""),
+            post("p4","aberg","Mail please.",40,""),
+            post("p5","lnord","Unseen",50,""),
+        ],40)));
+        let mut sent = vec![];
+        r.react_once(day, "10:00", &mut |it| { assert_eq!(it.params["message"], "Monday works, but I still need the supplier name."); sent.push(it.template.clone()); Ok("done".into()) }).unwrap();
+        assert_eq!(sent.len(), usize::from(day == "2026-11-02"));
+    }
+    let l = llm.borrow();
+    assert_eq!(l.prompts.len(), 1);
+    let p = &l.prompts[0];
+    assert_eq!(p.matches("(review) Lars Nord").count(), 2);
+    assert!(p.contains("Which supplier?") && p.contains("Does Monday work?") && p.contains("You: Mail please."));
+    assert!(!p.contains("Unseen") && !p.contains("notepad_write_note"));
+}
+
+#[test]
+fn partial_answer_keeps_the_correct_post_even_when_ids_sort_differently() {
+    let dir = tmp("partial");
+    let narrative = world(&dir, &[("aberg","Anna Berg"),("lnord","Lars Nord")], &[]);
+    let log = GroundTruth::open(&dir.join("day.jsonl")).unwrap();
+    let mut r = reactor(("Anna Berg","aberg"),narrative,&log,&Shared::default());
+    let people = Narrative::load(&r.narrative).unwrap().people_names();
+    let posts = [post("z","lnord","Which supplier?",10,""), post("a","lnord","Mail or chat?",20,"")];
+    r.llm = Box::new(|_, prompt| {
+        assert!(prompt.contains("covered array of 2"));
+        Ok((serde_json::from_value(json!({"covered":[false,true],"items":[{"template":DM,
+            "params":{"to":format!("lnord@{}",crate::mail::domain()),"message":"Mail please."}}]}))?,0.0))
+    });
+    assert_eq!(r.plan("lnord",&people,&posts,"10:00","2026-11-02",&posts,"",&[]).unwrap().len(),1);
+    assert_eq!(records(&log).last().unwrap()["pending_posts"], json!(["z"]));
+}
+
+#[test]
+fn ungrounded_or_unreadable_reviews_cannot_send() {
+    let dir = tmp("grounding");
+    let narrative = world(&dir, &[("aberg","Anna Berg"),("lnord","Lars Nord")], &[]);
+    let log = GroundTruth::open(&dir.join("day.jsonl")).unwrap();
+    let mut r = reactor(("Anna Berg","aberg"),narrative,&log,&Shared::default());
+    let check = |r: &Reactor| r.grounded("Have you checked?", "All figures match.", "2026-11-02").unwrap();
+    assert!(!check(&r));
+    r.decider = Some(Box::new(|_,_| Ok(Answers { answers:json!({"grounded":{"type":"noul","noul":0.1}}), cost:None })));
+    assert!(!check(&r));
 }

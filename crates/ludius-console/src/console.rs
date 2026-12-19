@@ -54,7 +54,7 @@ pub fn routes() -> Router<App> {
                 if !valid_date(&date) || !USER.is_match(&user) {
                     return StatusCode::BAD_REQUEST.into_response();
                 }
-                read(|| day(&a.cfg.runs, &date, &user).map(|d| d.json()))
+                read(|| read_day(&a.cfg.runs, &date, &user, true).map(|d| d.json()))
             }),
         )
 }
@@ -191,7 +191,10 @@ fn mtime(path: &FsPath) -> std::time::SystemTime {
     std::fs::metadata(path).and_then(|m| m.modified()).unwrap_or(UNIX_EPOCH)
 }
 
+mod evaluation;
+
 pub struct Day {
+    evaluation: Value,
     date: String,
     user: String,
     plan: Option<Value>,
@@ -201,6 +204,7 @@ pub struct Day {
 impl Day {
     fn json(&self) -> Value {
         json!({
+            "evaluation": self.evaluation,
             "date": self.date,
             "user": self.user,
             "plan": self.plan,
@@ -214,6 +218,10 @@ impl Day {
 }
 
 pub fn day(runs: &FsPath, date: &str, user: &str) -> Rd<Day> {
+    read_day(runs, date, user, false)
+}
+
+fn read_day(runs: &FsPath, date: &str, user: &str, detail: bool) -> Rd<Day> {
     if !valid_date(date) || !USER.is_match(user) {
         return Err(Bad);
     }
@@ -226,6 +234,7 @@ pub fn day(runs: &FsPath, date: &str, user: &str) -> Rd<Day> {
     }
     let events = lines(&runs.join("days").join(format!("{stem}.jsonl")))?;
     Ok(Day {
+        evaluation: if detail { evaluation::measure(runs, date, user, events.as_deref())? } else { Value::Null },
         date: date.into(),
         user: user.into(),
         plan: plan.map(|p| project(&p, "items", ITEM)).transpose()?,
@@ -725,6 +734,29 @@ mod tests {
         assert_eq!(o["params"], json!(["1", "true"]));
         std::fs::write(d.join("b.yaml"), "- not a mapping\n").unwrap();
         assert!(yaml(&d.join("b.yaml")).is_err());
+    }
+
+    #[test]
+    fn metrics_compare_only_verified_outcomes_and_preserve_missing_values() {
+        let runs = tmp("evaluation");
+        std::fs::create_dir_all(runs.join("days")).unwrap();
+        let event = json!({"event":"item_end","template":"chat_direct_message","status":"done","params":{"message":"Private question?"}});
+        let path = runs.join("days/2027-02-02-aberg.jsonl");
+        let rejected = json!({"event":"reaction_plan","rejects":["chat_direct_message: to_name: non-ASCII text cannot be typed", "Private"]});
+        std::fs::write(&path, format!("{event}\n{rejected}\n")).unwrap();
+        let read = || read_day(&runs,"2027-02-02","aberg",true).unwrap().evaluation;
+        let first = read();
+        assert!(first["duplicates"].is_null() && first["benchmark"].is_null());
+        assert_eq!(first["questions"],json!([1,1]));
+        assert_eq!(first["blocked"],json!(["Chat search could not type the recipient’s name"]));
+        assert!(!first.to_string().contains("Private"));
+        std::fs::write(runs.join("days/2027-02-01-aberg.jsonl"), format!("{event}\n{{\"event\":\"day_end\"}}\n")).unwrap();
+        assert_eq!(read()["duplicates"],json!([1,1]));
+        std::fs::write(&path,format!("{}\n", event.to_string().replace("Private question?", "A new update"))).unwrap();
+        assert_eq!(read()["duplicates"],json!([0,1]));
+        assert_eq!(read()["questions"],json!([0,1]));
+        std::fs::write(&path,format!("{}\n", event.to_string().replace("done","abandoned"))).unwrap();
+        assert!(read()["questions"].is_null());
     }
 
     #[test]

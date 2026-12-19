@@ -116,7 +116,7 @@ pub fn item_problem(it: &PlanItem, templates: &BTreeMap<String, Template>, polic
     }
     for (key, value) in &values {
         let typed = if key == "rows" { value.replace('\t', " ") } else { value.clone() };
-        // Outlook types the address. Its resolved display name is observation evidence only.
+        // Outlook types an address and chat searches by account. Keep Unicode names for verification.
         let display_only = key == "to_name" && !t.subgoals.values().any(|sg| sg.text.as_deref() == Some("to_name"));
         if !display_only && !fullmatch(r"[\x20-\x7e\n]*", &typed) {
             return Ok(Some(format!("{key}: non-ASCII text cannot be typed")));
@@ -217,22 +217,10 @@ pub(crate) fn sender(it: &PlanItem, colleagues: &BTreeSet<String>) -> Option<Str
 pub fn owned_problem(it: &PlanItem, t: &Template, owned: &BTreeMap<String, String>, day: &str, items: &[PlanItem]) -> Option<String> {
     let cap = t.cap();
     let recycle = cap == "file.recycle";
-    let files: Vec<_> = t.dones().filter_map(|d| d.file.as_ref()).collect();
-    let shared: Vec<String> = files.iter().filter(|f| f.share.is_some()).map(|f| f.path.clone()).collect();
-    let sources: Vec<String> =
-        files.iter().filter_map(|f| f.source.clone().or(f.export_of.clone()).or(f.extract_of.clone()).or(f.moved_from.clone())).filter(|s| !s.is_empty()).collect();
     let attaches = t.attaches();
-    let named = if recycle || cap == "file.organize" {
-        &t.removes
-    } else if !shared.is_empty() {
-        &shared
-    } else if !sources.is_empty() {
-        &sources
-    } else if !attaches.is_empty() {
-        &attaches
-    } else {
-        &t.writes
-    };
+    let shared = t.dones().any(|d| d.file.as_ref().is_some_and(|f| f.share.is_some()));
+    let sources = t.dones().filter_map(|d| d.file.as_ref()).any(|f| f.source.is_some() || f.export_of.is_some() || f.extract_of.is_some() || f.moved_from.is_some());
+    let named = input_paths(t);
     let values = it.values();
     let Ok(paths) = named.iter().map(|w| fill(w, &values)).collect::<Result<Vec<_>>>() else { return Some("missing parameters".into()) };
     if paths.is_empty() || paths.iter().any(|p| !owned.contains_key(&casefold(p))) {
@@ -240,9 +228,9 @@ pub fn owned_problem(it: &PlanItem, t: &Template, owned: &BTreeMap<String, Strin
             "recycle"
         } else if !t.removes.is_empty() {
             "move"
-        } else if !shared.is_empty() {
+        } else if shared {
             "copy"
-        } else if !sources.is_empty() {
+        } else if sources {
             "reuse"
         } else {
             "edit"
@@ -274,21 +262,53 @@ pub(crate) fn uses_own_file(t: &Template) -> bool {
     OWN_FILES.contains(&t.cap()) || !t.attaches().is_empty()
 }
 
-/// Files an earlier item of the same request writes today: its delivery may attach them (planner.asked_files).
-pub fn asked_files(it: &PlanItem, items: &[PlanItem], templates: &BTreeMap<String, Template>, day: &str) -> BTreeMap<String, String> {
-    let mut out = BTreeMap::new();
-    for x in items {
-        let Some(t) = templates.get(&x.template) else { continue };
-        if it.request.is_empty() || x.request != it.request || x.at >= it.at || t.cap() != "file.write" {
-            continue;
-        }
-        let mut values = t.defaults.clone();
+fn input_paths(t: &Template) -> Vec<String> {
+    let cap = t.cap();
+    let recycle = cap == "file.recycle";
+    let files: Vec<_> = t.dones().filter_map(|d| d.file.as_ref()).collect();
+    let shared: Vec<String> = files.iter().filter(|f| f.share.is_some()).map(|f| f.path.clone()).collect();
+    let sources: Vec<String> =
+        files.iter().filter_map(|f| f.source.clone().or(f.export_of.clone()).or(f.extract_of.clone()).or(f.moved_from.clone())).filter(|s| !s.is_empty()).collect();
+    let attaches = t.attaches();
+    let named = if recycle || cap == "file.organize" {
+        &t.removes
+    } else if !shared.is_empty() {
+        &shared
+    } else if !sources.is_empty() {
+        &sources
+    } else if !attaches.is_empty() {
+        &attaches
+    } else {
+        &t.writes
+    };
+    named.clone()
+}
+
+/// An objective can transfer only the exact file consumed by the next task.
+/// Authorize neither recycling nor unrelated files. Runtime still requires a verified producer.
+pub(super) fn producer<'a>(it: &PlanItem, items: &'a [PlanItem], templates: &BTreeMap<String, Template>) -> Option<(&'a PlanItem, String)> {
+    let t = templates.get(&it.template)?;
+    if !uses_own_file(t) || t.cap() == "file.recycle" || it.interrupt { return None; }
+    let inputs = input_paths(t);
+    let [input] = inputs.as_slice() else { return None };
+    let path = casefold(&fill(input, &it.values()).ok()?);
+    let mut candidates = items.iter().filter(|x| {
+        if x.interrupt || x.at >= it.at || x.request != it.request { return false; }
+        let Some(src) = templates.get(&x.template) else { return false };
+        let request = !it.request.is_empty() && src.cap() == "file.write";
+        let chain = !it.objective.trim().is_empty() && x.objective == it.objective
+            && matches!(src.cap(), "file.write" | "file.export" | "file.download" | "file.organize");
+        if !request && !chain { return false; }
+        let mut values = src.defaults.clone();
         values.extend(x.values());
-        if let Ok(ws) = t.writes.iter().map(|w| fill(w, &values)).collect::<Result<Vec<_>>>() {
-            out.extend(ws.iter().map(|w| (casefold(w), day.to_string())));
-        }
-    }
-    out
+        src.writes.iter().any(|w| fill(w, &values).is_ok_and(|s| casefold(&s) == path))
+    });
+    let x = candidates.next()?;
+    candidates.next().is_none().then_some((x, path))
+}
+
+pub fn asked_files(it: &PlanItem, items: &[PlanItem], templates: &BTreeMap<String, Template>, day: &str) -> BTreeMap<String, String> {
+    producer(it, items, templates).map(|(_, path)| (path, day.to_owned())).into_iter().collect()
 }
 
 /// The names an item creates (file, folder, new name), not those that refer to existing things.

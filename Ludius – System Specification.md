@@ -188,6 +188,12 @@ The state is plain JSON built by code; field names follow TypeSafe's current API
 - Password fields are never typed into by noise tasks.
 - Step and time budgets per task.
 
+### Linked tasks and recovery
+
+A plan may group tasks by objective. The worker derives file dependencies at load from the unique earlier producer and the exact input path within the same objective or manager request. A label alone grants no file access. Require a verified producer outcome before acting on the dependent slot. Interrupts and recycling cannot consume this permission.
+
+Shared navigation skills can restore a known view from current window evidence. Bound retries and recheck all guards after recovery. Keep display names intact when searching by account. Before a guarded chat submission, verify the focused editor, window identity, recipient and draft. After submitting, wait for external confirmation without repeating the send.
+
 ### Failure ladder
 
 1. Rescan: wait for settle, re-snapshot, visual fallback.
@@ -254,6 +260,8 @@ on_abandon: discard_draft
 - **Template growth:** the LLM proposes new templates from a capability catalog (installed apps, their features, the subgoal vocabulary). Proposals run in compressed test mode; only those that complete reliably are admitted.
 
 ### Task stack and interruptions
+
+For direct chat, retain unresolved message IDs separately from contact activity. A later reply on a different topic cannot clear the whole conversation. At a quiet boundary, a persona may review previously read messages against the same server conversation. Recovery can clarify open questions without replaying prior work or claiming unverified results. A planned reply, an attempted send and a server-confirmed message are distinct events.
 
 The controller keeps a task stack. Mid-task, the plan may push an interruption (check calendar, read a new mail, answer a chat), run it to completion and resume. Abandonment is explicit and human (discard, close without saving), never a crash.
 

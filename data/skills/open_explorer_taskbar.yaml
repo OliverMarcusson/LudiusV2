@@ -1,0 +1,5 @@
+skill: open_explorer_taskbar
+subgoal:
+    goal: "Open File Explorer from its taskbar button"
+    launch: true
+    done: {foreground: {process: explorer.exe, class_name: CabinetWClass}}

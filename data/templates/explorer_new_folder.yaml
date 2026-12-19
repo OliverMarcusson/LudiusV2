@@ -13,18 +13,9 @@ weights: [1, 0.2, 0.1]
 budget_steps: 35
 budget_minutes: 6
 subgoals:
-  open_explorer_keys:
-    goal: "Open File Explorer with Win+E"
-    launch: true
-    keys: [Win+E]
-    done: {foreground: {process: explorer.exe, class_name: CabinetWClass}}
-  open_explorer_taskbar:
-    goal: "Open File Explorer from its taskbar button"
-    launch: true
-    done: {foreground: {process: explorer.exe, class_name: CabinetWClass}}
-  go_documents:
-    goal: "Go to the Documents folder"
-    done: {foreground: {process: explorer.exe, class_name: CabinetWClass, title: "^Documents( - File Explorer)?$"}}
+  open_explorer_keys: {use: open_explorer_keys}
+  open_explorer_taskbar: {use: open_explorer_taskbar}
+  go_documents: {use: explorer_documents}
   new_folder_shortcut:
     goal: "Create a new folder here with Ctrl+Shift+N"
     keys: [Ctrl+Shift+N]

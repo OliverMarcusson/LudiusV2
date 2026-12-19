@@ -113,9 +113,11 @@ fn navigate<'a>(name: &str, sg: &Subgoal, snap: &Snapshot, options: &'a [Opt]) -
         ("winword.exe", "OpusApp", "new_blank_click") => ("list item", "Blank document"),
         ("excel.exe", "XLMAIN", "new_blank_click") => ("list item", "Blank workbook"),
         ("explorer.exe", "CabinetWClass", "go_documents") => ("tree item", "Documents"),
+        ("explorer.exe", "CabinetWClass", "go_downloads") => ("tree item", "Downloads"),
+        ("explorer.exe", "CabinetWClass", "show_extensions") => ("tab item", "View"),
         _ => return None,
     };
-    let mut candidates = snap.elements.iter().filter(|e| e.window == index && e.role == role && e.name == label);
+    let mut candidates = snap.elements.iter().filter(|e| e.window == index && e.role == role && (e.name == label || role == "tree item" && e.name.strip_suffix(" (pinned)") == Some(label)));
     let e = candidates.next()?;
     if candidates.next().is_some() || !e.enabled || !e.bounds.is_some_and(|b| b.width > 0 && b.height > 0)
         || crate::policy::commits(e) || e.hints.iter().any(|h| ACTING_HINTS.iter().any(|a| h.contains(a))) {

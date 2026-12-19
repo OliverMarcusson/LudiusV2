@@ -32,7 +32,7 @@ text, search queries, messages) in the persona's own style. Use plain ASCII only
 training, Ludius, security tools or anything outside the fiction.";
 pub(crate) const GOSSIP: &str = "harmless office gossip about colleagues or the company, built only on the company story's people, projects and events (their facts and dates exactly as the story gives them, never a new state or date that could contradict what colleagues say), never about anyone's misconduct, health, pay, relationships or job";
 const DM_PURPOSES: [&str; 2] = [
-    "one line of small talk",
+    "one brief observation grounded in today’s work, no question or greeting",
     "ask the colleague for something concrete the persona needs (a note, a file, a mail with a figure), saying what",
 ];
 const WORK_ITEMS: (usize, usize) = (5, 8);
@@ -54,6 +54,7 @@ pub struct Day<'a> {
     /// What happened so far (World::summary).
     pub world: String,
     pub history: Vec<String>,
+    pub waiting_chat: Option<BTreeSet<String>>,
     pub policy: Policy,
     pub scenario: Option<Scenario>,
     /// Open follow-up id -> what it is about, in the order they came in.
@@ -528,9 +529,32 @@ pub(crate) fn day_slots(d: &Day, templates: &BTreeMap<String, Template>, channel
         rest.push(s.slot(&k, &why));
     }
 
+    // Spend an available work slot on a related outcome. Keep priority slots,
+    // the work budget and app selection intact. Only link a fresh download.
+    let mut pair = None;
+    if let Some(i) = rest.iter().position(|it| it.template == "edge_download_file")
+        && let Some(file) = rest[i].params.get("file_name").cloned()
+        && first.len() + late.len() + 1 < want
+    {
+        let mut choices = vec![("explorer_file_download", file.as_str(), "File the downloaded reference")];
+        if let Some(stem) = file.strip_suffix(".csv") {
+            choices.push(("excel_import_csv", stem, "Prepare a workbook from the published rates or timetable"));
+        }
+        choices.retain(|(k, _, _)| templates.get(*k).is_some_and(|t| t.plan_weight > 0.0 && t.resembles.is_empty())
+            && weights.get(*k).copied().unwrap_or(1.0) > 0.0
+            && !rest.iter().chain(&first).chain(&late).any(|x| x.template == *k));
+        if let Some(&(k, value, goal)) = choices.choose(&mut s.rng) {
+            let mut download = rest.remove(i);
+            download.objective = format!("{goal}: {file}");
+            let next = PlanItem { template: k.into(), objective: download.objective.clone(),
+                params: [("file_name".into(), value.into())].into(), ..Default::default() };
+            pair = Some((download, next));
+            rest.truncate(want.saturating_sub(first.len() + late.len() + 2));
+        }
+    }
     let mut times: Vec<i64> = Vec::new();
     for m in shuffled(&grid, &mut s.rng) {
-        if times.len() == first.len() + rest.len() {
+        if times.len() == first.len() + rest.len() + 2 * usize::from(pair.is_some()) {
             break;
         }
         if times.iter().chain(&pinned).all(|t| (m - t).abs() >= SLOT_GAP) {
@@ -538,12 +562,25 @@ pub(crate) fn day_slots(d: &Day, templates: &BTreeMap<String, Template>, channel
         }
     }
     times.sort();
+    let index = first.len();
     let mut items: Vec<PlanItem> = first.into_iter().chain(shuffled(&rest, &mut s.rng)).collect();
+    if let Some((download, next)) = pair {
+        items.splice(index..index, [download, next]);
+    }
     items.truncate(times.len());
     for (it, m) in items.iter_mut().zip(&times) {
         it.at = hhmm(*m);
     }
     items.extend(late);
+    // Keep required handoffs. Only one optional conversation starter per available colleague.
+    let mut busy = d.waiting_chat.clone().unwrap_or_default();
+    for it in &items {
+        if !it.followup.is_empty() && let Some(to) = it.value("to") {
+            busy.insert(to.split('@').next().unwrap_or_default().to_lowercase());
+        }
+    }
+    items.retain(|it| !it.followup.is_empty() || templates[&it.template].cap() != "chat.dm"
+        || (d.waiting_chat.is_some() && it.value("to").is_some_and(|to| busy.insert(to.split('@').next().unwrap_or_default().to_lowercase()))));
     for it in items.iter_mut().skip(1) {
         if it.template == "edge_web_lookup" && s.rng.random::<f64>() < INTERRUPT {
             it.interrupt = true;
@@ -614,6 +651,7 @@ pub fn plan_day_with_progress(
     }
     let recent: Vec<String> = d.history.iter().rev().take(40).rev().map(|h| format!("- {}", h.chars().take(120).collect::<String>())).collect();
     user += &format!("Recent content the persona already wrote (do not repeat or paraphrase it):\n{}", if recent.is_empty() { "- none".into() } else { recent.join("\n") });
+    user += "\nDirect chat is a continuing conversation. Do not start each message with Hi and a name, add a sign-off, or turn every message into a question. Vary sentence structure. Only ask for information needed by a concrete task. Use a short relevant update or observation when no answer is needed.";
     if !names.is_empty() {
         user += "\n\nThese files and folders already exist for the persona. Never create, save or rename anything to one of these names, with or without an extension; only explorer_rename_move may name one of them as the existing file_name or folder_name it acts on:\n";
         user += &names.iter().map(|n| format!("- {n}")).collect::<Vec<_>>().join("\n");
@@ -652,6 +690,8 @@ pub fn plan_day_with_progress(
         user += "\nWord/PowerPoint text: max 120 chars per line, starting with a letter or digit; only letters, digits, spaces and , . ; : ! ? & % # + / - (no apostrophes, no quotes, no ' - ' or '--', no list prefixes); for powerpoint_short_deck set both slide2_title and bullets2 or leave both empty \"\".";
     }
 
+    user += "\
+When one scheduled task produces a file another needs, give both items the same short objective string describing the purpose. Use the exact earlier output as the later input, including its extension where required. For example, download an intranet CSV then import it in Excel. Never invent a slot, file, recipient or success.";
     let people = n.people_names();
     let merge = |draft: Draft| -> Result<Vec<PlanItem>> {
         let mut got: BTreeMap<(String, String), PlanItem> = BTreeMap::new();
@@ -663,6 +703,7 @@ pub fn plan_day_with_progress(
         for it in &work {
             if let Some(x) = got.remove(&(it.at.clone(), it.template.clone())) {
                 let mut m = (*it).clone();
+                if m.objective.is_empty() { m.objective = x.objective; }
                 m.content = x.content.into_iter().filter(|(k, _)| !it.params.contains_key(k)).collect();
                 m.params = x.params;
                 m.params.extend(it.params.clone());
@@ -746,6 +787,7 @@ pub fn plan_day_with_progress(
                 combined.push(ok_item.clone());
             } else if let Some(x) = fixed_map.remove(&key) {
                 let mut m = (*it).clone();
+                if m.objective.is_empty() { m.objective = x.objective; }
                 m.content = x.content.into_iter().filter(|(k, _)| !it.params.contains_key(k)).collect();
                 m.params = x.params;
                 m.params.extend(it.params.clone());

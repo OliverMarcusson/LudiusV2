@@ -238,6 +238,13 @@ impl<'r> DayRunner<'r> {
             self.keep_apps.extend(t.processes.iter().cloned());
         }
         let keep = self.keep_apps.clone();
+        if let Some(required) = &item.requires
+            && !crate::planner::done_slots(&self.log.path)?.contains(required)
+        {
+            self.log.write(json!({"event":"item_skipped","host_ms":now_ms(),"at":item.at,"template":item.template,"reason":format!("No verified outcome for {} at {}", required.1, required.0)}))?;
+            self.ended(day, item, "skipped")?;
+            return Ok(());
+        }
         if t.irreversible() && started_slots(&self.log.path)?.contains(&(item.at.clone(), item.template.clone())) {
             self.log.write(json!({"event": "item_skipped", "host_ms": now_ms(), "logical": Self::logical(day, &item.at), "template": item.template, "reason": "already attempted, effects never repeated"}))?;
             self.ended(day, item, "skipped")?;
@@ -313,7 +320,7 @@ impl<'r> DayRunner<'r> {
         keep.extend(self.keep_apps.iter().cloned());
         let mut task = Task::new(t, item.instance(), &mut self.rng)?;
         let status = desk.run(&mut task, None, true, &keep)?.status;
-        self.log.write(json!({"event": "reaction_end", "host_ms": now_ms(), "logical": logical, "template": item.template, "params": item.params, "status": status}))?;
+        self.log.write(json!({"event": "reaction_end", "host_ms": now_ms(), "logical": logical, "template": item.template, "params": item.params, "objective": item.objective, "requires": item.requires, "status": status}))?;
         Ok(status)
     }
 
@@ -324,7 +331,7 @@ impl<'r> DayRunner<'r> {
     fn ended(&mut self, day: NaiveDate, item: &PlanItem, status: &str) -> Result<ItemResult> {
         let r = ItemResult { item: item.clone(), status: status.into() };
         self.results.push(r.clone());
-        self.log.write(json!({"event": "item_end", "host_ms": now_ms(), "logical": Self::logical(day, &item.at), "at": item.at, "template": item.template, "context": item.context, "params": item.params, "status": status}))?;
+        self.log.write(json!({"event": "item_end", "host_ms": now_ms(), "logical": Self::logical(day, &item.at), "at": item.at, "template": item.template, "context": item.context, "params": item.params, "objective": item.objective, "requires": item.requires, "status": status}))?;
         Ok(r)
     }
 

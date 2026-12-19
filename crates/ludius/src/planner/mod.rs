@@ -182,6 +182,11 @@ fn is_default<T: Default + PartialEq>(v: &T) -> bool {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PlanItem {
+    /// A shared purpose for tasks that exchange a file. Edges are rebuilt on plan load.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub objective: String,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub requires: Option<(String, String)>,
     pub template: String,
     #[serde(default, skip_serializing_if = "is_default")]
     pub params: IndexMap<String, String>,
