@@ -1,4 +1,4 @@
-# Read-only catalogue projection of the local roster. The source remains in the roster directory.
+# Seed a writable catalogue once. Preserve subsequent staff, image and narrative edits.
 import json
 import sys
 from datetime import datetime, timezone
@@ -12,6 +12,10 @@ source = runs / "world/narrative.yaml"
 story = yaml.safe_load(source.read_text(encoding="utf-8-sig"))
 dest = catalogue / slug
 (dest / "staff").mkdir(parents=True, exist_ok=True)
+marker = dest / ".console-catalogue"
+if marker.exists():
+    (catalogue / "active").write_text(slug, encoding="utf-8")
+    sys.exit(0)
 created = datetime.fromtimestamp(source.stat().st_ctime, timezone.utc).isoformat()
 
 
@@ -24,7 +28,10 @@ for person in story["people"]:
     if not user.isascii() or not user.isalnum():
         raise ValueError("Invalid staff account")
     profile = profiles / f"{user}.yaml"
-    write(dest / "staff" / profile.name, yaml.safe_load(profile.read_text(encoding="utf-8-sig")) if profile.exists() else person)
+    write(dest / "staff" / profile.name, yaml.safe_load(profile.read_text(encoding="utf-8-sig")) if profile.exists() else {k: person[k] for k in ("user", "name", "role", "department")})
 write(dest / "narrative.yaml", story)
-write(dest / "company.yaml", {"slug": slug, "created": created, "brief": {"name": story["company"]}})
+write(dest / "company.yaml", {"slug": slug, "created": created, "model": "local", "brief": {
+    "name": story["company"], "industry": "", "city": story.get("city", ""), "country": "",
+    "size": len(story["people"]), "departments": [], "notes": "", "seed": 0}})
+marker.touch()
 (catalogue / "active").write_text(slug, encoding="utf-8")

@@ -458,7 +458,13 @@ fn start_job(app: &App, kind: &'static str, slug: Option<String>, args: Vec<Stri
         return problem(StatusCode::CONFLICT, &why);
     }
     let bin = app.runs.ludius_bin();
-    let mut cmd = Command::new(&bin);
+    let mut cmd = if let Some(script) = std::env::var_os("CONSOLE_COMPANY_SCRIPT").filter(|_| kind == "activate" || kind == "remove") {
+        crate::infra::script_command(std::path::Path::new(&script))
+    } else {
+        Command::new(&bin)
+    };
+    #[cfg(windows)]
+    cmd.creation_flags(0x08000000);
     cmd.args(&args)
         // The CLI and the console must agree on where the catalogue and the range live.
         .env("LUDIUS_COMPANIES", &app.cfg.companies)

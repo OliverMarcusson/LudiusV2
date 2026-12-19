@@ -20,6 +20,7 @@ const USAGE: &str = "usage: ludius [--agent ADDR] [--vm VM] run TASK.yaml [--per
        ludius plan-worker --temporal HOST:PORT [--model M]
        ludius [--agent ADDR] [--vm VM] worker --temporal HOST:PORT [--persona USER|P.yaml] [--model M]
        ludius [--agent ADDR] range up|status|interactions [USER...] [--temporal HOST:PORT] [--model M] [--timezone TZ] [--clock C] [--day-at HH:MM] [--plan-at HH:MM] [--today] [--managed]
+       ludius range play [USER...] (--today | --start YYYY-MM-DD --days N) [--clock compressed|realtime] [--temporal HOST:PORT]
        ludius [--agent ADDR] range warp [USER...] --start YYYY-MM-DD [--days 1-7] [--plan-at HH:MM] [--temporal HOST:PORT] [--timezone TZ]
        ludius [--agent ADDR] range unwarp|sweep
        ludius [--agent ADDR] [--vm VM] canary [APP...] [--persona P.yaml] [--model M] [--restore CHECKPOINT]
@@ -380,6 +381,16 @@ fn main() -> Result<()> {
     }
     if args.first().is_some_and(|a| a == "range") {
         use ludius::rangerun;
+        #[cfg(windows)]
+        let _local_lock = if let Some(path) = std::env::var_os("LUDIUS_LAB_LOCK") {
+            use std::os::windows::fs::OpenOptionsExt;
+            let lock = std::fs::OpenOptions::new().write(true).create(true).truncate(false).share_mode(0)
+                .open(&path).context("Local lab is busy or unavailable")?;
+            if std::path::Path::new(&path).with_file_name("deployment-pending.json").try_exists()? {
+                bail!("Local deployment incomplete. Finish provisioning before starting a run.");
+            }
+            Some(lock)
+        } else { None };
         let known = rangerun::personas(&rangerun::vms())?;
         let users: Vec<String> = if args.len() > 2 { args[2..].to_vec() } else { known.clone() };
         let unknown: Vec<&str> = users.iter().filter(|u| !known.contains(u)).map(String::as_str).collect();
@@ -393,7 +404,8 @@ fn main() -> Result<()> {
         match args.get(1).map(String::as_str) {
             Some("unwarp") => std::process::exit(ludius::warp::unwarp(|| clock(false), &lease)),
             Some("sweep") => std::process::exit(ludius::warp::sweep(|| clock(false), &lease, None)?),
-            Some("warp") => {
+            Some("warp" | "play") => {
+                let logical = args[1] == "play";
                 let why = rangerun::refusals(&users, &env, &ludius::paths::personas());
                 if !why.is_empty() {
                     eprintln!("range not started:
@@ -402,12 +414,13 @@ fn main() -> Result<()> {
                     std::process::exit(2);
                 }
                 let days: usize = days.as_deref().unwrap_or("3").parse().context("--days")?;
-                let dates = ludius::warp::dates(start.as_deref(), days, chrono::Utc::now().with_timezone(&tz).date_naive()).unwrap_or_else(|m| {
+                let now = chrono::Utc::now().with_timezone(&tz).date_naive();
+                let dates = if logical && today { vec![now] } else { ludius::warp::dates(start.as_deref(), days, now).unwrap_or_else(|m| {
                     eprintln!("{m}");
                     std::process::exit(2)
-                });
+                }) };
                 let plan_at = chrono::NaiveTime::parse_from_str(plan_at.as_deref().unwrap_or("22:00"), "%H:%M").context("--plan-at HH:MM")?;
-                let clock = clock(true)?;
+                let clock = if logical { None } else { Some(clock(true)?) };
                 let temporal = temporal.unwrap_or_else(|| "127.0.0.1:7233".into());
                 let specs = rangerun::specs(&users, &agent_addr, &temporal, &model, &env);
                 let sup = rangerun::Supervisor::new(specs.into_iter().map(rangerun::Child::new).collect(), &state, Box::new(rangerun::spawn));
@@ -418,7 +431,7 @@ fn main() -> Result<()> {
                     #[cfg(unix)]
                     let term = async { tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).ok()?.recv().await };
                     #[cfg(not(unix))]
-                    let term = std::future::pending::<Option<()>>();
+                    let term = rangerun::console_closed();
                     tokio::select! { _ = tokio::signal::ctrl_c() => {}, _ = term => {} }
                     raised.store(true, std::sync::atomic::Ordering::SeqCst);
                 });
@@ -431,7 +444,8 @@ fn main() -> Result<()> {
             }
             Some("status") => println!("{}", rangerun::summary(&ludius::planner::World::new(&runs()), &users, chrono::Utc::now().with_timezone(&tz).date_naive(), &state, &env)),
             Some("up") => {
-                let why = rangerun::refusals(&users, &env, &ludius::paths::personas());
+                let caps = if managed { &rangerun::CAPS[2..] } else { &rangerun::CAPS[..] };
+                let why = rangerun::check_caps(&users, &env, &ludius::paths::personas(), caps);
                 if !why.is_empty() {
                     bail!("range not started:
   {}", why.join("

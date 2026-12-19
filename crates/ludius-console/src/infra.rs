@@ -201,9 +201,9 @@ async fn status(State(app): State<App>) -> Response {
     Json(json!({ "configured": true, "enabled": enabled(&app), "status": status, "error": error })).into_response()
 }
 
-async fn read_status(app: &App, script: &PathBuf) -> Result<Value, String> {
+pub fn script_command(script: &std::path::Path) -> Command {
     #[cfg(windows)]
-    let mut cmd = if script.extension().is_some_and(|e| e == "ps1") {
+    let cmd = if script.extension().is_some_and(|e| e == "ps1") {
         let mut ps = Command::new("pwsh.exe");
         ps.args(["-NoProfile", "-NonInteractive", "-File"]).arg(script);
         ps.creation_flags(0x08000000);
@@ -212,7 +212,12 @@ async fn read_status(app: &App, script: &PathBuf) -> Result<Value, String> {
         Command::new(script)
     };
     #[cfg(not(windows))]
-    let mut cmd = Command::new(script);
+    let cmd = Command::new(script);
+    cmd
+}
+
+async fn read_status(app: &App, script: &PathBuf) -> Result<Value, String> {
+    let mut cmd = script_command(script);
     cmd.args(["status", "--json"]).stdin(Stdio::null()).kill_on_drop(true);
     env(app, &mut cmd);
     let out = tokio::time::timeout(STATUS_TIMEOUT, cmd.output())
@@ -262,7 +267,7 @@ fn start(app: &App, headers: &HeaderMap, kind: &str, target: String, args: Resul
     if let Err(why) = app.runs.begin_infra_job() {
         return problem(StatusCode::CONFLICT, &why);
     }
-    let mut cmd = Command::new(&script);
+    let mut cmd = script_command(&script);
     cmd.args(&args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     env(app, &mut cmd);
     // VMs the script starts detach into their own session, so they outlive this group

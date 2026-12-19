@@ -79,9 +79,9 @@ From the checkout in PowerShell 7, build the Rust controller and console. Copy `
 
 New local Windows VMs use a single 1920 × 1080 display. For an older VM, shut down Windows cleanly before applying `Set-VMVideo -VMName $vm -ResolutionType Single -HorizontalResolution 1920 -VerticalResolution 1080`. Restoring older checkpoints can restore the previous display configuration.
 
-With the current adapter running, build the web client with `bun run build` in `web/console`, then run `./infra/hyperv/local/console.ps1` from the checkout. Open http://127.0.0.1:7453 for the Rust console. It shows the active persona aliases and streams the three guests. The adapter's own monitor uses 7452. The local Rust console disables run controls to avoid concurrent controllers.
+With the current adapter running, build the web client with `bun run build` in `web/console`, then run `./infra/hyperv/local/console.ps1` from the checkout. Open http://127.0.0.1:7453 for the Rust console. It shows the active persona aliases and streams the three guests. The adapter's own monitor uses 7452. The console and benchmark share an exclusive controller lock.
 
-Start a dedicated Temporal development server in a separate terminal with `temporal server start-dev --ip 127.0.0.1 --port 17233 --headless --db-filename local.db` from an ignored working directory. With the mail tunnel and observer sessions up, run one unused logical date at a time.
+The console starts Temporal on port 17233 if needed. For standalone benchmarks, start it with `temporal server start-dev --ip 127.0.0.1 --port 17233 --headless --db-filename local.db` from an ignored working directory. With the mail tunnel and observer sessions up, run one unused logical date at a time.
 
 ```powershell
 . ./infra/hyperv/local/controller.ps1
@@ -95,4 +95,8 @@ The runner checks session ownership and service connectivity, starts dedicated w
 
 ## Console data on Hyper-V
 
-The local launcher exports the active roster to a separate read-only catalogue at startup. Restart it after changing rosters. The Companies page includes colleagues without desktops. The Infra page uses `infra-status.ps1` for current host resources, VM state and service status. The numeric VM labels are display slots on this host. Mail, chat and share indicators check server processes, while the intranet check uses HTTP. Use the benchmark preflight for authenticated checks. Local provisioning and run control stay in PowerShell. The branch's external infrastructure commands are unavailable here.
+The launcher seeds a writable company catalogue once per roster. Companies can generate staff and activate a roster. Infra can start, stop and restart VMs, add or park desktops, and switch chat, team shares and the intranet. Mail stays on. Enable chat and shares before provisioning. The five Grommunio logins include managers. New Windows profiles need an initial Outlook sign-in.
+
+The console stages roster changes under build/local/deployments and reloads the adapter and console after setup. A failed deployment leaves deployment-pending.json in build/local and blocks runs. Correct the reported problem and retry provisioning. After a reload failure, check the deployment's reload.err and rerun reload.ps1 with -JobPid 0 once all jobs have stopped.
+
+Test dates and Live play logical days without changing Windows or domain clocks. Production schedules nightly planning and daily play until Stop pauses both schedules. Local defaults are 180 decisions and 18 LLM calls per persona per day. Build both binaries with cargo build --locked -p ludius -p ludius-console before starting the launcher.

@@ -1,7 +1,7 @@
 param([Parameter(Mandatory)][string]$Name)
 . "$PSScriptRoot/windows-common.ps1"
 $d = Get-LocalDesktop $Name
-$user = $d.VM.Replace('ludius-local-','')
+$user = Get-LocalDesktopUser $d
 $cred = Get-LocalDirectCredential
 $until = (Get-Date).AddMinutes(12)
 do {

@@ -51,7 +51,11 @@ pub fn password(user: &str, env: &dyn Fn(&str) -> String) -> String {
 }
 
 pub fn refusals(users: &[String], env: &dyn Fn(&str) -> String, persona_files: &Path) -> Vec<String> {
-    let mut why: Vec<String> = CAPS
+    check_caps(users, env, persona_files, &CAPS)
+}
+
+pub fn check_caps(users: &[String], env: &dyn Fn(&str) -> String, persona_files: &Path, caps: &[&str]) -> Vec<String> {
+    let mut why: Vec<String> = caps
         .iter()
         .filter(|k| !(!env(k).is_empty() && env(k).bytes().all(|b| b.is_ascii_digit())))
         .map(|k| format!("{k} is not set (unattended runs are budgeted, in total and per persona and day)"))
@@ -117,6 +121,8 @@ pub fn spawn(spec: &Spec, log: &Path) -> std::io::Result<Box<dyn Proc>> {
     std::fs::create_dir_all(log.parent().unwrap_or(Path::new(".")))?;
     let out = std::fs::OpenOptions::new().create(true).append(true).open(log)?;
     let mut cmd = Command::new(std::env::current_exe()?);
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x08000000);
     cmd.args(&spec.args).env_remove("LUDIUS_PERSONA").env_remove("LUDIUS_VM").envs(spec.env.iter().cloned());
     Ok(Box::new(cmd.stdin(Stdio::null()).stdout(out.try_clone()?).stderr(out).spawn()?))
 }
@@ -216,17 +222,33 @@ impl Supervisor {
 }
 
 /// Run the supervisor until Ctrl-C or SIGTERM, then stop every worker.
+// Windows consoles own the write end of a pipe. EOF covers both Stop and console exit.
+#[cfg(not(unix))]
+pub async fn console_closed() {
+    if std::env::var_os("LUDIUS_STOP_ON_EOF").is_none() {
+        return std::future::pending().await;
+    }
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    std::thread::spawn(move || {
+        let _ = std::io::stdin().read_line(&mut String::new());
+        let _ = tx.send(());
+    });
+    let _ = rx.await;
+}
+
 pub fn serve(mut sup: Supervisor) -> Result<()> {
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
     let r = rt.block_on(async {
         #[cfg(unix)]
         let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+        #[cfg(not(unix))]
+        let mut closed = Box::pin(console_closed());
         loop {
             sup.step()?;
             #[cfg(unix)]
             let term = term.recv();
             #[cfg(not(unix))]
-            let term = std::future::pending::<Option<()>>();
+            let term = &mut closed;
             tokio::select! {
                 _ = tokio::time::sleep(Duration::from_secs(5)) => {}
                 _ = tokio::signal::ctrl_c() => return anyhow::Ok(()),

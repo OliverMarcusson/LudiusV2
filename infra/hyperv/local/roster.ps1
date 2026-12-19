@@ -8,6 +8,8 @@
 # companies' login mailboxes become shared mailboxes (grommunio allows 5 logins), and the server firewall stays sealed.
 param(
     [string]$WorldDir,
+    [string]$BundleRoot,
+    [string[]]$Machines,
     [string]$Id,
     [hashtable]$Map,
     [switch]$Base,
@@ -19,12 +21,14 @@ param(
 . "$PSScriptRoot/windows-common.ps1"
 $root = (Resolve-Path "$PSScriptRoot/../../..").Path
 if ($Base -eq [bool]$WorldDir) { throw 'Give either -WorldDir or -Base' }
-$rosters = Join-Path $LocalBuild 'rosters'
+$rosters = if ($BundleRoot) { $BundleRoot } else { Join-Path $LocalBuild 'rosters' }
+if (!$Machines) { $Machines = $LocalDesktops.VM }
 
 # ---- Plan: validate the world against the base company and write the bundle ----
 $py = @('run', '--quiet', '--no-project', '--with', 'pyyaml', 'python', "$PSScriptRoot/roster.py")
 $py += if ($Base) { 'base' } else { 'plan', '--world', (Resolve-Path $WorldDir).Path }
-$py += '--out', $rosters, '--desktops', ($LocalDesktops.VM -join ',')
+$py += '--out', $rosters, '--desktops', ($Machines -join ',')
+if ($BundleRoot) { $py += '--allow-staff-shares' }
 if ($Id) { $py += '--id', $Id }
 foreach ($k in $Map.Keys) { $py += '--map', "$k=$($Map[$k])" }
 $summary = uv @py
@@ -80,6 +84,7 @@ sudo test -f lab/build/secrets.yml
         if ($LASTEXITCODE) { throw 'Certificate extraction failed' }
     }
     # The server now gives the logins to this company: the controller follows it.
+    if ($BundleRoot) { return } # staged console deployment publishes after desktop setup
     @{ id = $rid } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $LocalBuild 'roster-active.json') -Encoding utf8NoBOM
 }
 if ($SkipServer) {

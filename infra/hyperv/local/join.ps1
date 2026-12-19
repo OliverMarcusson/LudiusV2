@@ -1,7 +1,7 @@
 param([Parameter(Mandatory)][string]$Name)
 . "$PSScriptRoot/windows-common.ps1"
 $d = Get-LocalDesktop $Name
-$user = $Name.Replace('ludius-local-','')
+$user = Get-LocalDesktopUser $d
 $values = @{}
 foreach ($line in Get-Content "$LocalBuild/secrets.yml") {
     if ($line -match '^vault_(\w+): (.+)$') { $values[$Matches[1]] = $Matches[2].Trim("'") }

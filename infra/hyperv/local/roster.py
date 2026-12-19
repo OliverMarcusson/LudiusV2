@@ -64,7 +64,7 @@ def base_company(root=ROOT):
     }
 
 
-def check_world(world, desktops, base, roster_id=None, mapping=None, default_channels=()):
+def check_world(world, desktops, base, roster_id=None, mapping=None, default_channels=(), *, allow_staff_shares=False):
     """Return the normalised roster for WORLD or raise Invalid with every problem."""
     world = Path(world)
     bad = []
@@ -165,7 +165,7 @@ def check_world(world, desktops, base, roster_id=None, mapping=None, default_cha
     if len(personas) > LOGIN_CAP:
         bad.append(f"{len(personas)} personas: the mail server allows {LOGIN_CAP} login mailboxes")
     for s, members in shares.items():
-        if isinstance(members, list) and personas and not any(m in personas for m in members):
+        if not allow_staff_shares and isinstance(members, list) and personas and not any(m in personas for m in members):
             bad.append(f"share {s!r}: no persona is a member (the outcome check writes as a member persona)")
 
     desktops = list(desktops)
@@ -266,6 +266,7 @@ def main(argv=None):
     ap.add_argument("action", choices=["plan", "base"])
     ap.add_argument("--world")
     ap.add_argument("--out", required=True)
+    ap.add_argument("--allow-staff-shares", action="store_true", help="Check shares without a desktop using a domain member account")
     ap.add_argument("--desktops", required=True)
     ap.add_argument("--id")
     ap.add_argument("--map", action="append", default=[], help="VM=USER, once per desktop")
@@ -285,7 +286,8 @@ def main(argv=None):
                 if not sep:
                     raise Invalid([f"--map {m!r}: VM=USER"])
                 mapping[vm] = user
-            roster = check_world(a.world, desktops, base, a.id, mapping, load(ROOT / "data/chat.yaml")["channels"])
+            roster = check_world(a.world, desktops, base, a.id, mapping, load(ROOT / "data/chat.yaml")["channels"],
+                                 allow_staff_shares=a.allow_staff_shares)
             write(roster, Path(a.out) / roster["id"], a.world)
     except Invalid as e:
         for p in e.problems:

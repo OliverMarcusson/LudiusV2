@@ -22,6 +22,21 @@ $LocalDesktops = @(
     [pscustomobject]@{ VM = 'ludius-local-eyilmaz'; Computer = 'WS-EYILMAZ01'; Address = '10.77.0.23'; Mac = '00155D4C5523' }
 )
 
+foreach ($i in 0..2) { $LocalDesktops[$i] | Add-Member Slot (121 + $i) }
+# Slots are stable even when another desktop is parked. Extra slots have fixed private addresses.
+function Get-LocalSlot([int]$Slot) {
+    if ($Slot -in 121..123) { return $script:BaseDesktops[$Slot-121] }
+    if ($Slot -notin 124..125) { throw "Invalid local desktop slot $Slot" }
+    [pscustomobject]@{Slot=$Slot; VM="ludius-local-desk$Slot"; Computer="WS-DESK$Slot"
+        Address="10.77.0.$($Slot-100)"; Mac="00155D4C55$($Slot-100)"}
+}
+$script:BaseDesktops = $LocalDesktops
+$slotFile = "$LocalBuild/desktop-slots.json"
+if ($env:LUDIUS_STAGED_SLOTS) { $slotFile = $env:LUDIUS_STAGED_SLOTS }
+if (Test-Path $slotFile) {
+    $LocalDesktops = @(foreach ($slot in (Get-Content $slotFile -Raw | ConvertFrom-Json)) { Get-LocalSlot $slot })
+}
+
 function Get-LocalDesktop([string]$Name) {
     $d = $LocalDesktops | Where-Object { $_.VM -eq $Name -or $_.Computer -eq $Name }
     if (-not $d) { throw "unknown local desktop '$Name' (known: $($LocalDesktops.VM -join ', '))" }

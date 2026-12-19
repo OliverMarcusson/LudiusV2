@@ -66,6 +66,10 @@ impl RunnerMode {
 }
 
 /// `LUDIUS_BIN`, else the `ludius` next to this executable.
+fn local_lab() -> bool {
+    std::env::var("CONSOLE_HYPERV").as_deref() == Ok("1")
+}
+
 fn default_bin() -> PathBuf {
     std::env::var("LUDIUS_BIN")
         .ok()
@@ -79,6 +83,7 @@ fn default_bin() -> PathBuf {
 struct RunState {
     /// Active managed subprocess PID (also its process group leader on Unix).
     pid: Option<u32>,
+    stop_pipe: Option<tokio::process::ChildStdin>,
     kind: String, // "warp" | "live" | "production" | "unwarp" | ""
     stopping: bool,
     started_at: Option<i64>,
@@ -154,7 +159,9 @@ impl Controller {
 
     /// Best-effort graceful stop of any active managed run (used on console shutdown).
     pub fn stop_if_running(&self) {
-        let pid = self.state.lock().unwrap().pid;
+        let mut state = self.state.lock().unwrap();
+        state.stop_pipe.take();
+        let pid = state.pid;
         if let Some(pid) = pid {
             signal_group(pid, false);
         }
@@ -174,6 +181,7 @@ impl Controller {
         let today = Local::now().date_naive();
         json!({
             "enabled": self.mode.enabled(),
+            "hyperv": local_lab(),
             "mode": self.mode.label(),
             "active": active,
             "kind": if st.kind.is_empty() { Value::Null } else { json!(st.kind) },
@@ -504,6 +512,12 @@ pub fn build_start_command(mode: &RunnerMode, run: &ValidatedRun, base_calls: (u
             } else {
                 vec!["range".into(), "up".into(), "--today".into(), "--clock".into(), run.clock.clone()]
             };
+            if local_lab() {
+                if !run.production {
+                    args[1] = "play".into();
+                }
+                args.extend(["--temporal".into(), "127.0.0.1:17233".into()]);
+            }
             args.extend(run.users.iter().cloned());
             Ok((bin.clone(), args, envs))
         }
@@ -543,6 +557,13 @@ fn spawn_managed(
 ) -> Result<(), (StatusCode, String)> {
     let mut cmd = Command::new(&program);
     cmd.args(&args).envs(envs.iter().cloned()).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    #[cfg(windows)]
+    {
+        cmd.creation_flags(0x08000000);
+        if matches!(app.runs.mode, RunnerMode::RangeWarp(_)) {
+            cmd.stdin(Stdio::piped()).env("LUDIUS_STOP_ON_EOF", "1");
+        }
+    }
     #[cfg(unix)]
     cmd.process_group(0);
 
@@ -560,6 +581,7 @@ fn spawn_managed(
     let Some(pid) = child.id() else {
         return Err((StatusCode::INTERNAL_SERVER_ERROR, "Spawned process exited immediately".into()));
     };
+    st.stop_pipe = child.stdin.take();
     st.pid = Some(pid);
     st.kind = kind.into();
     st.stopping = false;
@@ -612,6 +634,7 @@ fn spawn_managed(
         let _ = err_task.await;
 
         let mut st = ctrl.state.lock().unwrap();
+        st.stop_pipe.take();
         st.pid = None;
         st.ended_at = Some(now_ms());
         match wait {
@@ -652,10 +675,14 @@ async fn start(State(app): State<App>, headers: HeaderMap, Json(req): Json<Start
         return problem(StatusCode::FORBIDDEN, "Run controls are disabled on this read-only console");
     }
     let available = known_personas(&app.cfg.personas);
-    let run = match validate_start(&req, &available, Local::now().date_naive()) {
+    let mut run = match validate_start(&req, &available, Local::now().date_naive()) {
         Ok(v) => v,
         Err(why) => return problem(StatusCode::BAD_REQUEST, &why),
     };
+    if local_lab() {
+        run.decision_cap.get_or_insert(180);
+        run.llm_cap.get_or_insert(18);
+    }
     let base_calls = lifetime_calls(&app.cfg.runs);
     let (program, args, envs) = match build_start_command(&app.runs.mode, &run, base_calls) {
         Ok(v) => v,
@@ -699,7 +726,8 @@ async fn stop(State(app): State<App>, headers: HeaderMap) -> Response {
             return problem(StatusCode::CONFLICT, "No active managed run to stop");
         };
         st.stopping = true;
-        st.logs.push_back("Stopping run (SIGTERM)…".into());
+        st.stop_pipe.take();
+        st.logs.push_back("Stopping run…".into());
         pid
     };
     signal_group(pid, false);
@@ -713,6 +741,7 @@ async fn unwarp(State(app): State<App>, headers: HeaderMap) -> Response {
     if !app.runs.enabled() {
         return problem(StatusCode::FORBIDDEN, "Run controls are disabled on this read-only console");
     }
+    if local_lab() { return problem(StatusCode::BAD_REQUEST, "Local runs never change guest clocks"); }
     let (program, args) = match build_unwarp_command(&app.runs.mode) {
         Ok(v) => v,
         Err(why) => return problem(StatusCode::FORBIDDEN, &why),

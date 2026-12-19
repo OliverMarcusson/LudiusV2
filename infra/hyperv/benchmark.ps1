@@ -29,6 +29,9 @@ function Get-LocalCounts {
 }
 
 if (!$ReportOnly) {
+    $lease = [IO.File]::Open("$PSScriptRoot/build/local/controller.lock", 'OpenOrCreate', 'Write', 'None')
+    try {
+    if (Test-Path "$PSScriptRoot/build/local/deployment-pending.json") { throw 'Finish local provisioning before benchmarking' }
     if (!$env:OPENROUTER_API_KEY) { throw 'Set OPENROUTER_API_KEY in this process' }
     if ($env:LUDIUS_AGENT -ne 'http://127.0.0.1:7451') { throw 'Local adapter required' }
     if (Test-Path $outDir) { throw 'This date already has a benchmark. Use -ReportOnly or choose another date.' }
@@ -82,6 +85,7 @@ if (!$ReportOnly) {
         }
         Get-LocalCounts | ConvertTo-Json | Set-Content "$outDir/after.json"
     }
+    } finally { $lease.Dispose() }
 }
 
 $before = Get-Content "$outDir/before.json" -Raw | ConvertFrom-Json

@@ -37,7 +37,7 @@ fn warp<'a>(runs: &Path, users: &[&str], clock: RangeClock, stop: &'a AtomicBool
         users: users.iter().map(|u| u.to_string()).collect(),
         tz: chrono_tz::Europe::Stockholm,
         plan_at: NaiveTime::from_hms_opt(22, 0, 0).unwrap(),
-        clock,
+        clock: Some(clock),
         lease: Lease::new(&lease_path(runs), "range"),
         sup: Supervisor::new(vec![], &runs.join("range"), Box::new(rangerun::spawn)),
         days: &NoDays,
@@ -51,6 +51,31 @@ fn day() -> Vec<NaiveDate> {
 
 fn events(runs: &Path) -> Vec<String> {
     std::fs::read_to_string(runs.join("range/warp.jsonl")).unwrap().lines().map(|l| serde_json::from_str::<Value>(l).unwrap()["event"].as_str().unwrap().to_string()).collect()
+}
+
+#[test]
+fn logical_dates_plan_without_a_clock_lease() {
+    struct EmptyDay;
+    impl Days for EmptyDay {
+        fn plan(&self, date: NaiveDate) -> BTreeMap<String, Result<DayPlan>> {
+            let plan = DayPlan { persona: "klindqvist".into(), date: date.to_string(), items: vec![] };
+            BTreeMap::from([(plan.persona.clone(), Ok(plan))])
+        }
+        fn play(&self, _: &BTreeMap<String, DayPlan>, _: bool, _: &mut Supervisor, _: &AtomicBool) -> Result<Option<BTreeMap<String, Value>>> {
+            panic!("empty plan should not launch a workflow")
+        }
+        fn stop(&self, _: &[String]) -> Vec<String> { vec![] }
+    }
+    let runs = tmp("logical");
+    std::fs::create_dir_all(runs.join("world")).unwrap();
+    std::fs::write(runs.join("world/narrative.yaml"), "{}").unwrap();
+    let stop = AtomicBool::new(false);
+    let mut run = warp(&runs, &["klindqvist"], down("no guest clock"), &stop);
+    run.clock = None;
+    run.days = &EmptyDay;
+    assert_eq!(run.run(&day()).unwrap(), 0);
+    assert!(!lease_path(&runs).exists());
+    assert_eq!(events(&runs), ["logical_day", "planned"]);
 }
 
 #[test]

@@ -190,12 +190,12 @@ function Machines({ s, locked, onStarted }: { s: InfraStatus; locked: boolean; o
   }
   const target = armed && s.vms.find((v) => v.vmid === armed.vmid);
   return (
-    <Group title="Machines" note="Shut down asks Windows first, then forces it off after three minutes. Remove keeps the disk under removed/ and the mailbox (as shared).">
+    <Group title="Machines" note={s.hyperv ? "Remove shuts down and parks the VM with its disk and checkpoints intact. Adding a desktop reuses an available slot." : "Shut down asks Windows first, then forces it off after three minutes. Remove keeps the disk under removed/ and the mailbox (as shared)."}>
       {armed && target && armed.op !== "start" && (
         <p role="alert" className="mb-3 flex items-start gap-2 text-sm">
           <TriangleAlert className="mt-0.5 size-4 shrink-0 text-stale" aria-hidden="true" />
           {armed.op === "remove"
-            ? `Removing ${target.name} shuts it down, takes it off the range${target.user ? ` and turns ${target.user}'s mailbox into a shared mailbox` : ""}. Press the button again to remove it.`
+            ? `Removing ${target.name} shuts it down, takes it off the range${!s.hyperv && target.user ? ` and turns ${target.user}'s mailbox into a shared mailbox` : ""}. Press the button again to remove it.`
             : `${ARM_TEXT[armed.op]} ends the session on ${target.name}. Press the button again to continue.`}
         </p>
       )}
@@ -244,7 +244,7 @@ function AddDesktop({ s, locked, onStarted }: { s: InfraStatus; locked: boolean;
   return (
     <Group
       title="Add desktop"
-      note={`A new Windows desktop for one of the active company's staff: ${gb(s.limits.desktop_ram_mb)} RAM, ${s.limits.desktop_cpus} CPUs, a linked clone of the golden image.`}
+      note={s.hyperv ? "Assign a private Windows desktop to a staff member. Grommunio allows five logins including managers. New profiles need Outlook sign-in." : `A new Windows desktop for one of the active company's staff: ${gb(s.limits.desktop_ram_mb)} RAM, ${s.limits.desktop_cpus} CPUs, a linked clone of the golden image.`}
     >
       {!s.company ? (
         <p className="text-sm text-muted-foreground">No active company. Activate one on the Companies tab first.</p>
@@ -296,14 +296,14 @@ function Features({ s, locked, onStarted }: { s: InfraStatus; locked: boolean; o
     }
   }
   return (
-    <Group title="Add-ons" note="Changes apply from the next run start. Mail is the range's backbone and stays on.">
+    <Group title="Add-ons" note={s.hyperv ? "Changes apply immediately. Mail stays on." : "Changes apply from the next run start. Mail is the range's backbone and stays on."}>
       <ul className="divide-y">
         {Object.entries(s.features).map(([name, f]) => (
           <li key={name} className="flex items-center gap-4 py-2.5 first:pt-0">
             <Switch
               id={`feature-${name}`}
               checked={f.enabled}
-              disabled={locked || f.required || (!f.enabled && !f.reachable)}
+              disabled={locked || f.required || (!s.hyperv && !f.enabled && !f.reachable)}
               onCheckedChange={(v) => toggle(name, v)}
             />
             <label htmlFor={`feature-${name}`} className="w-24 text-sm font-medium">

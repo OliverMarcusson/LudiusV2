@@ -193,6 +193,7 @@ export interface RunStartOptions {
   today?: boolean
 }
 export interface RunControl {
+  hyperv?: boolean
   enabled: boolean
   mode: string
   active: boolean

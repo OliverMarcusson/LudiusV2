@@ -139,6 +139,21 @@ def test_persona_count_must_match_desktops_and_cap(tmp_path):
     assert "the mail server allows 5 login mailboxes" in out
 
 
+def test_staged_desktop_removal_keeps_domain_shares(tmp_path):
+    world = make_world(tmp_path, personas=("klindqvist", "mbergstrom"))
+    plan = roster.check_world(world, DESKTOPS[:2], BASE, allow_staff_shares=True)
+    assert plan["shares"]["Accounts"] == ["salmeida"]
+    assert "salmeida" not in plan["logins"]
+
+
+def test_manager_counts_towards_login_limit(tmp_path):
+    n = json.loads(json.dumps(NARRATIVE))
+    for i in range(2):
+        n["people"].append(dict(n["people"][1], user=f"extra{i}", name=f"Extra Person{i}"))
+    world = make_world(tmp_path, n, personas=[p["user"] for p in n["people"][1:]])
+    assert "need 6 logins" in problems(world, desktops=[f"desk{i}" for i in range(5)])
+
+
 def test_share_rules(tmp_path):
     n = copy.deepcopy(NARRATIVE)
     n["shares"] = {"homes": ["klindqvist"], "Tools/x": ["klindqvist"], "Empty": [], "Colleagues": ["hsjoberg"], "Stranger": ["zz"]}

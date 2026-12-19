@@ -22,6 +22,7 @@ export interface InfraFeature {
   detail: string
 }
 export interface InfraStatus {
+  hyperv?: boolean
   host: {
     mem_total_mb: number
     mem_available_mb: number

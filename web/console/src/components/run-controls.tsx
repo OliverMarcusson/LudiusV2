@@ -89,7 +89,7 @@ function summarizeActiveRun(ctrl: RunControl): string {
   } else if (mode === "live") {
     parts.push(p.start ? `Live run (${p.start})` : "Live run (real clocks)");
   } else {
-    parts.push(p.start ? `Warp from ${p.start} (${p.days ?? 1}d)` : "Warp run");
+    parts.push(p.start ? `${ctrl.hyperv ? "Test dates from" : "Warp from"} ${p.start} (${p.days ?? 1}d)` : "Warp run");
   }
   if (p.clock && mode !== "production") parts.push(p.clock);
   if (typeof p.social === "number") {
@@ -103,7 +103,7 @@ function summarizeActiveDetail(ctrl: RunControl): string {
     const mode = modeOf(ctrl);
     return mode === "production"
       ? "Stopping workers and pausing the daily schedules…"
-      : mode === "live"
+      : mode === "live" || ctrl.hyperv
         ? "Stopping workers…"
         : "Stopping workers and restoring real-time clocks…";
   }
@@ -305,7 +305,7 @@ export function RunManager({ catalog }: { catalog: Catalog | null }) {
         production
           ? `Production run started (plan ${planAt}, day ${dayAt} ${timezone})`
           : warp
-            ? `Warp run started (${effectiveStartDate}, ${days}d, ${pacing})`
+            ? `${ctrl?.hyperv ? "Test" : "Warp"} run started (${effectiveStartDate}, ${days}d, ${pacing})`
             : `Live run started for today (${pacing}, real clocks)`,
       );
     } catch (err) {
@@ -353,7 +353,7 @@ export function RunManager({ catalog }: { catalog: Catalog | null }) {
       <div>
         <h1 className="text-2xl font-semibold tracking-tight">Runs</h1>
         <p className="mt-1 text-sm text-muted-foreground">
-          Start test warps and production runs. One run at a time; progress shows on{" "}
+          Start test, live and production runs. One run at a time; progress shows on{" "}
           <a className="link" href="#/status">
             Status
           </a>
@@ -381,11 +381,11 @@ export function RunManager({ catalog }: { catalog: Catalog | null }) {
               >
                 {MODES.map((m) => (
                   <ToggleGroupItem key={m.key} value={m.key} className="h-9 px-3">
-                    {m.label}
+                    {ctrl?.hyperv && m.key === "warp" ? "Test dates" : m.label}
                   </ToggleGroupItem>
                 ))}
               </ToggleGroup>
-              <p className="mt-2 text-xs text-muted-foreground">{MODES.find((m) => m.key === mode)?.note}</p>
+              <p className="mt-2 text-xs text-muted-foreground">{ctrl?.hyperv && warp ? "Plays future weekdays without changing Hyper-V guest clocks. Use compressed pacing to play immediately." : MODES.find((m) => m.key === mode)?.note}</p>
             </div>
 
             <Group
@@ -606,7 +606,7 @@ export function RunManager({ catalog }: { catalog: Catalog | null }) {
                     min={10}
                     max={5000}
                     step={10}
-                    placeholder="Default (450)"
+                    placeholder={ctrl.hyperv ? "Default (180)" : "Default (450)"}
                     value={decisionCap}
                     onChange={(e) => setDecisionCap(e.target.value)}
                     className="h-9 tabular-nums"
@@ -619,8 +619,8 @@ export function RunManager({ catalog }: { catalog: Catalog | null }) {
                     type="number"
                     min={5}
                     max={1000}
-                    step={5}
-                    placeholder="Default (80)"
+                    step={ctrl.hyperv ? 1 : 5}
+                    placeholder={ctrl.hyperv ? "Default (18)" : "Default (80)"}
                     value={llmCap}
                     onChange={(e) => setLlmCap(e.target.value)}
                     className="h-9 tabular-nums"
@@ -647,7 +647,7 @@ export function RunManager({ catalog }: { catalog: Catalog | null }) {
             )}
 
             <div className="flex flex-wrap items-center justify-between gap-3 border-t pt-4">
-              <Button
+              {!ctrl?.hyperv && <Button
                 type="button"
                 variant="outline"
                 size="sm"
@@ -657,7 +657,7 @@ export function RunManager({ catalog }: { catalog: Catalog | null }) {
               >
                 <RotateCcw className="size-3.5" aria-hidden="true" />
                 Reset clocks
-              </Button>
+              </Button>}
               <Button type="submit" size="sm" disabled={!canStart} variant={armed ? "destructive" : "default"}>
                 <Play className="size-3.5" aria-hidden="true" />
                 {pending === "start"
@@ -667,7 +667,7 @@ export function RunManager({ catalog }: { catalog: Catalog | null }) {
                       ? "Confirm production start"
                       : "Start production run"
                     : warp
-                      ? "Start warp"
+                      ? ctrl.hyperv ? "Start test" : "Start warp"
                       : "Start live run"}
               </Button>
             </div>
@@ -729,7 +729,7 @@ export function HeaderRunControl({ activeTab }: { activeTab: string }) {
                 ? "Production active"
                 : mode === "live"
                   ? "Live run active"
-                  : "Warp active"}
+                  : control.hyperv ? "Test active" : "Warp active"}
         </span>
       </a>
     );

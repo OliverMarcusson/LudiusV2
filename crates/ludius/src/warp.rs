@@ -93,7 +93,8 @@ pub struct Warp<'a> {
     pub users: Vec<String>,
     pub tz: Tz,
     pub plan_at: NaiveTime,
-    pub clock: RangeClock,
+    /// None plays logical dates without touching guest clocks.
+    pub clock: Option<RangeClock>,
     pub lease: Lease,
     pub sup: Supervisor,
     pub days: &'a dyn Days,
@@ -140,10 +141,11 @@ impl Warp<'_> {
     }
 
     fn jump(&mut self, at: DateTime<Tz>) -> Result<()> {
+        if self.clock.is_none() { return Ok(()); }
         let path = self.lease.path.clone();
         clocklease::exclusive(&path, || -> Result<()> {
             self.lease.hold()?;
-            let got = self.clock.set(at.to_utc())?;
+            let got = self.clock.as_mut().context("missing clock")?.set(at.to_utc())?;
             let (lo, hi) = got.values().fold((f64::MAX, f64::MIN), |(lo, hi), &v| (lo.min(v), hi.max(v)));
             let logical = at.to_rfc3339_opts(chrono::SecondsFormat::Secs, false);
             self.note(json!({"event": "clock_set", "logical": logical, "skew_s": ((hi - lo) * 10.0).round() / 10.0, "offsets_s": offsets(&got)}));
@@ -175,10 +177,14 @@ impl Warp<'_> {
         for &d in dates {
             self.halt()?;
             let day_str = d.format("%Y-%m-%d").to_string();
-            for u in &self.users {
-                crate::progress::write(&self.runs, u, "planning", "clock", "Jumping range clocks for planning", &day_str);
+            if self.clock.is_some() {
+                for u in &self.users {
+                    crate::progress::write(&self.runs, u, "planning", "clock", "Jumping range clocks for planning", &day_str);
+                }
+                self.jump(self.local(d.pred_opt().context("date")?, self.plan_at)?)?;
+            } else {
+                self.note(json!({"event": "logical_day", "date": d}));
             }
-            self.jump(self.local(d.pred_opt().context("date")?, self.plan_at)?)?;
             for u in &self.users {
                 crate::progress::write(&self.runs, u, "planning", "queued", "Queued for day planning", &day_str);
             }
@@ -240,8 +246,8 @@ impl Warp<'_> {
         }
         self.sup.stop();
         let mut reset_failed = false;
-        if self.lease.held() {
-            match self.clock.reset() {
+        if let Some(clock) = &mut self.clock && self.lease.held() {
+            match clock.reset() {
                 Ok(got) => {
                     self.lease.release();
                     let (lo, hi) = got.values().fold((f64::MAX, f64::MIN), |(lo, hi), &v| (lo.min(v), hi.max(v)));
