@@ -41,7 +41,8 @@ subgoals:
       - {role: combo box}
       - {role: data item, name: '^(?!A1$)'}
       - {name: '^(Add Sheet|New sheet)$'}
-    done: {ask: "In the new Excel workbook, do the cells from A1 on the first sheet hold these rows, one value per cell (a tab in the list is the next column, a newline the next row; text cut off at a narrow column's edge still counts), with no cell being edited: {rows}?"}
+    # The grid clips long values. Verify every cell from the saved workbook in confirm_save.
+    done: {typed: true, foreground: {process: excel.exe, title: '^Book\d+ - Excel$'}}
   save_button:
     goal: "Click the Save button on Excel's top-left toolbar (or click File then Save As) to open the Save As page"
     done: {element: {role: button, name: '^Browse$'}}

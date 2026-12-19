@@ -2,6 +2,7 @@
 use ludius_proto::v1::{Element, Rect, window::Kind};
 use regex::Regex;
 use sha1::{Digest, Sha1};
+use std::borrow::Cow;
 use std::sync::LazyLock;
 
 /// Screen rectangle (x, y, width, height).
@@ -72,7 +73,15 @@ pub fn trim(s: &str, max: usize) -> String {
 
 /// The first 8 bytes of SHA-1, lower-case hex.
 pub fn hash(s: &str) -> String {
-    Sha1::digest(s.as_bytes())[..8].iter().map(|b| format!("{b:02x}")).collect()
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let digest = Sha1::digest(s.as_bytes());
+    let mut out = [0u8; 16];
+    for (idx, &b) in digest[..8].iter().enumerate() {
+        out[idx * 2] = HEX[(b >> 4) as usize];
+        out[idx * 2 + 1] = HEX[(b & 0x0f) as usize];
+    }
+    // SAFETY: `out` contains only ASCII hex digits.
+    unsafe { String::from_utf8_unchecked(out.to_vec()) }
 }
 
 /// UIA control type id (50000..) to role, the UIA_*ControlTypeId names split into lower-case words.
@@ -101,7 +110,7 @@ static CLOSES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^(cancel|clos
 
 /// Hints shared by UIA and Java elements.
 pub fn common_hints(e: &mut Element, kind: Kind, window_class: &str) {
-    let label = e.name.replace('&', "");
+    let label: Cow<str> = if e.name.contains('&') { Cow::Owned(e.name.replace('&', "")) } else { Cow::Borrowed(&e.name) };
     let label = label.trim();
     if e.actions.iter().any(|a| a == "expand") && e.role != "tree item" {
         e.hints.push("opens list/menu".into());

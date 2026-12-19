@@ -104,6 +104,18 @@ impl Task {
                 have.insert(k.clone(), crate::template::format(v, &snapshot)?);
             }
         }
+        // Local desktops may have no search-provider policy. Never submit plain queries to the browser default.
+        let query = match t.as_str() {
+            "edge_download_file" => Some("page"),
+            "edge_web_lookup" => Some("search_query"),
+            _ => None,
+        };
+        if let Some(key) = query {
+            let domain = crate::mail::domain();
+            ensure!(!domain.is_empty() && domain.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'-')), "missing or invalid intranet domain");
+            let q = percent_encoding::utf8_percent_encode(&have[key], percent_encoding::NON_ALPHANUMERIC);
+            have.insert("intranet_search".into(), format!("http://intranet.{domain}/?q={q}"));
+        }
         let n = template.variants.len();
         ensure!(n > 0, "{t}: no variants");
         let idx = match inst.variant {
@@ -268,6 +280,8 @@ mod tests {
         let task = Task::new(t, inst, &mut rand::rng()).unwrap();
         let check = ElementCheck { value: Some(RECIPIENT.into()), ..Default::default() };
         let mut e = Element { actions: vec!["value".into()], value: "Henrik Sjöberg; ".into(), ..Default::default() };
+        assert!(guard_matches(&e, &check, &task).unwrap());
+        e.value = "Henrik Sjöberg <hsjoberg@example.test>;".into();
         assert!(guard_matches(&e, &check, &task).unwrap());
         for wrong in ["Henrik Sjöberg; other@example.test", "Henrik Sjöberg <other@example.test>", "Henrik Sjöberğ"] {
             e.value = wrong.into();

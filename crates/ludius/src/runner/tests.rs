@@ -7,6 +7,19 @@ use super::*;
 use crate::decisions::{Decision, Options};
 use crate::options::Opt;
 
+#[test]
+fn text_recovery_excludes_history_commands_only() {
+    let choice = |role: &str, name: &str| Opt {
+        kind: "click".into(),
+        element: Some(ludius_proto::v1::Element { role: role.into(), name: name.into(), ..Default::default() }),
+        ..Default::default()
+    };
+    assert!(steps::history_command(&choice("button", "Undo")));
+    assert!(steps::history_command(&choice("split button", "Redo")));
+    assert!(!steps::history_command(&choice("edit", "Undo")));
+    assert!(!steps::history_command(&choice("button", "Cancel")));
+}
+
 #[derive(Default)]
 struct Fake {
     snapshot: RefCell<Option<Snapshot>>,
@@ -393,5 +406,42 @@ fn routine_selects_one_live_mail_row_or_defers() -> Result<()> {
     snap.dropped_elements = 0;
     snap.elements.push(row);
     assert!(pick("select_mail", &snap)?.is_none());
+    Ok(())
+}
+
+#[test]
+fn navigation_requires_live_unique_options_and_the_right_window() -> Result<()> {
+    use ludius_proto::v1::Window;
+    let agent = Fake::default();
+    let log = log();
+    let mut r = runner(&agent, &log);
+    for (template, process, class, name, role, label) in [
+        ("word_short_document", "winword.exe", "OpusApp", "browse", "button", "Browse"),
+        ("excel_new_workbook", "excel.exe", "XLMAIN", "browse", "button", "Browse"),
+        ("explorer_new_folder", "explorer.exe", "CabinetWClass", "go_documents", "tree item", "Documents"),
+        ("edge_download_file", "msedge.exe", "Chrome_WidgetWin_1", "search", "", ""),
+    ] {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../data/templates/{template}.yaml"));
+        let t = crate::tasks::load_template(&path)?;
+        let inst = crate::tasks::TaskInstance { template: t.task.clone(), params: t.example.clone(), ..Default::default() };
+        let task = Task::new(t, inst, &mut StdRng::seed_from_u64(0))?;
+        let sg = task.subgoal(name)?;
+        let e = Element { role: role.into(), name: label.into(), enabled: true, bounds: Some(Rect { width: 40, height: 20, ..Default::default() }), ..Default::default() };
+        let mut snap = Snapshot { settled: true, elements: vec![e.clone()], windows: vec![Window {
+            process_name: process.into(), class_name: class.into(), kind: Kind::Foreground as i32, ..Default::default()
+        }], ..Default::default() };
+        let opt = if role.is_empty() {
+            assert!(task.values["intranet_search"].starts_with("http://intranet.ludius.test/?q=Month%2Dend"));
+            Opt { kind: "key".into(), keys: "Ctrl+L".into(), ..Default::default() }
+        } else { Opt { kind: "click".into(), element: Some(e), ..Default::default() } };
+        let opts = [opt.clone()];
+        assert!(r.routine(&task, name, &sg, &snap, &opts, 1)?.is_some(), "{template}");
+        assert!(r.routine(&task, name, &sg, &snap, &[opt.clone(), opt], 1)?.is_none());
+        snap.windows[0].incomplete = true;
+        assert!(r.routine(&task, name, &sg, &snap, &opts, 1)?.is_none());
+        snap.windows[0].incomplete = false;
+        snap.windows[0].class_name = "#32770".into();
+        assert!(r.routine(&task, name, &sg, &snap, &opts, 1)?.is_none());
+    }
     Ok(())
 }

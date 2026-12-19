@@ -52,10 +52,8 @@ pub fn profile_path(user: &str, rel: &str) -> Option<String> {
 /// None means unknown (unreadable, no VM, agent error): never read as "not there".
 pub fn read(user: &str, rel: &str) -> Option<GuestFile> {
     let path = profile_path(user, rel)?;
-    let vm = std::env::var("LUDIUS_VM")
-        .ok()
-        .filter(|v| !v.is_empty())
-        .or_else(|| DEFAULT_VM.get().cloned())?;
+    // The controller exports its first desktop as a shell default, even for other workers.
+    let vm = DEFAULT_VM.get().cloned().or_else(|| std::env::var("LUDIUS_VM").ok().filter(|v| !v.is_empty()))?;
     // ponytail: the Hyper-V PowerShell fallback (agent without ReadGuestFile) is not ported; the Rust agent has it.
     let f = HostAgent::from_env(&vm).ok()?.read_file(&path, MAX_BYTES).ok()?;
     if !f.exists {

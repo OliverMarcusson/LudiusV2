@@ -58,7 +58,7 @@ pub fn day(persona: &str, at: &str, tz: &str, clock: Clock, paused: bool, canary
         // ponytail: day_offset needs the time-jump clock, which the Rust controller does not have
         bail!("--day-offset needs --clock time-jump, which is not ported");
     }
-    let inp = ScheduledInput { persona: persona.into(), tz: tz.into(), clock, canary, day_offset };
+    let inp = ScheduledInput { persona: persona.into(), tz: tz.into(), clock, canary, day_offset, continuous: Some(crate::agenda::enabled()?) };
     let action = ScheduleAction::start_workflow(ScheduledDay::run, inp, task_queue(persona), &id);
     let note = format!("{persona} daily at {at} {tz}, {}", json!(clock).as_str().unwrap_or_default());
     Ok(Def { opts: opts(action, spec(at, tz)?, paused, note), id, catchup: Duration::from_secs(3600) })

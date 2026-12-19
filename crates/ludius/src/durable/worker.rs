@@ -330,6 +330,16 @@ impl DayActivities {
         .await
     }
 
+    #[activity(name = "check_incoming")]
+    pub async fn check_incoming(self: Arc<Self>, ctx: ActivityContext, input: (String, String)) -> Result<(), ActivityError> {
+        self.blocking(&ctx, move |me, i, beat| {
+            me.on_day(&i.key, beat, move |day, desk| {
+                let date = NaiveDate::parse_from_str(&input.0, "%Y-%m-%d")?;
+                crate::calls::on_day(date, || day.check_incoming(desk, date, &input.1))
+            })
+        }).await
+    }
+
     #[activity(name = "replan")]
     pub async fn replan(self: Arc<Self>, ctx: ActivityContext, r: ReplanInput) -> Result<Vec<PlanItem>, ActivityError> {
         self.blocking(&ctx, move |me, i, beat| {

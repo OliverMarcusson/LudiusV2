@@ -211,7 +211,9 @@ pub fn element_matches(e: &Element, c: &ElementCheck, task: &Task) -> Result<boo
 pub fn guard_matches(e: &Element, c: &ElementCheck, task: &Task) -> Result<bool> {
     let resolved = c.value.as_deref() == Some(RECIPIENT) && task.values.get("to_name").is_some_and(|name| {
         let value = e.value.trim_end();
-        !name.is_empty() && !name.contains([';', ',', '<', '>', '\r', '\n']) && value.strip_suffix(';').unwrap_or(value) == name
+        let recipient = value.strip_suffix(';').unwrap_or(value);
+        !name.is_empty() && !name.contains([';', ',', '<', '>', '\r', '\n'])
+            && (recipient == name || task.values.get("to").is_some_and(|to| recipient == format!("{name} <{to}>")))
     });
     Ok(e.actions.iter().any(|a| a == "value") && (e.value.is_ascii() || resolved) && element_matches(e, c, task)?)
 }

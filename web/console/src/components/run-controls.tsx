@@ -112,6 +112,7 @@ function summarizeActiveDetail(ctrl: RunControl): string {
   if (p?.users?.length) bits.push(`Personas: ${p.users.join(", ")}`);
   if (p?.assist === false) bits.push("assist off");
   if (p?.visual === true) bits.push("visual fallback on");
+  if (p?.adaptive) bits.push("adaptive planning");
   if (p?.escalate === false) bits.push("escalation off");
   if (p?.decisionCap) bits.push(`decision cap ${p.decisionCap}`);
   if (p?.llmCap) bits.push(`LLM cap ${p.llmCap}`);
@@ -213,6 +214,7 @@ export function RunManager({ catalog }: { catalog: Catalog | null }) {
   const [selected, setSelected] = useState<string[] | null>(null);
   const [assist, setAssist] = useState(true);
   const [visual, setVisual] = useState(false);
+  const [adaptive, setAdaptive] = useState(false);
   const [escalate, setEscalate] = useState(true);
   const [decisionCap, setDecisionCap] = useState("");
   const [llmCap, setLlmCap] = useState("");
@@ -263,7 +265,7 @@ export function RunManager({ catalog }: { catalog: Catalog | null }) {
     !busy && !phaseActive && effectiveUsers.length > 0 && (!warp || Boolean(effectiveStartDate));
   const capUnit = production ? "per persona per day" : "per persona";
   // A production start is confirmed twice; any change to what it schedules disarms it.
-  const armKey = JSON.stringify([mode, planAt, dayAt, timezone, today, effectiveUsers]);
+  const armKey = JSON.stringify([mode, planAt, dayAt, timezone, today, adaptive, effectiveUsers]);
   const armed = production && armedFor === armKey;
 
   function toggleUser(user: string) {
@@ -293,6 +295,7 @@ export function RunManager({ catalog }: { catalog: Catalog | null }) {
         social,
         assist,
         visual,
+        adaptive,
         escalate,
         decisionCap: parseOptionalInt(decisionCap),
         llmCap: parseOptionalInt(llmCap),
@@ -563,7 +566,7 @@ export function RunManager({ catalog }: { catalog: Catalog | null }) {
                     <span>High (3×)</span>
                   </div>
                 </div>
-                <div className="grid gap-3 sm:grid-cols-3 lg:grid-cols-1 xl:grid-cols-3">
+                <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-1 xl:grid-cols-2">
                   <SwitchRow
                     id="opt-assist"
                     label="LLM assist"
@@ -577,6 +580,13 @@ export function RunManager({ catalog }: { catalog: Catalog | null }) {
                     note="Box grounding when UIA misses"
                     checked={visual}
                     onChange={setVisual}
+                  />
+                  <SwitchRow
+                    id="opt-adaptive"
+                    label="Adaptive planning"
+                    note="Adjust upcoming tasks as requests arrive"
+                    checked={adaptive}
+                    onChange={setAdaptive}
                   />
                   <SwitchRow
                     id="opt-escalate"

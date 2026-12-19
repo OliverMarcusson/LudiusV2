@@ -195,17 +195,21 @@ impl<'r> DayRunner<'r> {
         }
     }
 
+    /// Only called on the serialized desktop thread, outside any task or interrupt.
+    pub fn check_incoming(&mut self, desk: &mut dyn Desk, day: NaiveDate, at: &str) -> Result<()> {
+        let Some(reactor) = self.reactor.take() else { return Ok(()) };
+        let result = reactor.react(&day.to_string(), at, &mut |it| self.reaction(desk, day, it));
+        self.reactor = Some(reactor);
+        result
+    }
+
     /// One slot: reactions due, the item, then any interrupts it did not take. Returns this slot's results.
     pub fn slot(&mut self, desk: &mut dyn Desk, day: NaiveDate, item: &PlanItem, interrupts: &mut Vec<PlanItem>, jump_at: Option<&str>) -> Result<Vec<ItemResult>> {
         calls::on_day(day, || {
             let first = self.results.len();
             if item.template != BREAK {
                 self.jump(day, jump_at.unwrap_or(&item.at))?;
-                if let Some(reactor) = self.reactor.take() {
-                    let r = reactor.react(&day.format("%Y-%m-%d").to_string(), &item.at, &mut |it| self.reaction(desk, day, it));
-                    self.reactor = Some(reactor);
-                    r?;
-                }
+                self.check_incoming(desk, day, &item.at)?;
             }
             self.item(desk, item, day, interrupts, false)?;
             for late in std::mem::take(interrupts) {

@@ -253,6 +253,8 @@ pub struct StartRequest {
     #[serde(default = "default_true")]
     pub escalate: bool,
     #[serde(default)]
+    pub adaptive: bool,
+    #[serde(default)]
     pub decision_cap: Option<u32>,
     #[serde(default)]
     pub llm_cap: Option<u32>,
@@ -307,6 +309,7 @@ pub struct ValidatedRun {
     pub assist: bool,
     pub visual: bool,
     pub escalate: bool,
+    pub adaptive: bool,
     pub decision_cap: Option<u32>,
     pub llm_cap: Option<u32>,
     pub plan_at: String,
@@ -427,6 +430,7 @@ pub fn validate_start(req: &StartRequest, available: &[String], today: NaiveDate
         assist: req.assist,
         visual: req.visual,
         escalate: req.escalate,
+        adaptive: req.adaptive,
         decision_cap: req.decision_cap,
         llm_cap: req.llm_cap,
         plan_at,
@@ -452,6 +456,7 @@ pub fn build_start_command(mode: &RunnerMode, run: &ValidatedRun, base_calls: (u
         ("LUDIUS_SOCIAL".into(), format_social(run.social)),
         ("LUDIUS_ASSIST".into(), if run.assist { "1".into() } else { "0".into() }),
         ("LUDIUS_VISUAL".into(), if run.visual { "decisions".into() } else { "0".into() }),
+        ("LUDIUS_CONTINUOUS".into(), if run.adaptive { "1".into() } else { "0".into() }),
         ("LUDIUS_NO_ESCALATE".into(), if run.escalate { "0".into() } else { "1".into() }),
     ];
     let n = u32::try_from(run.users.len().max(1)).unwrap_or(1);
@@ -700,6 +705,7 @@ async fn start(State(app): State<App>, headers: HeaderMap, Json(req): Json<Start
         "assist": run.assist,
         "visual": run.visual,
         "escalate": run.escalate,
+        "adaptive": run.adaptive,
         "decisionCap": run.decision_cap,
         "llmCap": run.llm_cap,
         "planAt": run.production.then_some(&run.plan_at),
@@ -768,6 +774,7 @@ mod tests {
             assist: true,
             visual: false,
             escalate: true,
+            adaptive: false,
             decision_cap: None,
             llm_cap: None,
             plan_at: default_plan_at(),
@@ -867,6 +874,7 @@ mod tests {
         req.assist = false;
         req.visual = true;
         req.escalate = false;
+        req.adaptive = true;
         req.decision_cap = Some(300);
         req.llm_cap = Some(50);
         let run = validate_start(&req, &avail, today).unwrap();
@@ -875,6 +883,7 @@ mod tests {
         assert_eq!(p, PathBuf::from("/tmp/w.sh"));
         assert_eq!(a, vec!["start", "--mode", "warp", "--clock", "compressed", "--start", "2026-12-21", "--days", "2", "--users", "aberg,lnord"]);
         assert!(e.contains(&("LUDIUS_SOCIAL".into(), "1.75".into())));
+        assert!(e.contains(&("LUDIUS_CONTINUOUS".into(), "1".into())));
         assert!(e.contains(&("LUDIUS_ASSIST".into(), "0".into())));
         assert!(e.contains(&("LUDIUS_VISUAL".into(), "decisions".into())));
         assert!(e.contains(&("LUDIUS_NO_ESCALATE".into(), "1".into())));

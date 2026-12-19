@@ -56,6 +56,7 @@ impl Runner<'_> {
             }
             if hits.len() == 1 {
                 self.move_to(&hits[0])?;
+                if self.front_moved()? { return Ok(()) }
                 self.agent.click(1)?;
                 self.caret_to_end(&hits[0], Some(sg))?;
                 self.log.write(json!({"event": "refocus", "host_ms": now_ms(), "task": task.template.task, "subgoal": name, "element": describe(&hits[0])}))?;
@@ -184,7 +185,7 @@ impl Runner<'_> {
         Ok(None)
     }
 
-    fn front_moved(&self) -> Result<bool> {
+    pub(super) fn front_moved(&self) -> Result<bool> {
         let Some(was) = foreground(&self.snap) else { return Ok(false) };
         let fresh = self.agent.observe(false, 300, 5000)?;
         Ok(foreground(&fresh).is_none_or(|now| window_id(now) != window_id(was)))

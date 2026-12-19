@@ -175,7 +175,7 @@ fn denied_escalation_abandons_the_task_and_the_day_goes_on() {
 fn commitment_survives_restart_and_only_closes_on_verified_delivery() -> Result<()> {
     use crate::persona::{self, Event, Status};
     let log = log("commitment");
-    let root = log.path.with_extension("memory");
+    let root = log.path.with_extension(format!("memory-{}", rand::random::<u64>()));
     let date = NaiveDate::from_ymd_opt(2026, 11, 3).unwrap();
     let user = "aberg";
     let mut write = note("09:00", false);

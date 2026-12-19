@@ -1,5 +1,4 @@
-//! Opt-in (`LUDIUS_ROUTINE=1`) local selection for one narrowly proven, reversible navigation: a single click that
-//! selects an Outlook mail row which the subgoal's own code check names. Everything else goes to Decisions.
+//! Opt-in reversible navigation from live options. Uncertain matches go to Decisions.
 //!
 //! The routine only replaces the Decisions call. The chosen option is still one of the live options code built, and
 //! it still passes `post_check` (policy, preconditions), `act` (foreground re-check right before the input), the
@@ -52,7 +51,7 @@ pub(super) fn screen_reason(snap: &Snapshot, task: &Task) -> Option<&'static str
         Some("screen not settled")
     } else if snap.locked || snap.secure_desktop {
         Some("session locked or secure desktop")
-    } else if !fg.process_name.eq_ignore_ascii_case("outlook.exe") || !task.template.processes.iter().any(|p| p.eq_ignore_ascii_case(&fg.process_name)) {
+    } else if !task.template.processes.iter().any(|p| p.eq_ignore_ascii_case(&fg.process_name)) {
         Some("foreground is not the task's app")
     } else if pixels_window(fg) || fg.no_tree || fg.incomplete || fg.unresponsive || fg.elevated_unreadable {
         Some("foreground not fully readable")
@@ -97,6 +96,35 @@ pub(super) fn pick<'o>(snap: &Snapshot, task: &Task, sg: &Subgoal, policy: &Poli
     })
 }
 
+/// Restrict shortcuts to known document/browser windows. Never choose Enter, save, send or paste.
+fn navigate<'a>(name: &str, sg: &Subgoal, snap: &Snapshot, options: &'a [Opt]) -> Option<&'a Opt> {
+    let fg = foreground(snap)?;
+    let process = fg.process_name.to_ascii_lowercase();
+    let class = fg.class_name.as_str();
+    let index = crate::tasks::foreground(snap)? as u32;
+    let (role, label) = match (process.as_str(), class, name) {
+        ("explorer.exe", "CabinetWClass", "open_share") |
+        ("msedge.exe", "Chrome_WidgetWin_1", "search" | "open_chat") => {
+            if !sg.keys.iter().any(|k| k == "Ctrl+L") || sg.field.is_empty() { return None }
+            let mut keys = options.iter().filter(|o| o.kind == "key" && o.keys == "Ctrl+L");
+            return keys.next().filter(|_| keys.next().is_none());
+        }
+        ("winword.exe", "OpusApp", "browse") | ("excel.exe", "XLMAIN", "browse") => ("button", "Browse"),
+        ("winword.exe", "OpusApp", "new_blank_click") => ("list item", "Blank document"),
+        ("excel.exe", "XLMAIN", "new_blank_click") => ("list item", "Blank workbook"),
+        ("explorer.exe", "CabinetWClass", "go_documents") => ("tree item", "Documents"),
+        _ => return None,
+    };
+    let mut candidates = snap.elements.iter().filter(|e| e.window == index && e.role == role && e.name == label);
+    let e = candidates.next()?;
+    if candidates.next().is_some() || !e.enabled || !e.bounds.is_some_and(|b| b.width > 0 && b.height > 0)
+        || crate::policy::commits(e) || e.hints.iter().any(|h| ACTING_HINTS.iter().any(|a| h.contains(a))) {
+        return None;
+    }
+    let mut hits = options.iter().filter(|o| o.kind == "click" && o.element.as_ref() == Some(e));
+    hits.next().filter(|_| hits.next().is_none())
+}
+
 /// The Decision record a routine choice leaves in the step trace.
 pub(super) fn decision(o: &Opt) -> Decision {
     Decision { choice: o.key.clone(), confidence: 1.0, probabilities: BTreeMap::from([(o.key.clone(), 1.0)]), model: ROUTINE_MODEL.into(), ..Default::default() }
@@ -107,13 +135,19 @@ impl Runner<'_> {
     /// Subgoals of another shape fall back silently; an eligible one logs why it fell back.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn routine(&mut self, task: &Task, name: &str, sg: &Subgoal, snap: &Snapshot, options: &[Opt], step: i64) -> Result<Option<Decision>> {
-        if subgoal_reason(name, sg).is_some() || !matches!(task.template.task.as_str(), "outlook_archive_mail" | "outlook_file_mail" | "outlook_delete_mail")
-            || ["sender_name", "subject"].iter().any(|k| task.values.get(*k).is_none_or(|v| v.trim().is_empty())) {
+        let mail = task.template.app == "outlook";
+        if mail && (subgoal_reason(name, sg).is_some() || !matches!(task.template.task.as_str(), "outlook_archive_mail" | "outlook_file_mail" | "outlook_delete_mail")
+            || ["sender_name", "subject"].iter().any(|k| task.values.get(*k).is_none_or(|v| v.trim().is_empty()))) {
             return Ok(None);
         }
         let mut why = screen_reason(snap, task);
         let mut chosen = None;
-        if why.is_none() {
+        if !mail && why.is_none() {
+            chosen = navigate(name, sg, snap, options).cloned();
+            if chosen.is_none() { return Ok(None) }
+        } else if !mail {
+            return Ok(None);
+        } else if why.is_none() {
             match pick(snap, task, sg, &self.policy, options)? {
                 Ok(o) => chosen = Some(o.clone()),
                 Err(w) => why = Some(w),

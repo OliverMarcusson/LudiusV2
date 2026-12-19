@@ -232,7 +232,19 @@ impl PlanItem {
         if !fullmatch(r"([01]\d|2[0-3]):[0-5]\d", &self.at) {
             bail!("at must be HH:MM");
         }
+        // Office adds the format suffix itself. Keep writes, policy and proof on the same path.
+        let suffix = match self.template.as_str() {
+            "word_short_document" => Some(".docx"),
+            "excel_new_workbook" => Some(".xlsx"),
+            _ => None,
+        };
         for m in [&mut self.params, &mut self.content] {
+            if let (Some(ext), Some(name)) = (suffix, m.get_mut("file_name"))
+                && name.to_ascii_lowercase().ends_with(ext)
+            {
+                name.truncate(name.len() - ext.len());
+                anyhow::ensure!(!name.trim().is_empty() && !name.to_ascii_lowercase().ends_with(ext), "invalid Office file name");
+            }
             for (k, v) in m.iter_mut().filter(|(k, _)| MULTILINE.contains(&k.as_str())) {
                 let _ = k;
                 *v = v.replace("\r\n", "\n").replace('\r', "\n");

@@ -9,6 +9,7 @@ use windows::Win32::System::Threading::{
     GetCurrentProcess, GetCurrentProcessId, OpenProcess, OpenProcessToken, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
     QueryFullProcessImageNameW,
 };
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
 use windows::Win32::UI::WindowsAndMessaging::{EnumWindows, GW_OWNER, GetClassNameW, GetWindow, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId};
 use windows::core::{BOOL, PWSTR};
 
@@ -66,15 +67,22 @@ fn open(pid: u32) -> Option<Handle> {
     unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }.ok().map(Handle)
 }
 
-pub fn process_name(pid: u32) -> String {
-    let Some(p) = open(pid) else { return String::new() };
+pub fn process_info(pid: u32, need_elevated: bool) -> (String, bool) {
+    let Some(p) = open(pid) else { return (String::new(), need_elevated) };
     let mut buf = [0u16; 1024];
     let mut size = buf.len() as u32;
-    if unsafe { QueryFullProcessImageNameW(p.0, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut size) }.is_err() {
-        return String::new();
-    }
-    let path = String::from_utf16_lossy(&buf[..size as usize]);
-    path.rsplit('\\').next().unwrap_or("").to_string()
+    let name = if unsafe { QueryFullProcessImageNameW(p.0, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut size) }.is_ok() {
+        let path = String::from_utf16_lossy(&buf[..size as usize]);
+        path.rsplit('\\').next().unwrap_or("").to_string()
+    } else {
+        String::new()
+    };
+    let elevated = if need_elevated { token_flag(p.0, TokenElevation).unwrap_or(true) } else { false };
+    (name, elevated)
+}
+
+pub fn process_name(pid: u32) -> String {
+    process_info(pid, false).0
 }
 
 fn token_flag(process: HANDLE, class: windows::Win32::Security::TOKEN_INFORMATION_CLASS) -> Option<bool> {
@@ -86,9 +94,20 @@ fn token_flag(process: HANDLE, class: windows::Win32::Security::TOKEN_INFORMATIO
     Some(v != 0)
 }
 
-/// Unknown counts as elevated: a process we cannot query is one we cannot read.
-pub fn elevated(pid: u32) -> bool {
-    open(pid).and_then(|p| token_flag(p.0, TokenElevation)).unwrap_or(true)
+/// Aligns 32-bit `LASTINPUTINFO.dwTime` to 64-bit `GetTickCount64()`.
+/// If `dw_time` appears slightly ahead of `now` (sampling race), treats input as happening at `now`.
+pub(crate) fn align_input_tick(now: u64, dw_time: u32) -> u64 {
+    let age = (now as u32).wrapping_sub(dw_time) as u64;
+    if age > (u32::MAX as u64) / 2 { now } else { now.saturating_sub(age) }
+}
+
+/// Tick count of the last keyboard/mouse input in this session, or `None` if unavailable.
+pub fn last_input_tick(now: u64) -> Option<u64> {
+    let mut info = LASTINPUTINFO { cbSize: size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };
+    if !unsafe { GetLastInputInfo(&mut info) }.as_bool() {
+        return None;
+    }
+    Some(align_input_tick(now, info.dwTime))
 }
 
 pub fn self_ui_access() -> bool {

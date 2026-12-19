@@ -24,10 +24,10 @@ const PROPS: &[UIA_PROPERTY_ID] = &[
     UIA_IsEnabledPropertyId, UIA_HasKeyboardFocusPropertyId, UIA_IsKeyboardFocusablePropertyId, UIA_IsPasswordPropertyId,
     UIA_LabeledByPropertyId, UIA_ValueValuePropertyId, UIA_ValueIsReadOnlyPropertyId, UIA_ToggleToggleStatePropertyId,
     UIA_SelectionItemIsSelectedPropertyId, UIA_RangeValueValuePropertyId, UIA_ExpandCollapseExpandCollapseStatePropertyId,
-    UIA_ScrollVerticallyScrollablePropertyId, UIA_ScrollVerticalScrollPercentPropertyId, UIA_GridRowCountPropertyId,
+    UIA_ScrollVerticallyScrollablePropertyId, UIA_ScrollVerticalScrollPercentPropertyId,
     UIA_IsInvokePatternAvailablePropertyId, UIA_IsValuePatternAvailablePropertyId, UIA_IsTogglePatternAvailablePropertyId,
     UIA_IsSelectionItemPatternAvailablePropertyId, UIA_IsExpandCollapsePatternAvailablePropertyId,
-    UIA_IsScrollPatternAvailablePropertyId, UIA_IsRangeValuePatternAvailablePropertyId, UIA_IsTextPatternAvailablePropertyId,
+    UIA_IsScrollPatternAvailablePropertyId, UIA_IsRangeValuePatternAvailablePropertyId,
     UIA_LegacyIAccessibleNamePropertyId, UIA_LegacyIAccessibleStatePropertyId, UIA_LegacyIAccessibleDefaultActionPropertyId,
     UIA_LegacyIAccessibleValuePropertyId,
 ];
@@ -117,79 +117,88 @@ fn style(h: HWND, index: WINDOW_LONG_PTR_INDEX) -> i64 {
 }
 
 const SHELL: &[&str] = &["Shell_TrayWnd", "NotifyIconOverflowWindow", "Windows.UI.Core.CoreWindow", "TopLevelWindowForOverflowXamlIsland", "Progman", "WorkerW"];
+const NOT_APPS: &[&str] = &["Shell_TrayWnd", "Progman", "WorkerW", "Windows.UI.Core.CoreWindow", "Shell_SecondaryTrayWnd", "NotifyIconOverflowWindow"];
 
-/// Foreground window, its owned windows, its popups (menus, overlapping popups above it) and the shell.
-fn collect_windows() -> Vec<(HWND, Kind)> {
+struct WinEntry {
+    hwnd: HWND,
+    kind: Kind,
+    class_name: Option<String>,
+    title: Option<String>,
+}
+
+/// Single-pass top-level window enumeration producing both `apps` (taskbar view) and the
+/// observed windows (foreground, its owned windows, its popups, and the shell).
+fn enumerate_windows() -> (Vec<WinEntry>, Vec<WinEntry>) {
     let forced = FOREGROUND.load(Ordering::Relaxed);
     let fg = if forced != 0 { HWND(forced as *mut _) } else { unsafe { GetForegroundWindow() } };
     let fg_pid = native::pid(fg);
     let fg_rect = native::rect(fg);
     let fg_class = native::class_name(fg);
-    let (mut owned, mut popups, mut shell) = (vec![], vec![], vec![]);
+    let (mut apps, mut owned, mut popups, mut shell) = (vec![], vec![], vec![], vec![]);
     let mut below = false;
     native::enum_windows(|h| {
-        if h == fg {
+        let is_fg = h == fg;
+        if is_fg {
             below = true;
-            return true;
         }
         if !unsafe { IsWindowVisible(h) }.as_bool() || native::cloaked(h) {
             return true;
         }
         let cls = native::class_name(h);
-        if cls == "MSO_BORDEREFFECT_WINDOW_CLASS" {
+        let own = native::owner(h);
+        if own.is_invalid()
+            && style(h, GWL_EXSTYLE) & WS_EX_TOOLWINDOW.0 as i64 == 0
+            && !NOT_APPS.contains(&cls.as_str())
+        {
+            let title = native::title(h);
+            if !title.is_empty() {
+                apps.push(WinEntry { hwnd: h, kind: Kind::Unspecified, class_name: Some(cls.clone()), title: Some(title) });
+            }
+        }
+        if is_fg || cls == "MSO_BORDEREFFECT_WINDOW_CLASS" {
             return true;
         }
-        let mut o = native::owner(h);
+        let mut o = own;
         while !o.is_invalid() {
             if o == fg {
-                owned.push((h, Kind::Owned));
+                owned.push(WinEntry { hwnd: h, kind: Kind::Owned, class_name: Some(cls), title: None });
                 return true;
             }
             o = native::owner(o);
         }
-        let pid = native::pid(h);
-        let popup = style(h, GWL_STYLE) & WS_POPUP.0 as i64 != 0;
         if SHELL.contains(&cls.as_str()) {
             let desktop = cls == "Progman" || cls == "WorkerW";
             if !desktop || ["Shell_TrayWnd", "Progman", "WorkerW"].contains(&fg_class.as_str()) || fg.is_invalid() {
-                shell.push((h, Kind::Shell));
+                shell.push(WinEntry { hwnd: h, kind: Kind::Shell, class_name: Some(cls), title: None });
             }
-        } else if cls == "#32768" || (!below && pid == fg_pid && !fg.is_invalid() && popup && overlaps(h, fg_rect)) {
-            popups.push((h, Kind::Popup));
+        } else {
+            let pid = native::pid(h);
+            let popup = style(h, GWL_STYLE) & WS_POPUP.0 as i64 != 0;
+            if cls == "#32768" || (!below && pid == fg_pid && !fg.is_invalid() && popup && overlaps(h, fg_rect)) {
+                popups.push(WinEntry { hwnd: h, kind: Kind::Popup, class_name: Some(cls), title: None });
+            }
         }
         true
     });
     let mut all = vec![];
     if !fg.is_invalid() {
-        all.push((fg, Kind::Foreground));
+        all.push(WinEntry { hwnd: fg, kind: Kind::Foreground, class_name: Some(fg_class), title: None });
     }
     all.extend(owned);
     all.extend(popups);
-    all.extend(shell);
-    all
-}
-
-/// Top-level application windows (the taskbar's view).
-fn app_windows() -> Vec<HWND> {
-    const NOT_APPS: &[&str] = &["Shell_TrayWnd", "Progman", "WorkerW", "Windows.UI.Core.CoreWindow", "Shell_SecondaryTrayWnd", "NotifyIconOverflowWindow"];
-    let mut list = vec![];
-    native::enum_windows(|h| {
-        let visible = unsafe { IsWindowVisible(h) }.as_bool() && !native::cloaked(h) && native::owner(h).is_invalid();
-        if visible
-            && style(h, GWL_EXSTYLE) & WS_EX_TOOLWINDOW.0 as i64 == 0
-            && !native::title(h).is_empty()
-            && !NOT_APPS.contains(&native::class_name(h).as_str())
-        {
-            list.push(h);
-        }
-        true
-    });
-    list
+    // A forced test foreground isolates the fixture from the host taskbar clock and notifications.
+    if !cfg!(test) || forced == 0 {
+        all.extend(shell);
+    }
+    (apps, all)
 }
 
 pub struct Snapshotter {
     uia: IUIAutomation2,
-    cache: IUIAutomationCacheRequest,
+    root_cache: IUIAutomationCacheRequest,
+    child_cache: IUIAutomationCacheRequest,
+    wait_cursor: *mut std::ffi::c_void,
+    appstarting_cursor: *mut std::ffi::c_void,
     ui_access: bool,
     ids: HashMap<String, u32>,
     next_id: u32,
@@ -216,18 +225,36 @@ fn transient_gone(e: &windows::core::Error) -> bool {
 
 impl Snapshotter {
     pub fn new(uia: IUIAutomation2, ui_access: bool) -> windows::core::Result<Snapshotter> {
-        let cache = unsafe { uia.CreateCacheRequest() }?;
-        unsafe {
-            for p in PROPS {
-                cache.AddProperty(*p)?;
+        let make_cache = |scope: TreeScope| -> windows::core::Result<IUIAutomationCacheRequest> {
+            let cache = unsafe { uia.CreateCacheRequest() }?;
+            unsafe {
+                for p in PROPS {
+                    cache.AddProperty(*p)?;
+                }
+                cache.SetTreeScope(scope)?;
+                let onscreen = uia.CreatePropertyCondition(UIA_IsOffscreenPropertyId, &VARIANT::from(false))?;
+                cache.SetTreeFilter(&uia.CreateAndCondition(&uia.ControlViewCondition()?, &onscreen)?)?;
             }
-            // Cache one level at a time. Outlook's left navigation provider can return a malformed
-            // whole-subtree response; shallow requests also let us bound the walk between calls.
-            cache.SetTreeScope(TreeScope(TreeScope_Element.0 | TreeScope_Children.0))?;
-            let onscreen = uia.CreatePropertyCondition(UIA_IsOffscreenPropertyId, &VARIANT::from(false))?;
-            cache.SetTreeFilter(&uia.CreateAndCondition(&uia.ControlViewCondition()?, &onscreen)?)?;
-        }
-        Ok(Snapshotter { uia, cache, ui_access, ids: HashMap::new(), next_id: 1, seq: 0 })
+            Ok(cache)
+        };
+        // Cache one level at a time. Outlook's left navigation provider can return a malformed
+        // whole-subtree response; shallow requests also let us bound the walk between calls.
+        // `root_cache` caches the window root and its immediate children; `child_cache` caches
+        // only immediate children when descending so each node's properties are fetched once.
+        let root_cache = make_cache(TreeScope(TreeScope_Element.0 | TreeScope_Children.0))?;
+        let child_cache = make_cache(TreeScope_Children)?;
+        let load_cursor = |id| unsafe { LoadCursorW(None, id) }.map(|c| c.0).unwrap_or(std::ptr::null_mut());
+        Ok(Snapshotter {
+            uia,
+            root_cache,
+            child_cache,
+            wait_cursor: load_cursor(IDC_WAIT),
+            appstarting_cursor: load_cursor(IDC_APPSTARTING),
+            ui_access,
+            ids: HashMap::new(),
+            next_id: 1,
+            seq: 0,
+        })
     }
 
     pub fn take(&mut self) -> Snapshot {
@@ -248,20 +275,23 @@ impl Snapshotter {
         if unsafe { GetCursorInfo(&mut ci) }.is_ok() {
             let POINT { x, y } = ci.ptScreenPos;
             (snap.cursor_x, snap.cursor_y) = (x, y);
-            let cursor = |id| unsafe { LoadCursorW(None, id) }.map(|c| c.0).unwrap_or(std::ptr::null_mut());
-            snap.busy_cursor = ci.hCursor.0 == cursor(IDC_WAIT) || ci.hCursor.0 == cursor(IDC_APPSTARTING);
+            snap.busy_cursor = ci.hCursor.0 == self.wait_cursor || ci.hCursor.0 == self.appstarting_cursor;
         }
         if locked {
             return snap;
         }
 
-        for h in app_windows() {
-            snap.apps.push(self.describe_window(h, Kind::Unspecified));
+        let (apps, windows) = enumerate_windows();
+        let mut pid_cache: HashMap<u32, (String, bool)> = HashMap::new();
+        for entry in apps {
+            snap.apps.push(self.describe_window(&entry, &mut pid_cache));
         }
         let mut raws: Vec<Raw> = vec![];
         let mut keys = HashSet::new();
-        for (hwnd, kind) in collect_windows() {
-            let mut w = self.describe_window(hwnd, kind);
+        for entry in windows {
+            let hwnd = entry.hwnd;
+            let kind = entry.kind;
+            let mut w = self.describe_window(&entry, &mut pid_cache);
             let index = snap.windows.len() as u32;
             if !w.unresponsive && !w.elevated_unreadable {
                 watchdog::step(&format!("read {} ({}) {kind:?}", w.class_name, w.process_name));
@@ -294,25 +324,29 @@ impl Snapshotter {
         snap
     }
 
-    fn describe_window(&self, h: HWND, kind: Kind) -> Window {
+    fn describe_window(&self, entry: &WinEntry, pid_cache: &mut HashMap<u32, (String, bool)>) -> Window {
+        let h = entry.hwnd;
+        let kind = entry.kind;
         let pid = native::pid(h);
+        let need_elevated = !self.ui_access;
+        let (process_name, elevated) = pid_cache
+            .entry(pid)
+            .or_insert_with(|| native::process_info(pid, need_elevated));
         let mut w = Window {
             handle: h.0 as i64,
-            title: native::title(h),
-            class_name: native::class_name(h),
-            process_name: native::process_name(pid),
+            title: entry.title.clone().unwrap_or_else(|| native::title(h)),
+            class_name: entry.class_name.clone().unwrap_or_else(|| native::class_name(h)),
+            process_name: process_name.clone(),
             pid,
             bounds: Some(native::rect(h).proto()),
             unresponsive: unsafe { IsHungAppWindow(h) }.as_bool(),
+            elevated_unreadable: *elevated,
             ..Default::default()
         };
         w.set_kind(kind);
         if kind == Kind::Owned {
             let o = native::owner(h);
             w.modal = !o.is_invalid() && !unsafe { IsWindowEnabled(o) }.as_bool();
-        }
-        if !self.ui_access && native::elevated(pid) {
-            w.elevated_unreadable = true;
         }
         w
     }
@@ -328,12 +362,21 @@ impl Snapshotter {
             let mut stage = "ElementFromHandle";
             let r = unsafe { self.uia.ElementFromHandle(h) }.and_then(|e| {
                 stage = "BuildUpdatedCache";
-                unsafe { e.BuildUpdatedCache(&self.cache) }
+                unsafe { e.BuildUpdatedCache(&self.root_cache) }
             }).and_then(|root| {
                 stage = "walk";
                 let framework = s(&root, UIA_FrameworkIdPropertyId);
                 let clip = R { x: cx.w.bounds.unwrap_or_default().x, ..rect_of(cx.w) };
-                self.walk(&root, "", clip, false, None, &mut cx).map(|()| framework)
+                let children = match kids(&root) {
+                    Ok(v) => v,
+                    Err(err) if transient_gone(&err) => {
+                        cx.incomplete = true;
+                        cx.skipped_gone += 1;
+                        return Ok(framework);
+                    }
+                    Err(err) => return Err(err),
+                };
+                self.walk_children(&children, 0, "", clip, false, None, &mut cx).map(|()| framework)
             });
             let (found, sparse, new_keys, incomplete, budget_hit, skipped_gone) =
                 (cx.found, cx.sparse_document, cx.keys, cx.incomplete, cx.budget_hit, cx.skipped_gone);
@@ -367,21 +410,13 @@ impl Snapshotter {
         }
     }
 
-    fn walk(&mut self, e: &El, path: &str, clip: R, in_list: bool, content: Option<R>, cx: &mut Ctx) -> windows::core::Result<()> {
-        if path.matches('/').count() >= 64 {
+    #[allow(clippy::too_many_arguments)]
+    fn walk_children(&mut self, children: &[El], depth: usize, path: &str, clip: R, in_list: bool, content: Option<R>, cx: &mut Ctx) -> windows::core::Result<()> {
+        if depth >= 64 {
             cx.incomplete = true;
             return Ok(());
         }
         let mut last_text = String::new();
-        let children = match kids(e) {
-            Ok(v) => v,
-            Err(err) if transient_gone(&err) => {
-                cx.incomplete = true;
-                cx.skipped_gone += 1;
-                return Ok(());
-            }
-            Err(err) => return Err(err),
-        };
         for (sibling, child) in children.iter().enumerate() {
             if cx.nodes >= 4000 || cx.started.elapsed() >= Duration::from_secs(5) {
                 cx.incomplete = true;
@@ -389,23 +424,35 @@ impl Snapshotter {
                 return Ok(());
             }
             cx.nodes += 1;
-            let cached = match unsafe { child.BuildUpdatedCache(&self.cache) } {
-                Ok(v) => v,
-                Err(err) if transient_gone(&err) => {
-                    cx.incomplete = true;
-                    cx.skipped_gone += 1;
-                    continue;
+            // `child` already has all PROPS cached from its parent's BuildUpdatedCache.
+            let role = role(child);
+            // Providers can expose children even under apparent leaf controls.
+            let grandkids = {
+                let holder = match unsafe { child.BuildUpdatedCache(&self.child_cache) } {
+                    Ok(v) => v,
+                    Err(err) if transient_gone(&err) => {
+                        cx.incomplete = true;
+                        cx.skipped_gone += 1;
+                        continue;
+                    }
+                    Err(err) => return Err(err),
+                };
+                match kids(&holder) {
+                    Ok(v) => v,
+                    Err(err) if transient_gone(&err) => {
+                        cx.incomplete = true;
+                        cx.skipped_gone += 1;
+                        continue;
+                    }
+                    Err(err) => return Err(err),
                 }
-                Err(err) => return Err(err),
             };
-            let c = &cached;
-            let role = role(c);
             let row = in_list || (content.is_some() && role != "header");
             let row_clip = match content {
                 Some(v) if role != "header" => v,
                 _ => clip,
             };
-            let raw = match self.describe(c, &role, path, row_clip, row, &last_text, sibling, cx) {
+            let raw = match self.describe(child, &role, &grandkids, path, row_clip, row, &last_text, sibling, cx) {
                 Ok(v) => v,
                 Err(err) if transient_gone(&err) => {
                     cx.incomplete = true;
@@ -415,9 +462,9 @@ impl Snapshotter {
                 Err(err) => return Err(err),
             };
             let mut child_clip = row_clip;
-            if role == "document" && s(c, UIA_FrameworkIdPropertyId) == "Chrome" {
+            if role == "document" && raw.e.framework_id == "Chrome" {
                 child_clip = rect(raw.e.bounds);
-                if kids(c).map(|k| k.is_empty()).unwrap_or(false) {
+                if grandkids.is_empty() {
                     cx.sparse_document = true;
                 }
             }
@@ -430,7 +477,9 @@ impl Snapshotter {
             if rect(raw.e.bounds).w > 0 || raw.e.focused {
                 cx.found.push(raw);
             }
-            if let Err(err) = self.walk(c, &child_path, child_clip, row, raw_content, cx) {
+            if !grandkids.is_empty()
+                && let Err(err) = self.walk_children(&grandkids, depth + 1, &child_path, child_clip, row, raw_content, cx)
+            {
                 if transient_gone(&err) {
                     cx.incomplete = true;
                     cx.skipped_gone += 1;
@@ -456,7 +505,7 @@ impl Snapshotter {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn describe(&mut self, c: &El, role: &str, path: &str, clip: R, in_list: bool, last_text: &str, sibling: usize, cx: &mut Ctx) -> windows::core::Result<Raw> {
+    fn describe(&mut self, c: &El, role: &str, grandkids: &[El], path: &str, clip: R, in_list: bool, last_text: &str, sibling: usize, cx: &mut Ctx) -> windows::core::Result<Raw> {
         let mut e = Element {
             role: role.to_string(),
             automation_id: s(c, UIA_AutomationIdPropertyId),
@@ -481,25 +530,25 @@ impl Snapshotter {
                 e.actions.push("value".into());
             }
         }
-        for (p, a) in [
-            (UIA_IsTogglePatternAvailablePropertyId, "toggle"),
-            (UIA_IsSelectionItemPatternAvailablePropertyId, "select"),
-            (UIA_IsExpandCollapsePatternAvailablePropertyId, "expand"),
-            (UIA_IsScrollPatternAvailablePropertyId, "scroll"),
-        ] {
-            if b(c, p) {
+        let has_toggle = b(c, UIA_IsTogglePatternAvailablePropertyId);
+        let has_select = b(c, UIA_IsSelectionItemPatternAvailablePropertyId);
+        let has_expand = b(c, UIA_IsExpandCollapsePatternAvailablePropertyId);
+        let has_scroll = b(c, UIA_IsScrollPatternAvailablePropertyId);
+        for (present, a) in [(has_toggle, "toggle"), (has_select, "select"), (has_expand, "expand"), (has_scroll, "scroll")] {
+            if present {
                 e.actions.push(a.into());
             }
         }
-        e.value = value_of(c, &e);
-        e.selected = b(c, UIA_SelectionItemIsSelectedPropertyId);
-        e.expanded = matches!(i(c, UIA_ExpandCollapseExpandCollapseStatePropertyId), 1 | 2);
+        e.value = value_of(c, &e, has_toggle, has_expand);
+        e.selected = has_select && b(c, UIA_SelectionItemIsSelectedPropertyId);
+        e.expanded = has_expand && matches!(i(c, UIA_ExpandCollapseExpandCollapseStatePropertyId), 1 | 2);
         (e.key, e.id) = self.key(format!("{role}|{}|{}|{path}", e.automation_id, e.name), sibling, &mut cx.keys);
 
         let mut content = None;
         let mut rows_shown = 0;
-        if LISTS.contains(&role) {
-            let list: Vec<(String, R)> = kids(c)?.iter().map(|k| (self::role(k), bounds(k))).collect();
+        let is_list = LISTS.contains(&role);
+        if is_list {
+            let list: Vec<(String, R)> = grandkids.iter().map(|k| (self::role(k), bounds(k))).collect();
             content = content_viewport(rect(e.bounds), &list);
             if let Some(v) = content {
                 rows_shown = visible_rows(&list, v);
@@ -509,7 +558,7 @@ impl Snapshotter {
         if i(c, UIA_LegacyIAccessibleStatePropertyId) & 0x100 != 0 {
             e.hints.push("Enter triggers this".into());
         }
-        if LISTS.contains(&role)
+        if is_list
             && b(c, UIA_ScrollVerticallyScrollablePropertyId)
             && let Some(pct) = f(c, UIA_ScrollVerticalScrollPercentPropertyId)
             && pct < 99.5
@@ -708,7 +757,7 @@ fn name_of(c: &El, role: &str, last_text: &str) -> String {
     trim(&s(c, UIA_HelpTextPropertyId), 200)
 }
 
-fn value_of(c: &El, e: &Element) -> String {
+fn value_of(c: &El, e: &Element, has_toggle: bool, has_expand: bool) -> String {
     let v = s(c, UIA_ValueValuePropertyId);
     if e.password {
         return if !v.is_empty() || !s(c, UIA_LegacyIAccessibleValuePropertyId).is_empty() { "filled" } else { "empty" }.into();
@@ -716,7 +765,7 @@ fn value_of(c: &El, e: &Element) -> String {
     if !v.is_empty() {
         return trim(&v, MAX_VALUE);
     }
-    if b(c, UIA_IsTogglePatternAvailablePropertyId) {
+    if has_toggle {
         return match i(c, UIA_ToggleToggleStatePropertyId) {
             0 => "off",
             1 => "on",
@@ -729,7 +778,7 @@ fn value_of(c: &El, e: &Element) -> String {
     {
         return short_number(d);
     }
-    if b(c, UIA_IsExpandCollapsePatternAvailablePropertyId) {
+    if has_expand {
         return if matches!(i(c, UIA_ExpandCollapseExpandCollapseStatePropertyId), 1 | 2) { "expanded" } else { "collapsed" }.into();
     }
     String::new()
@@ -738,4 +787,34 @@ fn value_of(c: &El, e: &Element) -> String {
 #[allow(dead_code)]
 fn bstr(b: &BSTR) -> String {
     b.to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx};
+
+    #[test]
+    fn unqueryable_pid_counts_as_elevated_for_honesty() {
+        let (name, elevated) = native::process_info(u32::MAX, true);
+        assert!(name.is_empty());
+        assert!(elevated, "unknown process must count as elevated when uiAccess is false");
+        let (_, elevated_with_uiaccess) = native::process_info(u32::MAX, false);
+        assert!(!elevated_with_uiaccess);
+    }
+
+    #[test]
+    fn invalid_hwnd_is_reported_incomplete_with_read_error() {
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        }
+        let uia: IUIAutomation2 = unsafe { CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER) }.unwrap();
+        let mut snapper = Snapshotter::new(uia, true).unwrap();
+        let mut w = Window::default();
+        let mut keys = HashSet::new();
+        let found = snapper.read_window(HWND(0xDEAD as *mut _), &mut w, 0, &mut keys);
+        assert!(found.is_empty());
+        assert!(w.incomplete, "unreadable window must be marked incomplete, never empty");
+        assert!(!w.read_error.is_empty(), "unreadable window must record read_error");
+    }
 }

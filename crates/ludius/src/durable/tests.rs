@@ -1,6 +1,28 @@
 use super::*;
 use crate::nightly::worker::is_final;
 
+#[test]
+fn incoming_checks_are_bounded_between_work_slots() {
+    assert!(incoming_checkpoint(true, 5, 2, "work", 1800.0));
+    assert!(!incoming_checkpoint(false, 0, 2, "work", 1800.0));
+    assert!(!incoming_checkpoint(true, 6, 2, "work", 1800.0));
+    assert!(!incoming_checkpoint(true, 0, 1, "work", 1800.0));
+    assert!(!incoming_checkpoint(true, 0, 2, BREAK, 1800.0));
+    assert!(!incoming_checkpoint(true, 0, 2, "work", 1799.0));
+}
+
+#[test]
+fn schedules_distinguish_legacy_defaults_and_explicit_modes() {
+    let mut json = serde_json::json!({"persona":"aberg", "tz":"Europe/Stockholm"});
+    let legacy: ScheduledInput = serde_json::from_value(json.clone()).unwrap();
+    assert_eq!(legacy.continuous, None);
+    for mode in [true, false] {
+        json["continuous"] = mode.into();
+        let input: ScheduledInput = serde_json::from_value(json.clone()).unwrap();
+        assert_eq!(input.continuous, Some(mode));
+    }
+}
+
 fn input(date: &str) -> DayInput {
     let plan: DayPlan = serde_json::from_value(serde_json::json!({"persona": "aberg", "date": date, "items": []})).unwrap();
     DayInput { plan, clock: Clock::Realtime, utc_offset_s: 3600, heartbeat_s: 300, retry_s: 30, canary: false, continuous: false }

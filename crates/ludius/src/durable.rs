@@ -70,6 +70,8 @@ pub struct ScheduledInput {
     pub canary: bool,
     #[serde(default)]
     pub day_offset: i64,
+    #[serde(default)]
+    pub continuous: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -143,7 +145,7 @@ pub fn load_day(runs: &Path, persona: &str, fire: &Fire) -> Result<DayInput> {
     let at = fire.occurrence.with_timezone(&tz) + chrono::Duration::days(fire.schedule.day_offset);
     let plan = scheduled_plan(runs, persona, &at.format("%Y-%m-%d").to_string())?;
     use chrono::Offset as _;
-    Ok(DayInput { plan, clock: fire.schedule.clock, utc_offset_s: at.offset().fix().local_minus_utc() as i64, heartbeat_s: 300, retry_s: 30, canary: fire.schedule.canary, continuous: crate::agenda::enabled().map_err(|e| Final(e.to_string()))? })
+    Ok(DayInput { plan, clock: fire.schedule.clock, utc_offset_s: at.offset().fix().local_minus_utc() as i64, heartbeat_s: 300, retry_s: 30, canary: fire.schedule.canary, continuous: match fire.schedule.continuous { Some(mode) => mode, None => crate::agenda::enabled().map_err(|e| Final(e.to_string()))? } })
 }
 
 /// The scheduled firing time (scheduled.occurrence_time), never the start time: a late start plays the same day.
@@ -256,6 +258,10 @@ impl PersonaDay {
     }
 }
 
+fn incoming_checkpoint(watch: bool, checks: usize, slot_number: usize, template: &str, wait: f64) -> bool {
+    watch && checks < 6 && slot_number > 1 && template != BREAK && wait >= 1800.0
+}
+
 async fn play(ctx: &mut WorkflowContext<PersonaDay>, inp: &DayInput, done: &mut Vec<Done>) -> WorkflowResult<()> {
     let plan = &inp.plan;
     let day = NaiveDate::parse_from_str(&plan.date, "%Y-%m-%d").map_err(|e| final_failure(&format!("plan date: {e}")))?;
@@ -272,6 +278,8 @@ async fn play(ctx: &mut WorkflowContext<PersonaDay>, inp: &DayInput, done: &mut 
     // continuous personas revise what is left before a regular slot; the revision is an activity result, so a
     // replay plays the same queue. `effective` holds every item the day may report (moved and inserted ones too).
     let mut queue = slots(&todo);
+    let watch = inp.continuous && inp.clock == Clock::Realtime && ctx.patched("incoming-between-slots-v1");
+    let mut checks = 0;
     let mut effective = plan.clone();
     let (mut revisions, mut fresh, mut n) = (0, false, 0);
     while n < queue.len() {
@@ -296,8 +304,23 @@ async fn play(ctx: &mut WorkflowContext<PersonaDay>, inp: &DayInput, done: &mut 
             let due = day.and_time(NaiveTime::parse_from_str(&item.at, "%H:%M").unwrap_or_default()) - chrono::Duration::seconds(inp.utc_offset_s);
             let now: DateTime<Utc> = ctx.workflow_time().map(DateTime::from).unwrap_or_default();
             let wait = (due.and_utc() - now).num_milliseconds() as f64 / 1000.0 + ctx.random::<f64>() * 120.0;
-            if wait > 0.0 {
-                ctx.timer(Duration::from_secs_f64(wait)).await;
+            // One checkpoint in a long gap, after the previous task and all its interrupts.
+            // Keep the original deadline even if processing incoming work takes several minutes.
+            let mut left = wait;
+            if incoming_checkpoint(watch, checks, n, &item.template, wait) {
+                ctx.timer(Duration::from_secs_f64(wait / 2.0)).await;
+                let at: DateTime<Utc> = ctx.workflow_time().map(DateTime::from).unwrap_or(now);
+                let local = at.naive_utc() + chrono::Duration::seconds(inp.utc_offset_s);
+                if local.date() == day && local < due + chrono::Duration::seconds(inp.utc_offset_s) {
+                    let once = RetryPolicy::builder().maximum_attempts(1).build();
+                    ctx.execute_activity(A::check_incoming, (plan.date.clone(), local.format("%H:%M").to_string()), opts(ITEM_TIMEOUT, &once, beat)).await?;
+                    checks += 1;
+                }
+                let after: DateTime<Utc> = ctx.workflow_time().map(DateTime::from).unwrap_or(at);
+                left -= (after - now).num_milliseconds() as f64 / 1000.0;
+            }
+            if left > 0.0 {
+                ctx.timer(Duration::from_secs_f64(left)).await;
             }
         }
         let s = SlotInput { date: plan.date.clone(), item: item.clone(), interrupts: interrupts.clone(), jump_at: None };

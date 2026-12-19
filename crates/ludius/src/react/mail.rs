@@ -60,7 +60,10 @@ impl Reactor<'_> {
         let boss = world.boss(&me);
         let root = crate::requests::root();
         let request = |m: &mail::Message| !matches!(crate::requests::find(&m.msgid, &root), Ok(None));
-        let since = chrono::NaiveDate::parse_from_str(day, "%Y-%m-%d")?.and_hms_opt(0, 0, 0).unwrap_or_default().and_utc().timestamp_millis();
+        let midnight = chrono::NaiveDate::parse_from_str(day, "%Y-%m-%d")?.and_hms_opt(0, 0, 0).unwrap_or_default().and_utc().timestamp_millis();
+        let since = self.records()?.into_iter().find(|r| r.get("event").and_then(Value::as_str) == Some("day_start")
+            && r.get("clock").and_then(Value::as_str) == Some("compressed"))
+            .and_then(|r| r.get("host_ms").and_then(Value::as_i64)).unwrap_or(midnight);
         let (senders, tries) = self.mail_counts()?;
         let domain = format!("@{}", mail::domain());
         let mut subjects = HashMap::new();

@@ -184,6 +184,7 @@ export interface RunStartOptions {
   social: number
   assist: boolean
   visual: boolean
+  adaptive: boolean
   escalate: boolean
   decisionCap?: number | null
   llmCap?: number | null
@@ -212,6 +213,7 @@ export interface RunControl {
     social?: number
     assist?: boolean
     visual?: boolean
+    adaptive?: boolean
     escalate?: boolean
     decisionCap?: number | null
     llmCap?: number | null

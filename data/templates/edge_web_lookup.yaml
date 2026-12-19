@@ -23,8 +23,8 @@ subgoals:
     launch: true
     done: {foreground: {process: msedge.exe}}
   search:
-    goal: "Search the web for: {search_query}"
-    text: search_query
+    goal: "Open the supplied intranet URL in the address bar to search the web for: {search_query}"
+    text: intranet_search
     keys: [Ctrl+L, Enter]
     replace: true
     field: "^Address and search bar$"

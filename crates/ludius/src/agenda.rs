@@ -129,7 +129,58 @@ pub fn ties(n: &Narrative, user: &str, sent: &[String], policy: &Policy) -> BTre
     out
 }
 
-/// What the persona knows before the slot at `now`.
+/// Recent communication preferences and open questions reconstructed from the day logs.
+#[derive(Default)]
+pub struct Contacts {
+    sent: Vec<String>,
+    channel: BTreeMap<String, String>,
+    questions: BTreeMap<String, (String, String, i64)>,
+    handled: BTreeSet<String>,
+}
+
+impl Contacts {
+    fn observe(&mut self, r: &Value, age: i64, policy: &Policy) {
+        if r["event"] == EVENT {
+            for change in r["changes"].as_array().into_iter().flatten() {
+                if change["initiative"] == true && let Some(reason) = change["why"].as_str() {
+                    self.handled.insert(reason.to_string());
+                }
+            }
+            for id in r["answered"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+                self.handled.insert(id.to_string());
+            }
+            return;
+        }
+        if !matches!(r["event"].as_str(), Some("item_end" | "reaction_end")) || r["status"] != "done" { return }
+        let params = &r["params"];
+        let Some(to) = params["to"].as_str() else { return };
+        let user = account(to);
+        let subject = params["subject"].as_str().unwrap_or_default();
+        let body = params["body"].as_str().or_else(|| params["message"].as_str()).unwrap_or_default();
+        if policy.mail_reserved(to, subject, body) { return }
+        let channel = match r["template"].as_str() {
+            Some("chat_direct_message") => "chat.dm",
+            Some("outlook_send_mail") => "mail.send",
+            _ => return,
+        };
+        self.sent.push(user.clone());
+        self.channel.insert(user.clone(), channel.into());
+        // A later contact supersedes an older question to the same person.
+        self.questions.remove(&user);
+        if channel == "mail.send" && !subject.is_empty() && body.contains('?')
+            && !r["context"].as_str().is_some_and(|s| s.starts_with("On their own initiative: briefly check whether")) {
+            let key = format!("follow-up to {user} about {subject}");
+            self.questions.insert(user, (key, subject.into(), age));
+        }
+    }
+
+    fn answered(&self, inbox: &[Message]) -> Vec<String> {
+        self.questions.iter().filter(|(u, (_, subject, _))| inbox.iter().any(|m| {
+            m.sender.eq_ignore_ascii_case(&format!("{u}@{}", crate::mail::domain())) && m.subject.eq_ignore_ascii_case(subject)
+        })).map(|(_, (key, _, _))| key.clone()).collect()
+    }
+}
+
 pub struct Situation<'a> {
     pub persona: &'a Persona,
     pub date: NaiveDate,
@@ -137,6 +188,7 @@ pub struct Situation<'a> {
     pub now: String,
     /// None: the journal is unreadable, so no commitment drives a change.
     pub journal: Option<&'a persona::State>,
+    pub contacts: Option<&'a Contacts>,
     pub ties: &'a BTreeMap<String, f64>,
     pub boss: Option<String>,
     /// None: unknown (no reprioritising by mail).
@@ -390,7 +442,8 @@ pub fn revise(s: &Situation, remaining: &[PlanItem], write: Option<&Write>) -> R
         let mut intents: Vec<(String, String, String)> = vec![];
         if let (Some(j), Some(boss)) = (s.journal, &s.boss) {
             let nowt = persona::time(&now_t)?;
-            if let Some(c) = j.attention(&now_t)?.into_iter().find(|c| !planned.contains(c.request.as_str()) && (c.overdue(nowt) || c.priority >= Priority::High)) {
+            if let Some(c) = j.attention(&now_t)?.into_iter().find(|c| !planned.contains(c.request.as_str())
+                && !s.contacts.is_some_and(|h| h.handled.contains(&format!("self-initiated about request {}", c.request))) && (c.overdue(nowt) || c.priority >= Priority::High)) {
                 let purpose = format!(
                     "tell your manager briefly where the work they asked for ({:?}) stands and when they can expect it; do not claim it is done{}",
                     c.subject,
@@ -400,14 +453,27 @@ pub fn revise(s: &Situation, remaining: &[PlanItem], write: Option<&Write>) -> R
             }
         }
         let idle = d.next_work().is_none_or(|n| n - now >= IDLE);
+        if idle && s.inbox.is_some() && let Some(c) = s.contacts {
+            for (u, (key, subject, age)) in &c.questions {
+                if *age < 2 { continue }
+                if !s.ties.contains_key(u) || c.handled.contains(key) || d.items.iter().any(|(it, _)| it.value("to").is_some_and(|v| account(v) == *u)) { continue }
+                intents.push((u.clone(), format!("briefly check whether they have an update about {subject:?}. Do not assume they failed to reply, repeat the question or invent details"), key.clone()));
+                break;
+            }
+        }
         if s.social && idle && s.used.initiated == 0 {
-            let best = s.ties.iter().filter(|(u, _)| Some(*u) != s.boss.as_ref()).max_by(|a, b| a.1.total_cmp(b.1).then(b.0.cmp(a.0)));
+            let best = s.ties.iter().filter(|(u, _)| Some(*u) != s.boss.as_ref() && !s.contacts.is_some_and(|c| c.questions.contains_key(*u))).max_by(|a, b| a.1.total_cmp(b.1).then(b.0.cmp(a.0)));
             if let Some((u, _)) = best {
                 intents.push((u.clone(), "ask one short question related to your current work. Do not invent a deadline, client, project, document or transaction".into(), String::new()));
             }
         }
         for (to, purpose, request) in intents.into_iter().take(1) {
-            let chat = d.template_for("chat.dm").filter(|_| s.ctx.people.get(&to).is_some_and(|name| name.is_ascii()));
+            let why = if request.is_empty() { format!("self-initiated: {purpose}") }
+                else if request.starts_with("follow-up to ") { request.clone() }
+                else { format!("self-initiated about request {request}") };
+            if !request.is_empty() && s.contacts.is_some_and(|c| c.handled.contains(&why)) { break }
+            let prefer_mail = s.contacts.and_then(|c| c.channel.get(&to)).is_some_and(|v| v == "mail.send");
+            let chat = d.template_for("chat.dm").filter(|_| !prefer_mail || d.template_for("mail.send").is_none()).filter(|_| s.ctx.people.get(&to).is_some_and(|name| name.is_ascii()));
             let Some(template) = chat.or_else(|| d.template_for("mail.send")) else {
                 notes.push("initiative: no chat or mail template for this persona".into());
                 break;
@@ -448,7 +514,6 @@ pub fn revise(s: &Situation, remaining: &[PlanItem], write: Option<&Write>) -> R
             };
             params.retain(|k, _| wanted.contains(&k.as_str()));
             params.extend(fixed);
-            let why = if request.is_empty() { format!("self-initiated: {purpose}") } else { format!("self-initiated about request {request}") };
             let it = PlanItem { at: hhmm(at), template: template.clone(), params, context: format!("On their own initiative: {purpose}."), ..Default::default() };
             if let Some(rejected) = d.insert(it, &why, true)? {
                 notes.push(format!("initiative {template} at {}: rejected: {rejected}", hhmm(at)));
@@ -505,26 +570,20 @@ impl<'r> Agenda<'r> {
         self
     }
 
-    /// Recipient accounts of verified (done) sends in the persona's last RECENT_DAYS day logs.
-    fn sent(&self, date: NaiveDate) -> Vec<String> {
+    /// Rebuild contact history from external outcomes, including reaction sends.
+    fn contacts(&self, date: NaiveDate) -> Result<Contacts> {
         let world = World::new(&self.runs);
-        let mut out = vec![];
-        for back in 1..=RECENT_DAYS {
-            let log = world.day_log(&self.persona.user, &(date - Duration::days(back)).format("%Y-%m-%d").to_string());
-            let Ok(records) = day_records(&log) else { continue };
-            for r in records {
-                if r.get("event").and_then(Value::as_str) == Some("item_end") && r.get("status").and_then(Value::as_str) == Some("done") {
-                    let template = r.get("template").and_then(Value::as_str).unwrap_or_default();
-                    if self.templates.get(template).is_some_and(|t| t.irreversible())
-                        && let Some(to) = r.get("params").and_then(|p| p.get("to")).and_then(Value::as_str)
-                    {
-                        out.push(account(to));
-                    }
-                }
+        let mut contacts = Contacts::default();
+        for back in (0..=RECENT_DAYS).rev() {
+            let path = world.day_log(&self.persona.user, &(date - Duration::days(back)).to_string());
+            if !path.try_exists()? { continue }
+            for line in std::fs::read_to_string(path)?.lines() {
+                contacts.observe(&serde_json::from_str(line)?, back, &self.policy);
             }
         }
-        out
+        Ok(contacts)
     }
+
 }
 
 impl Replan for Agenda<'_> {
@@ -561,7 +620,16 @@ impl Replan for Agenda<'_> {
         };
         let inbox = (self.inbox)(&user);
         let chat = (self.chat)(&user);
-        let ties = ties(&n, &user, &self.sent(date), &self.policy);
+        let mut contacts = self.contacts(date).ok();
+        let answered = match (&mut contacts, &inbox) {
+            (Some(c), Some(messages)) => {
+                let found = c.answered(messages);
+                c.handled.extend(found.clone());
+                found
+            }
+            _ => vec![],
+        };
+        let ties = ties(&n, &user, contacts.as_ref().map_or(&[], |c| c.sent.as_slice()), &self.policy);
         let started = started_slots(&log.path)?;
         let role = role_templates(&self.templates, &self.persona);
         let people = n.people_names();
@@ -591,6 +659,7 @@ impl Replan for Agenda<'_> {
             date,
             now: at.to_string(),
             journal: journal.as_ref(),
+            contacts: contacts.as_ref(),
             ties: &ties,
             boss: n.boss(&user).into_iter().find(|b| ties.contains_key(b)),
             inbox: inbox.as_deref(),
@@ -601,9 +670,9 @@ impl Replan for Agenda<'_> {
             social: crate::planner::make::social().is_ok_and(|v| v > 0.0),
             ctx: &ctx,
         };
-        let (items, changes, notes) = revise(&s, &remaining, self.write.as_ref())?;
+        let (items, changes, notes) = revise(&s, &remaining, self.write.as_ref().filter(|_| contacts.is_some()))?;
         let known = json!({"journal": journal.is_some(), "inbox": inbox.is_some(), "chat": chat.is_some(), "ties": ties.len()});
-        record(&items, &changes, &notes, json!({"known": known}))?;
+        record(&items, &changes, &notes, json!({"known": known, "answered": answered, "contacts_known": contacts.is_some()}))?;
         Ok(items)
     }
 }

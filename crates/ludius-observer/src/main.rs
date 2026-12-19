@@ -15,6 +15,8 @@ mod settle;
 mod snapshot;
 #[cfg(windows)]
 mod watchdog;
+#[cfg(all(test, windows))]
+mod bench_tests;
 
 #[cfg(not(windows))]
 fn main() {
@@ -166,7 +168,8 @@ mod win {
                 (true, 0)
             };
             let mut snap = self.snapper.take();
-            snap.settled = settled;
+            let observed = snap.windows.iter().find(|w| w.kind() == ludius_proto::v1::window::Kind::Foreground).map(|w| w.handle);
+            snap.settled = settled && (!r.wait_settle || self.settle.same_foreground(observed));
             snap.settle_ms = ms;
             snap
         }

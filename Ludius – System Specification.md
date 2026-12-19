@@ -134,14 +134,14 @@ The controller executes one subgoal at a time: observe, ask Decisions, enforce p
 
 1. Wait for a settled snapshot from the observer.
 2. Build the Decisions state and option set in code.
-3. Call Decisions once with three questions unless the optional Outlook selection routine applies.
+3. Call Decisions once with three questions unless the optional navigation routine applies.
 4. Apply policy to the chosen option; block or substitute if needed.
 5. Send input through the host agent.
 6. Verify on the next snapshot (code check first, Decisions `subgoal_done` as backup) and record `last_result`.
 
-### Optional Outlook selection routine
+### Optional navigation routine
 
-With `LUDIUS_ROUTINE=1`, the first step of `select_mail` in Outlook archive, file and delete templates may select one unambiguous enabled mail row from the live options. This requires a complete, settled foreground observation without a popup and a matching click and selection check. Any uncertainty returns the choice to Decisions. The routine cannot perform the subsequent archive, move or deletion. Policy, foreground checks, budgets and proof requirements still apply. Ground truth identifies the choice as `local:routine`.
+With `LUDIUS_ROUTINE=1`, the first step of `select_mail` in Outlook archive, file and delete templates may select one unambiguous enabled mail row from the live options. This requires a complete, settled foreground observation without a popup and a matching click and selection check. Office may also choose a unique Blank document, Blank workbook or Browse control. Explorer may choose Documents, and Explorer or Edge may focus the address bar with a declared Ctrl+L option. These steps require a matching process, window class and subgoal on a complete, settled foreground observation. Any uncertainty returns the choice to Decisions. The routine cannot perform the subsequent archive, move or deletion. Policy, foreground checks, budgets and proof requirements still apply. Ground truth identifies the choice as `local:routine`.
 
 ### Decisions state
 
@@ -219,7 +219,7 @@ Ownership is split three ways. **Code owns structure**: the day's slots and time
 | Day plan | Code (slots, eligibility), Decisions (task choice), LLM (content) | Nightly per persona | Mail in the morning, budget sheet, lunch, meeting prep |
 | Task instance | LLM writer, within the slot code fixed | At plan time | Reply to Anna about the Q3 draft, with attachment |
 | Subgoals | Template, or LLM-decomposed and validated | Per task | select mail → open reply → write body → send |
-| Action | Decisions or the optional Outlook selection routine | Per step | `click:[14]` |
+| Action | Decisions or the optional navigation routine | Per step | `click:[14]` |
 | Verification | Code; LLM only for open-ended tasks | Per subgoal / task end | Sent count +1 |
 
 ### Company narrative and world state

@@ -19,6 +19,20 @@ fn item(template: &str, at: &str, params: &[(&str, &str)]) -> PlanItem {
     PlanItem { template: template.into(), at: at.into(), params: params.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(), ..Default::default() }
 }
 
+#[test]
+fn office_creation_normalizes_one_format_suffix() {
+    for (template, ext) in [("word_short_document", ".DOCX"), ("excel_new_workbook", ".xlsx")] {
+        let mut it = item(template, "09:00", &[("file_name", &format!("report{ext}"))]);
+        it.normalize().unwrap();
+        it.normalize().unwrap();
+        assert_eq!(it.params["file_name"], "report");
+        for bad in [ext.to_owned(), format!("report{ext}{ext}")] {
+            it.params.insert("file_name".into(), bad);
+            assert!(it.normalize().is_err());
+        }
+    }
+}
+
 fn plan(items: Vec<PlanItem>) -> DayPlan {
     DayPlan { persona: "aberg".into(), date: "2026-10-28".into(), items }
 }

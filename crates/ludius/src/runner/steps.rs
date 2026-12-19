@@ -17,6 +17,14 @@ use crate::tasks::{RESERVED_RECIPIENT, added_baseline, check_done, declared_comm
 type Res = (bool, i64, String);
 const AFTER_COMMIT: &str = "the outside check after the commit";
 
+// Undo can reach edits made before this task. A changing grid after each Undo also defeats
+// fingerprint-based loop detection. Keep history commands out of text-entry recovery.
+pub(super) fn history_command(o: &Opt) -> bool {
+    matches!(o.kind.as_str(), "click" | "double_click")
+        && o.element.as_ref().is_some_and(|e| matches!(e.role.as_str(), "button" | "split button" | "menu item")
+            && (e.name.eq_ignore_ascii_case("undo") || e.name.eq_ignore_ascii_case("redo")))
+}
+
 fn failed(steps: i64, why: impl Into<String>) -> Result<Res> {
     Ok((false, steps, why.into()))
 }
@@ -206,7 +214,8 @@ impl Runner<'_> {
                     if sat.len() % 3 == 0 && may_detour {
                         return failed(step - 1, format!("{STUCK}: '{p}' is in front of the task window"));
                     }
-                    if sat.len() % 3 == 0 && escs < 2 {
+                    if sat.len() % 3 == 0 && escs < 2 && !outlook_compose_foreground(&snap)
+                        && snap.settled && !snap.busy_cursor && !snap.indeterminate_progress && !self.front_moved()? {
                         escs += 1;
                         self.agent.chord(chord("Esc")?)?;
                         self.log.write(json!({"event": "dismiss", "host_ms": now_ms(), "task": t, "subgoal": name, "step": step, "window": p}))?;
@@ -233,7 +242,7 @@ impl Runner<'_> {
             // Typed once, judged by an ask: an unsure "no" must not type it all again (warp9: aberg, lsmit and nokafor
             // typed the same rows 14 times into one sheet or document).
             let retype = |o: &Opt| ask.is_some() && typed_ok && o.kind == "type" && !o.content.is_empty();
-            let all: Vec<Opt> = all.into_iter().filter(|o| !retype(o)).collect();
+            let all: Vec<Opt> = all.into_iter().filter(|o| !retype(o) && (no_text(sg) || !history_command(o))).collect();
             let mut options: Vec<Opt> = all.iter().filter(|o| !dead.get(&here).is_some_and(|d| d.contains(&ident(o)))).cloned().collect();
             if options.len() < 2 {
                 options = all;
@@ -405,6 +414,12 @@ impl Runner<'_> {
                 if launch_text(sg) && !launch_target(o.element.as_ref().or(focus), &self.snap) {
                     return Ok(Some(LAUNCH_REASON.into()));
                 }
+                // Check the original page/query too, before percent encoding hides reserved terms.
+                if o.content == "intranet_search"
+                    && let Some(query) = task.values.get("page").or_else(|| task.values.get("search_query"))
+                    && let Some(reason) = self.policy.text_allowed(query, o.element.as_ref()) {
+                    return Ok(Some(reason));
+                }
                 Ok(self.policy.text_allowed(&typed_text(o, task)?, o.element.as_ref()))
             }
             "key" => Ok(self.policy.key_allowed(&o.keys, &self.snap, &declared_commits(task, sg))),
@@ -465,7 +480,8 @@ fn recovery_options(v: &StepView) -> Vec<Opt> {
     }
     opts.push(Opt { keys: "Alt+Left".into(), ..opt(opts.len() + 1, "key", "press Alt+Left (back)".into()) });
     for e in &v.allowed {
-        if e.hints.iter().any(|h| h == "closes dialog") || ["close", "cancel", "back"].contains(&e.name.to_lowercase().as_str()) {
+        if e.enabled && !crate::policy::commits(e) && !e.hints.iter().any(|h| h == "destructive")
+            && ["close", "cancel", "back", "not now", "maybe later", "skip for now", "dismiss"].contains(&e.name.to_lowercase().as_str()) {
             added_ids.insert(e.id);
             opts.push(Opt { element: Some(e.clone()), ..opt(opts.len() + 1, "click", format!("click {}", describe(e))) });
         }

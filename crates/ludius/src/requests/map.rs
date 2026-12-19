@@ -13,7 +13,47 @@ use crate::decisions::{Decision, Options};
 use crate::mail::{self, Message};
 use crate::planner::{Person, PlanItem, World, load_plan};
 use crate::policy::Policy;
-use crate::persona::{self, Event};
+use crate::persona::{self, Event, Priority};
+
+/// Only explicit cues above the quoted history. Relative deadlines use the logical send day.
+fn timing(m: &Message, day: NaiveDate) -> (Priority, Option<String>) {
+    let text = format!("{}\n{}", m.subject, mail::above_quote(&m.body)).to_lowercase();
+    let matches = |s| regex::Regex::new(s).unwrap().is_match(&text);
+    let priority = if matches(r"\b(no rush|not urgent|low priority|when convenient)\b") { Priority::Low }
+        else if matches(r"\b(urgent|asap|immediately|time sensitive)\b") { Priority::Urgent }
+        else if matches(r"\b(high priority|important|by today|by noon|by eod)\b") { Priority::High }
+        else { Priority::Normal };
+    let deadline = regex::Regex::new(r"(?x)\b(?:by|due|before|deadline)[:\s]+(?:(today|tomorrow|\d{4}-\d{2}-\d{2})\b(?:\s+(?:at\s+)?)?)?(noon|eod|end\s+of\s+day|\d{1,2}:\d{2})?\b").unwrap();
+    let due = deadline.captures_iter(&text).find_map(|c| {
+        let date = match c.get(1).map(|s| s.as_str()) {
+            Some("tomorrow") => day.succ_opt()?,
+            Some("today") => day,
+            Some(s) => s.parse().ok()?,
+            None if c.get(2).is_some() => day,
+            _ => return None,
+        };
+        let time = match c.get(2).map(|s| s.as_str()) {
+            Some("noon") => "12:00",
+            Some(t) if t.contains(':') => t,
+            _ => "17:00",
+        };
+        let time = chrono::NaiveTime::parse_from_str(time, "%H:%M").ok()?;
+        Some(format!("{date}T{}", time.format("%H:%M")))
+    });
+    (priority, due)
+}
+
+#[test]
+fn explicit_request_timing() {
+    let day = "2026-12-31".parse().unwrap();
+    let mut m = Message { subject: "Urgent".into(), body: "Please send by tomorrow at 09:30".into(), ..Default::default() };
+    assert_eq!(timing(&m, day), (Priority::Urgent, Some("2027-01-01T09:30".into())));
+    m.body = "Not urgent. Review the 2027-02-01 budget.".into();
+    assert_eq!(timing(&m, day), (Priority::Low, None));
+    m.subject = "Check".into();
+    m.body = "Due: 2027-02-01".into();
+    assert_eq!(timing(&m, day), (Priority::Normal, Some("2027-02-01T17:00".into())));
+}
 use crate::reply::{RECENT_DAYS, py_repr};
 use crate::tasks::{Persona, Template};
 
@@ -31,23 +71,24 @@ pub fn pending(world: &World, user: &str, boss: &Person, inbox: Option<&[Message
         }
     }
     let Some(inbox) = inbox else { return Ok(vec![]) };
-    let sent: BTreeMap<_, _> = days(&world.root)?.into_iter().flat_map(|d| d.requests)
-        .filter(|r| r.to == user && r.manager == boss.user && r.status.as_deref() == Some("sent"))
-        .map(|r| (r.msgid, r.task)).collect();
+    let sent: BTreeMap<_, _> = days(&world.root)?.into_iter().flat_map(|d| d.requests.into_iter().map(move |r| (r, d.date.clone())))
+        .filter(|(r, _)| r.to == user && r.manager == boss.user && r.status.as_deref() == Some("sent"))
+        .map(|(r, date)| (r.msgid, (r.task, date))).collect();
     let since = (date - Duration::days(RECENT_DAYS)).and_hms_opt(0, 0, 0).unwrap().and_utc().timestamp_millis();
     let from = addr(&boss.user);
     let mut eligible = BTreeMap::new();
     for m in inbox {
-        let Some(task) = sent.get(&m.msgid) else { continue };
+        let Some((task, sent_day)) = sent.get(&m.msgid) else { continue };
         if m.sender != from || m.cls != "IPM.Note" || m.subject.trim().is_empty() || done.contains(&m.msgid)
             || m.delivery_ms < since || policy.mail_reserved(&m.sender, &m.subject, &m.body) {
             continue;
         }
         let Some(delivered) = chrono::DateTime::from_timestamp_millis(m.delivery_ms) else { continue };
+        let (priority, due) = timing(m, sent_day.parse()?);
         persona::record(&world.root, user, Event::Observed {
             request: m.msgid.clone(), manager: boss.user.clone(), subject: m.subject.clone(),
             task: task.clone(), at: delivered.format("%Y-%m-%dT%H:%M:%S").to_string(),
-            due: None, priority: Default::default(),
+            due, priority,
         })?;
         eligible.insert(m.msgid.as_str(), m);
     }

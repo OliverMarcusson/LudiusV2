@@ -85,6 +85,7 @@ fn situation<'a>(f: &'a Fix, now: &str, journal: Option<&'a persona::State>) -> 
         date: d(),
         now: now.into(),
         journal,
+        contacts: None,
         ties: &f.ties,
         boss: Some("boss".into()),
         inbox: None,
@@ -348,4 +349,34 @@ fn ties_rank_manager_team_and_recent_sends() {
     let mut n = n;
     n.accounts.retain(|a| a != "boss");
     assert!(!super::ties(&n, "aberg", &[], &Policy::default()).contains_key("boss"));
+}
+
+#[test]
+fn follow_up_needs_known_inbox_and_is_reserved_once() {
+    let f = fix(&ALL);
+    let mut contacts = Contacts::default();
+    let mut sent = json!({"event":"item_end","template":"outlook_send_mail","status":"unknown",
+        "params":{"to":"bob@ludius.test","subject":"Packing list","body":"Can you confirm the quantities?"}});
+    contacts.observe(&sent, 2, &Policy::default());
+    assert!(contacts.questions.is_empty());
+    sent["status"] = json!("done");
+    contacts.observe(&sent, 2, &Policy::default());
+    let calls = Cell::new(0);
+    let w = writer(&[("subject", "Warehouse update"), ("body", "Any news on the quantities for next week?")], &calls);
+    let plan = [note("09:00", "")];
+    let mut s = situation(&f, "09:00", None);
+    s.contacts = Some(&contacts);
+    revise(&s, &plan, Some(&w)).unwrap();
+    assert_eq!(calls.get(), 0);
+    s.inbox = Some(&[]);
+    let (items, changes, notes) = revise(&s, &plan, Some(&w)).unwrap();
+    assert!(items.iter().any(|i| i.template == "outlook_send_mail" && i.value("to").unwrap() == "bob@ludius.test"), "{notes:?}");
+    let answer = Message { sender: "bob@ludius.test".into(), subject: "Packing list".into(), ..Default::default() };
+    assert_eq!(contacts.answered(&[answer]).len(), 1);
+    contacts.observe(&json!({"event": EVENT, "changes": changes}), 1, &Policy::default());
+    let mut again = situation(&f, "10:00", None);
+    again.contacts = Some(&contacts);
+    again.inbox = Some(&[]);
+    revise(&again, &plan, Some(&w)).unwrap();
+    assert_eq!(calls.get(), 1);
 }
