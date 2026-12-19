@@ -288,13 +288,13 @@ export default function Console() {
 
 const STEPS = [
   { key: "planning", label: "Planning", note: "Writing the day's plans" },
-  { key: "preparing", label: "Preparing", note: "Clock jumped, desktops starting" },
+  { key: "preparing", label: "Preparing", note: "Starting persona desktops" },
   { key: "running", label: "Running", note: "Personas working through the day" },
 ] as const;
 const ENDED: Record<string, string> = {
-  finished: "The warp finished and the range is back on real time.",
-  stopped: "The warp was stopped and the range is back on real time.",
-  failed: "The warp failed.",
+  finished: "The run finished.",
+  stopped: "The run was stopped.",
+  failed: "The run failed.",
 };
 
 const STAGE_PROGRESS: Record<string, number> = {
@@ -354,7 +354,7 @@ function Status({ catalog }: { catalog: Catalog | null }) {
             Simulated day {run.day}
             {run.date && ` / ${run.date}`}
           </p>
-          <h1 className="mt-1 text-3xl font-semibold tracking-tight">
+          <h1 className="mt-1 text-3xl font-semibold tracking-tight first-letter:uppercase">
             {step >= 0 ? STEPS[step].label : humanize(run.phase)}
           </h1>
         </div>
@@ -434,7 +434,9 @@ function Status({ catalog }: { catalog: Catalog | null }) {
             run.phase === "failed" && "border-lost/40 bg-lost/10",
           )}
         >
-          {ENDED[run.phase]}
+          {run.phase === "finished" && run.plans
+            ? `${run.plans} ${run.plans === 1 ? "plan" : "plans"} written · ${run.personas?.reduce((sum, p) => sum + p.done, 0) ?? 0} items completed`
+            : ENDED[run.phase]}
           {run.phase === "failed" && run.error && (
             <span className="mt-1 block font-mono text-xs break-words">
               {run.error}
@@ -483,7 +485,7 @@ function Status({ catalog }: { catalog: Catalog | null }) {
                       transition={{ duration: 0.6, ease: "easeOut" }}
                     />
                   </div>
-                  {p.detail && (
+                  {p.detail && p.detail !== personaStatus(p, run.phase) && (
                     <p className="mt-1 break-words text-xs text-muted-foreground tabular-nums">
                       {p.detail}
                       {p.stageAgeMs !== undefined && p.stage !== "planned" && p.stage !== "ready" && (

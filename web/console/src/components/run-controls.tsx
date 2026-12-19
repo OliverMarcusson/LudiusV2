@@ -89,7 +89,7 @@ function summarizeActiveRun(ctrl: RunControl): string {
   } else if (mode === "live") {
     parts.push(p.start ? `Live run (${p.start})` : "Live run (real clocks)");
   } else {
-    parts.push(p.start ? `${ctrl.hyperv ? "Test dates from" : "Warp from"} ${p.start} (${p.days ?? 1}d)` : "Warp run");
+    parts.push(p.start ? `${ctrl.hyperv ? "Simulation from" : "Warp from"} ${p.start} (${p.days ?? 1}d)` : "Warp run");
   }
   if (p.clock && mode !== "production") parts.push(p.clock);
   if (typeof p.social === "number") {
@@ -308,7 +308,7 @@ export function RunManager({ catalog }: { catalog: Catalog | null }) {
         production
           ? `Production run started (plan ${planAt}, day ${dayAt} ${timezone})`
           : warp
-            ? `${ctrl?.hyperv ? "Test" : "Warp"} run started (${effectiveStartDate}, ${days}d, ${pacing})`
+            ? `${ctrl?.hyperv ? "Simulation" : "Warp"} run started (${effectiveStartDate}, ${days}d, ${pacing})`
             : `Live run started for today (${pacing}, real clocks)`,
       );
     } catch (err) {
@@ -356,7 +356,7 @@ export function RunManager({ catalog }: { catalog: Catalog | null }) {
       <div>
         <h1 className="text-2xl font-semibold tracking-tight">Runs</h1>
         <p className="mt-1 text-sm text-muted-foreground">
-          Start test, live and production runs. One run at a time; progress shows on{" "}
+          Start one run at a time. Follow planning and progress on{" "}
           <a className="link" href="#/status">
             Status
           </a>
@@ -384,11 +384,11 @@ export function RunManager({ catalog }: { catalog: Catalog | null }) {
               >
                 {MODES.map((m) => (
                   <ToggleGroupItem key={m.key} value={m.key} className="h-9 px-3">
-                    {ctrl?.hyperv && m.key === "warp" ? "Test dates" : m.label}
+                    {ctrl?.hyperv && m.key === "warp" ? "Simulate weekdays" : m.label}
                   </ToggleGroupItem>
                 ))}
               </ToggleGroup>
-              <p className="mt-2 text-xs text-muted-foreground">{ctrl?.hyperv && warp ? "Plays future weekdays without changing Hyper-V guest clocks. Use compressed pacing to play immediately." : MODES.find((m) => m.key === mode)?.note}</p>
+              <p className="mt-2 text-xs text-muted-foreground">{ctrl?.hyperv && warp ? "Plans and runs each selected weekday without changing VM clocks. Choose compressed pacing to start immediately." : MODES.find((m) => m.key === mode)?.note}</p>
             </div>
 
             <Group
@@ -677,7 +677,7 @@ export function RunManager({ catalog }: { catalog: Catalog | null }) {
                       ? "Confirm production start"
                       : "Start production run"
                     : warp
-                      ? ctrl.hyperv ? "Start test" : "Start warp"
+                      ? ctrl.hyperv ? "Start simulation" : "Start warp"
                       : "Start live run"}
               </Button>
             </div>
@@ -739,7 +739,7 @@ export function HeaderRunControl({ activeTab }: { activeTab: string }) {
                 ? "Production active"
                 : mode === "live"
                   ? "Live run active"
-                  : control.hyperv ? "Test active" : "Warp active"}
+                  : control.hyperv ? "Simulation active" : "Warp active"}
         </span>
       </a>
     );

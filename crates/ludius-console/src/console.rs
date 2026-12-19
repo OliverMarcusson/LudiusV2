@@ -444,6 +444,8 @@ pub fn run(runs: &FsPath, now: i64) -> Rd<Value> {
     };
     let (mut phase, mut date, mut error) = ("none", String::new(), String::new());
     let mut logical: Option<String> = None;
+    let mut logical_day = false;
+    let mut plan_count = 0;
     let (mut set_at, mut last, mut day, mut planned) = (0i64, 0i64, 0, false);
     let (mut users, mut unplanned): (Vec<String>, Vec<String>) = (vec![], vec![]);
     let mut plan_errors: HashMap<String, String> = HashMap::new();
@@ -452,16 +454,26 @@ pub fn run(runs: &FsPath, now: i64) -> Rd<Value> {
         last = parse_time(text(e, "at")).map_or(0, |t| t.timestamp_millis());
         let persona = text(e, "persona");
         match text(e, "event") {
-            "clock_set" => {
+            "clock_set" | "logical_day" => {
+                logical_day = text(e, "event") == "logical_day";
                 if matches!(phase, "finished" | "stopped" | "failed") {
                     (day, planned, error) = (0, false, String::new());
                 }
-                (logical, set_at) = (Some(text(e, "logical").to_string()), last);
-                if planned {
+                logical = (!logical_day).then(|| text(e, "logical").to_string());
+                set_at = last;
+                if planned && !logical_day {
                     (phase, planned) = ("preparing", false);
                 } else {
                     (phase, date) = ("planning", String::new());
-                    day += 1;
+                    plan_count = 0;
+                    if logical_day {
+                        day = e.get("day").and_then(Value::as_u64).unwrap_or(1);
+                        if valid_date(text(e, "date")) {
+                            date = text(e, "date").into();
+                        }
+                    } else {
+                        day += 1;
+                    }
                     users.clear();
                     unplanned.clear();
                     plan_errors.clear();
@@ -475,16 +487,24 @@ pub fn run(runs: &FsPath, now: i64) -> Rd<Value> {
                 plan_errors.insert(persona.into(), text(e, "error").into());
             }
             "planned" => {
+                plan_count = e.get("items").and_then(Value::as_object).map_or(0, |items| items.len());
                 date = if valid_date(text(e, "date")) { text(e, "date").into() } else { String::new() };
                 users = e
                     .get("items")
                     .and_then(Value::as_object)
                     .map(|items| items.iter().filter(|(k, v)| USER.is_match(k) && v.as_i64().is_some_and(|n| n > 0)).map(|(k, _)| k.clone()).collect())
                     .unwrap_or_default();
-                planned = !users.is_empty();
+                planned = !logical_day && !users.is_empty();
+                if logical_day {
+                    set_at = last;
+                    phase = if users.is_empty() { "finished" } else { "preparing" };
+                }
             }
             "day" if USER.is_match(persona) => {
                 results.insert(persona.into(), (if e.get("result").is_some_and(Value::is_array) { "done" } else { "failed" }, last));
+                if logical_day && phase == "preparing" && users.iter().all(|u| results.contains_key(u)) {
+                    phase = "finished";
+                }
             }
             "interrupted" => phase = "stopped",
             "warp_failed" | "clock_reset_failed" => {
@@ -564,8 +584,27 @@ pub fn run(runs: &FsPath, now: i64) -> Rd<Value> {
                     format!("{} {}", task, text(e, "subgoal")).trim().to_string()
                 }).unwrap_or_default(),
             };
-            let items = run.first().and_then(|x| x.get("items")).and_then(Value::as_i64).unwrap_or(0);
-            let mut rec = json!({ "user": user, "status": status, "detail": detail, "items": items, "done": run.iter().filter(|x| text(x, "event") == "item_end" && text(x, "status") == "done").count() });
+            let mut items = run.first().and_then(|x| x.get("items")).and_then(Value::as_u64).unwrap_or(0);
+            let (mut ended, mut done, mut abandoned) = (0, 0, 0);
+            for entry in run {
+                match text(entry, "event") {
+                    "agenda_revision" => {
+                        if let Some(remaining) = entry.get("items").and_then(Value::as_array) {
+                            items = ended + remaining.len() as u64;
+                        }
+                    }
+                    "item_end" => {
+                        ended += 1;
+                        done += usize::from(text(entry, "status") == "done");
+                        abandoned += usize::from(text(entry, "status") == "abandoned");
+                    }
+                    _ => {}
+                }
+            }
+            let mut rec = json!({ "user": user, "status": status, "detail": detail, "items": items, "done": done });
+            if status == "done" && abandoned > 0 {
+                rec["detail"] = json!(format!("{abandoned} abandoned"));
+            }
             if let Some(s) = st.filter(|_| run.is_empty()) {
                 rec["stage"] = json!(s.stage);
                 rec["stageAgeMs"] = json!((now - s.at_ms).max(0));
@@ -579,9 +618,9 @@ pub fn run(runs: &FsPath, now: i64) -> Rd<Value> {
     let active = matches!(phase, "planning" | "preparing" | "running");
     let l = logical.as_deref().and_then(parse_time);
     let clock = l.filter(|_| active).map(|l| json!({ "ms": l.timestamp_millis() + (now - set_at), "offset": l.offset().local_minus_utc() / 60 }));
-    let plans = match l {
-        Some(eve) if phase == "planning" => {
-            let next = (eve.date_naive() + chrono::Days::new(1)).format("%Y-%m-%d").to_string();
+    let plans = match phase {
+        "planning" if l.is_some() || !date.is_empty() => {
+            let next = l.map(|eve| (eve.date_naive() + chrono::Days::new(1)).format("%Y-%m-%d").to_string()).unwrap_or_else(|| date.clone());
             std::fs::read_dir(runs.join("plans"))
                 .map(|d| {
                     d.filter_map(|e| e.ok().map(|e| e.path()))
@@ -594,7 +633,7 @@ pub fn run(runs: &FsPath, now: i64) -> Rd<Value> {
                 })
                 .unwrap_or(0)
         }
-        _ => 0,
+        _ => plan_count,
     };
     let phase_age_ms = if active && set_at > 0 { (now - set_at).max(0) } else { 0 };
     Ok(json!({ "phase": phase, "day": day, "date": date, "ageMs": (now - last).max(0), "phaseAgeMs": phase_age_ms, "clock": clock, "unplanned": unplanned, "plans": plans, "personas": personas, "error": error, "ops": ops }))
@@ -790,6 +829,45 @@ mod tests {
         assert!(desktops(&lab).is_err());
         std::fs::write(runs.join("plans/2027-02-04-aberg.yaml"), "persona: lnord\ndate: 2027-02-04\n").unwrap();
         assert!(day(&runs, "2027-02-04", "aberg").is_err());
+    }
+
+    #[test]
+    fn logical_day_status() {
+        let runs = tmp("logical");
+        std::fs::create_dir_all(runs.join("range")).unwrap();
+        std::fs::create_dir_all(runs.join("days")).unwrap();
+        let path = runs.join("range/warp.jsonl");
+        let mut events = String::new();
+        let mut push = |event: Value| {
+            events.push_str(&format!("{event}\n"));
+            std::fs::write(&path, &events).unwrap();
+            run(&runs, now_ms()).unwrap()
+        };
+        let r = push(json!({"event":"logical_day","date":"2027-01-11"}));
+        assert_eq!(r["phase"], "planning");
+        assert_eq!(r["date"], "2027-01-11");
+        assert_eq!(r["day"], 1);
+        assert!(r["clock"].is_null());
+        std::fs::create_dir_all(runs.join("plans")).unwrap();
+        std::fs::write(runs.join("plans/2027-01-11-aberg.yaml"), "").unwrap();
+        assert_eq!(run(&runs, now_ms()).unwrap()["plans"], 1);
+        let r = push(json!({"event":"planned","date":"2027-01-11","items":{"aberg":1,"lnord":1}}));
+        assert_eq!(r["phase"], "preparing");
+        assert_eq!(r["plans"], 2);
+        std::fs::write(runs.join("days/2027-01-11-aberg.jsonl"), concat!(
+            "{\"event\":\"day_start\",\"items\":1}\n",
+            "{\"event\":\"item_end\",\"status\":\"done\"}\n",
+            "{\"event\":\"agenda_revision\",\"items\":[{}]}\n",
+        )).unwrap();
+        let r = run(&runs, now_ms()).unwrap();
+        assert_eq!(r["phase"], "running");
+        assert_eq!(r["personas"][0]["items"], 2);
+        assert_eq!(push(json!({"event":"day","persona":"aberg","result":[]}))["phase"], "running");
+        assert_eq!(push(json!({"event":"day","persona":"lnord","result":[]}))["phase"], "finished");
+        let r = push(json!({"event":"logical_day","date":"2027-01-12","day":2}));
+        assert_eq!(r["day"], 2);
+        assert_eq!(r["personas"], json!([]));
+        assert_eq!(push(json!({"event":"interrupted"}))["phase"], "stopped");
     }
 
     #[test]

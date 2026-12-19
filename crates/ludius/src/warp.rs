@@ -174,7 +174,7 @@ impl Warp<'_> {
             bail!("desktops still reserved: {}; inspect, clear with `ludius reservation`", held.join("; "));
         }
         self.sup.step()?;
-        for &d in dates {
+        for (index, &d) in dates.iter().enumerate() {
             self.halt()?;
             let day_str = d.format("%Y-%m-%d").to_string();
             if self.clock.is_some() {
@@ -183,7 +183,7 @@ impl Warp<'_> {
                 }
                 self.jump(self.local(d.pred_opt().context("date")?, self.plan_at)?)?;
             } else {
-                self.note(json!({"event": "logical_day", "date": d}));
+                self.note(json!({"event": "logical_day", "date": d, "day": index + 1}));
             }
             for u in &self.users {
                 crate::progress::write(&self.runs, u, "planning", "queued", "Queued for day planning", &day_str);
