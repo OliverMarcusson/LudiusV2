@@ -1,9 +1,9 @@
-param([Parameter(Mandatory)][string]$Name)
+param([Parameter(Mandatory)][string]$Name, [string]$User)
 . "$PSScriptRoot/windows-common.ps1"
 $d = Get-LocalDesktop $Name
 $vm = $d.VM
 $admin = Get-LocalDirectCredential
-$personaAccount = 'CORP\' + $vm.Replace('ludius-local-','')
+$personaAccount = 'CORP\' + $(if ($User) { $User } else { Get-LocalDesktopUser $d })
 $root = (Resolve-Path "$PSScriptRoot/../../..").Path
 $installDir = 'C:\Program Files\RangeAssist'
 $secrets = $LocalBuild

@@ -1,6 +1,8 @@
 //! The monitor console: serves web/console/dist and its /api. VM lists and console frames come from
 //! the host agent over gRPC; everything else is read from the runs directory and controller data.
+mod companies;
 mod console;
+mod infra;
 mod portraits;
 mod runs;
 
@@ -24,6 +26,7 @@ use tonic::transport::Channel;
 
 pub struct Config {
     pub runs: PathBuf,
+    pub companies: PathBuf,
     pub personas: PathBuf,
     pub templates: PathBuf,
     pub portraits: PathBuf,
@@ -99,6 +102,15 @@ async fn guard(State(app): State<App>, req: Request, next: Next) -> Response {
     res
 }
 
+// A reassigned local desktop keeps its Hyper-V name. Present the persona name to the UI
+// and resolve it back before checking the actual VM against the monitor allowlist.
+fn desktop_aliases() -> impl Iterator<Item = (String, String)> {
+    std::env::vars().filter_map(|(k, vm)| {
+        let user = k.strip_prefix("LUDIUS_VM_")?.to_ascii_lowercase();
+        (!user.is_empty() && user.bytes().all(|c| c.is_ascii_alphanumeric())).then(|| (format!("ludius-{user}"), vm))
+    })
+}
+
 async fn vms(State(app): State<App>) -> Response {
     match app.agent.clone().list_vms(ListVmsRequest {}).await {
         Ok(r) => {
@@ -107,7 +119,10 @@ async fn vms(State(app): State<App>) -> Response {
                 .vms
                 .into_iter()
                 .filter(|v| app.cfg.include.is_match(&v.name))
-                .map(|v| json!({ "name": v.name, "state": v.state, "width": v.width, "height": v.height }))
+                .map(|v| {
+                    let name = desktop_aliases().find(|(_, vm)| vm == &v.name).map_or(v.name, |(alias, _)| alias);
+                    json!({ "name": name, "state": v.state, "width": v.width, "height": v.height })
+                })
                 .collect();
             axum::Json(list).into_response()
         }
@@ -181,6 +196,7 @@ async fn stream(
     headers: HeaderMap,
     ws: Result<WebSocketUpgrade, axum::extract::ws::rejection::WebSocketUpgradeRejection>,
 ) -> Response {
+    let name = desktop_aliases().find(|(alias, _)| alias == &name).map_or(name, |(_, vm)| vm);
     if !app.cfg.include.is_match(&name) || !valid_vm_name(&name) {
         return StatusCode::NOT_FOUND.into_response();
     }
@@ -290,8 +306,12 @@ async fn feed(app: App, vm: String, width: i32, tx: watch::Sender<Option<Frame>>
 fn config() -> Result<Config, String> {
     let runs = PathBuf::from(env("LUDIUS_RUNS", "/var/lib/ludius/runs"));
     let data = PathBuf::from(env("LUDIUS_DATA", "/etc/ludius/data"));
+    // The catalogue sits beside the runs directory unless LUDIUS_COMPANIES says otherwise.
+    let companies = std::env::var_os("LUDIUS_COMPANIES").filter(|v| !v.is_empty()).map(PathBuf::from).unwrap_or_else(|| runs.parent().unwrap_or(&runs).join("companies"));
     Ok(Config {
-        portraits: PathBuf::from(env("CONSOLE_PORTRAITS", &runs.join("portraits").to_string_lossy())),
+        companies,
+        // fixed under runs: `ludius company activate` archives and replaces this folder, so it cannot live elsewhere
+        portraits: runs.join("portraits"),
         personas: std::env::var_os("LUDIUS_PERSONAS").map(PathBuf::from).unwrap_or_else(|| data.join("personas")),
         templates: data.join("templates"),
         runs,
@@ -325,7 +345,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/admission", get(admission))
         .merge(console::routes())
         .merge(portraits::routes())
-        .merge(runs::routes());
+        .merge(runs::routes())
+        .merge(companies::routes())
+        .merge(infra::routes());
     let router = Router::new()
         .nest("/api", api)
         .fallback_service(tower_http::services::ServeDir::new(root))
@@ -337,7 +359,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let shutdown_runs = app.runs.clone();
     axum::serve(listener, router)
         .with_graceful_shutdown(async move {
+            #[cfg(unix)]
             let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).expect("SIGTERM handler");
+            #[cfg(not(unix))]
+            let _ = tokio::signal::ctrl_c().await;
+            #[cfg(unix)]
             tokio::select! { _ = term.recv() => {}, _ = tokio::signal::ctrl_c() => {} }
             shutdown_runs.stop_if_running();
         })

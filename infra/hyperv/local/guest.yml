@@ -24,6 +24,24 @@
           - grommunio_admin_password | length >= 12 and ews_password | length >= 12 and user_password_suffix | length >= 6
         fail_msg: personas missing from {{ narrative_file }} or over the grommunio licence (5), unsafe users, or a weak or missing secret
 
+    - name: Rosters added by roster.ps1 (registry of their people)
+      ansible.builtin.find:
+        paths: /etc/ludius-rosters
+        patterns: "*.json"
+      register: roster_files
+
+    - name: Base company active (re-provisioning would give the base personas logins beside a roster's)
+      ansible.builtin.assert:
+        that: lookup('ansible.builtin.file', '/etc/ludius-rosters/active', errors='ignore') | default('', true) | trim in ['', 'base']
+        fail_msg: a roster is active; run roster.ps1 -Base first, then roster.ps1 -WorldDir again afterwards
+
+    - name: Roster people stay SSO users
+      ansible.builtin.set_fact:
+        roster_people: "{{ roster_people | default([]) + (lookup('ansible.builtin.file', item.path) | from_json).people }}"
+      loop: "{{ roster_files.files }}"
+      loop_control:
+        label: "{{ item.path | basename }}"
+
     - name: Range address on a NIC and the build uplink (default route) on another
       ansible.builtin.shell: |
         set -eo pipefail
@@ -241,7 +259,7 @@
         mode: "0644"
         content: |
           {
-          {% for p in people %}
+          {% for p in people + roster_people | default([]) %}
             {{ p.user | to_json }}: {"id": {{ (p.user | hash('sha1'))[:12] | int(base=16) }}, "email": {{ (p.user ~ '@' ~ mail_domain) | to_json }}, "name": {{ p.name | to_json }}}{{ '' if loop.last else ',' }}
           {% endfor %}
           }

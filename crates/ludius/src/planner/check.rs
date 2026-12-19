@@ -116,7 +116,9 @@ pub fn item_problem(it: &PlanItem, templates: &BTreeMap<String, Template>, polic
     }
     for (key, value) in &values {
         let typed = if key == "rows" { value.replace('\t', " ") } else { value.clone() };
-        if !fullmatch(r"[\x20-\x7e\n]*", &typed) {
+        // Outlook types the address. Its resolved display name is observation evidence only.
+        let display_only = key == "to_name" && !t.subgoals.values().any(|sg| sg.text.as_deref() == Some("to_name"));
+        if !display_only && !fullmatch(r"[\x20-\x7e\n]*", &typed) {
             return Ok(Some(format!("{key}: non-ASCII text cannot be typed")));
         }
         if value.contains('\n') && !MULTILINE.contains(&key.as_str()) {

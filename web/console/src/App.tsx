@@ -178,7 +178,7 @@ const KIND_LABEL: Record<Interaction["kind"], string> = {
   request_done: "delivered a request for"
 }
 
-function useInteractionAlerts(now: number): Set<string> {
+function useInteractionAlerts(now: number, vmOf: (user: string) => string): Set<string> {
   const seen = useRef<Set<string> | null>(null)
   const [lit, setLit] = useState<Record<string, number>>({})
   useInteractions((list) => {
@@ -209,15 +209,14 @@ function useInteractionAlerts(now: number): Set<string> {
   return new Set(Object.keys(lit).filter((vm) => lit[vm] > now))
 }
 
-const vmOf = (user: string) => `ludius-${user}`
-
 export default function LiveMonitor({ catalog }: { catalog: Catalog | null }) {
+  const vmOf = (user: string) => catalog?.desktops?.[user] ?? `ludius-${user}`
   const { vms, error, loaded } = useVms()
   const now = useNow()
   const calls = useCalls()
   const admission = useAdmission()
   const run = useRun()
-  const lit = useInteractionAlerts(now)
+  const lit = useInteractionAlerts(now, vmOf)
   const [paused, setPaused] = useState(false)
   const [columns, setColumns] = useState(() => {
     try {

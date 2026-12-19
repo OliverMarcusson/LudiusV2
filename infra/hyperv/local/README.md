@@ -49,3 +49,50 @@ foreach ($name in 'ludius-local-aberg','ludius-local-dkoster','ludius-local-eyil
 Confirm provisioning and firewall sealing succeeded before starting Windows. The desktop scripts take a `domain-office` checkpoint. Complete Outlook's first sign-in with each user's mailbox credentials and select Remember. Open `https://chat.corp.ludius.test/oauth/gitlab/login` in Edge for certificate SSO. Windows and Office require appropriate licenses.
 
 Run the connection checks above. To repeat the server checks on a freshly packaged deployment, run `cd lab && sudo bash infra/hyperv/local/guest-run.sh --tags local_checks` as the server's ludius user. This delivers an internal test message and checks rejection of external mail. After confirming Outlook shows a connected Exchange session and chat opens on each desktop, checkpoint all four VMs together as `local-connected`.
+
+## Switch the lab to another company (roster)
+
+`roster.ps1` adds a generated company beside the base one on the same four VMs and makes it the active one. A world folder holds `personas/<user>.yaml` (one per desktop) and `runs/world/narrative.yaml` (JSON or YAML) with `company`, `people` (`user`, `name`, `role`, `department`, `manager`), `shares` (share → members, at least one persona per share) and optional `channels`. An optional `chat.yaml` (`team`, `channels`) overrides the chat team, which by default is the company's first word with `data/chat.yaml` channels.
+
+```powershell
+# Offline validation only: writes infra/hyperv/build/local/rosters/<id>/, touches no VM
+./infra/hyperv/local/roster.ps1 -WorldDir infra/hyperv/build/local/fjord -PlanOnly
+# Server, then each desktop (optional: -Id fjord -Map @{ 'ludius-local-aberg' = 'salmeida'; ... })
+./infra/hyperv/local/roster.ps1 -WorldDir infra/hyperv/build/local/fjord
+# Resume after a desktop failure without repeating the server step
+./infra/hyperv/local/roster.ps1 -WorldDir infra/hyperv/build/local/fjord -SkipServer [-Desktop ludius-local-dkoster]
+# Back to the base company (Harbourline: aberg, dkoster, eyilmaz)
+./infra/hyperv/local/roster.ps1 -Base
+```
+
+The validator refuses accounts, shares or a chat team the base company or another roster owns, reserved names, more than five login mailboxes including managers and a persona count that differs from the desktops. By default desktops pair in order with personas in narrative order.
+
+On the server it takes checkpoint `pre-roster-<id>` once, checks the firewall is still sealed, and records the roster's claim in `/etc/ludius-rosters/<id>.json` before it creates anything. A rerun refuses anything not claimed. It then converts every other company's login mailbox to a shared mailbox, keeping its mail: grommunio's community licence allows five logins. After that it creates AD accounts and mailboxes (personas and their direct managers log in, remaining colleagues shared) and the shares under `/srv/shares/<id>/` with their own `smb.conf` block. For chat it adds client certificates and SSO users and creates a separate Mattermost team. It ends with the guest checks, including that the old accounts and mailboxes still exist and the old logins are refused. Nothing from the base company or other rosters is deleted. Each desktop takes `pre-roster-<id>` once, then gets autologon for its new persona, a reboot, chat certificate SSO and the observer task. It then takes checkpoint `roster-<id>` and returns to its previous power state. `-Base` reverses the login moves and remaps the desktops (checkpoints `roster-base`).
+
+Afterwards, restart `agent.ps1` and dot-source `controller.ps1` again. The controller reads `build/local/roster-active.json` and points `LUDIUS_PERSONAS`, the narrative, `LUDIUS_RUNS` (`build/local/rosters/<id>/runs`) and the planner's chat channels at the active company. It maps `LUDIUS_VM_<USER>` from each desktop's `build/local/<vm>/user` and stops if a desktop has not been switched yet. If `OPENROUTER_API_KEY` is unset, it reads `secrets/openrouter`. Then run the connection checks above with the roster's personas.
+
+Manual and missing: complete Outlook's first sign-in for each new persona as above. The intranet still shows the base company. Do not rerun `guest.yml` while a roster is active: it stops and asks for `roster.ps1 -Base` first.
+
+## Generate and exercise a company
+
+From the checkout in PowerShell 7, build the Rust controller and console. Copy `infra/company.example.toml` into a fresh company directory under the ignored `infra/hyperv/build/local/`, edit the organization and roles, and pass that file to `target/debug/ludius.exe setup generate` with the planner key loaded. The profiles and narrative are written beside the specification. Review them and use the roster steps above. Reusing an existing roster ID for a different company is refused.
+
+New local Windows VMs use a single 1920 × 1080 display. For an older VM, shut down Windows cleanly before applying `Set-VMVideo -VMName $vm -ResolutionType Single -HorizontalResolution 1920 -VerticalResolution 1080`. Restoring older checkpoints can restore the previous display configuration.
+
+With the current adapter running, build the web client with `bun run build` in `web/console`, then run `./infra/hyperv/local/console.ps1` from the checkout. Open http://127.0.0.1:7453 for the Rust console. It shows the active persona aliases and streams the three guests. The adapter's own monitor uses 7452. The local Rust console disables run controls to avoid concurrent controllers.
+
+Start a dedicated Temporal development server in a separate terminal with `temporal server start-dev --ip 127.0.0.1 --port 17233 --headless --db-filename local.db` from an ignored working directory. With the mail tunnel and observer sessions up, run one unused logical date at a time.
+
+```powershell
+. ./infra/hyperv/local/controller.ps1
+$env:LUDIUS_CONTINUOUS = '0'
+./infra/hyperv/benchmark.ps1 -Date 2026-12-21
+$env:LUDIUS_CONTINUOUS = '1'
+./infra/hyperv/benchmark.ps1 -Date 2026-12-22
+```
+
+The runner checks session ownership and service connectivity, starts dedicated workers, disables escalation and enforces request caps. Inspect the active runs directory under `benchmark/<date>/` for worker logs, summary and metrics. Use `-ReportOnly` to recompute the report without replaying any actions. A day can finish with abandoned tasks. Check the per-item outcomes and usage coverage before comparing results.
+
+## Console data on Hyper-V
+
+The local launcher exports the active roster to a separate read-only catalogue at startup. Restart it after changing rosters. The Companies page includes colleagues without desktops. The Infra page uses `infra-status.ps1` for current host resources, VM state and service status. The numeric VM labels are display slots on this host. Mail, chat and share indicators check server processes, while the intranet check uses HTTP. Use the benchmark preflight for authenticated checks. Local provisioning and run control stay in PowerShell. The branch's external infrastructure commands are unavailable here.

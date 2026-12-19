@@ -207,9 +207,13 @@ pub fn element_matches(e: &Element, c: &ElementCheck, task: &Task) -> Result<boo
     Ok(c.focused.is_none_or(|f| e.focused == f) && c.selected.is_none_or(|s| e.selected == s))
 }
 
-/// A guard on a field value: only ASCII values the UI exposes as a value pattern.
+/// Require a readable value pattern. Outlook can resolve an ASCII address to a Unicode directory name.
 pub fn guard_matches(e: &Element, c: &ElementCheck, task: &Task) -> Result<bool> {
-    Ok(e.actions.iter().any(|a| a == "value") && e.value.is_ascii() && element_matches(e, c, task)?)
+    let resolved = c.value.as_deref() == Some(RECIPIENT) && task.values.get("to_name").is_some_and(|name| {
+        let value = e.value.trim_end();
+        !name.is_empty() && !name.contains([';', ',', '<', '>', '\r', '\n']) && value.strip_suffix(';').unwrap_or(value) == name
+    });
+    Ok(e.actions.iter().any(|a| a == "value") && (e.value.is_ascii() || resolved) && element_matches(e, c, task)?)
 }
 
 pub fn preconditions(sg: &Subgoal, snap: &Snapshot, task: &Task, target: Option<&Element>) -> Result<Option<String>> {

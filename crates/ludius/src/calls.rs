@@ -52,6 +52,25 @@ fn who() -> Option<String> {
     PERSONA.with(|p| p.borrow().clone()).or_else(|| std::env::var("LUDIUS_PERSONA").ok().filter(|s| !s.is_empty()))
 }
 
+/// Optional run telemetry. Record provider responses, never prompts, keys or generated content.
+/// Request caps still use the separate counters, including when a response is lost.
+pub fn record_usage(kind: &str, data: &Value) {
+    use std::io::Write;
+    let Some(path) = std::env::var_os("LUDIUS_USAGE_LOG") else { return };
+    let row = json!({
+        "kind": kind, "persona": who(), "time": Utc::now().to_rfc3339(),
+        "model": data["model"].as_str(), "cost_usd": data["usage"]["cost"].as_f64(),
+    });
+    let append = || -> std::io::Result<()> {
+        let mut f = std::fs::OpenOptions::new().read(true).append(true).create(true).open(path)?;
+        f.lock_exclusive()?;
+        writeln!(f, "{row}")
+    };
+    if let Err(e) = append() {
+        eprintln!("Usage log incomplete: {e}");
+    }
+}
+
 /// Count one request of `kind` ("decision" or "llm"). With a cap set, an unusable counter fails closed.
 pub fn count(kind: &str) -> Result<()> {
     let up = kind.to_uppercase();
@@ -81,7 +100,7 @@ fn count_inner(kind: &str, cap: Option<&str>, who: Option<&str>, mine: Option<&s
             if cap.is_some() && path.parent().unwrap().join("calls").exists() {
                 return Err(e.into()); // lost mid-run: fail closed
             }
-            Map::from_iter([("decision".into(), json!(0)), ("llm".into(), json!(0))])
+            Map::from_iter([("decision".into(), json!(0)), ("llm".into(), json!(0)), ("image".into(), json!(0))])
         }
         Err(e) if cap.is_some() => return Err(e.into()),
         Err(_) => Map::new(),
@@ -90,6 +109,10 @@ fn count_inner(kind: &str, cap: Option<&str>, who: Option<&str>, mine: Option<&s
         && let Some(v) = old.remove("jev")
     {
         old.insert("decision".into(), v);
+    }
+    // A counter file from before image counting has no "image" total yet: none were counted, not unreadable.
+    if kind == "image" {
+        old.entry("image").or_insert(json!(0));
     }
     if let Some(cap) = cap {
         let total = old.get(kind).and_then(Value::as_i64).filter(|t| *t >= 0).ok_or_else(|| anyhow!("{kind} total is not a count"))?;
@@ -105,6 +128,7 @@ fn count_inner(kind: &str, cap: Option<&str>, who: Option<&str>, mine: Option<&s
     let data = json!({
         "decision": n("decision"),
         "llm": n("llm"),
+        "image": n("image"),
         "since": old.get("since").filter(|v| v.as_str().is_some_and(|s| !s.is_empty())).cloned().unwrap_or(json!(now)),
         "updated": now,
     });

@@ -123,6 +123,8 @@ pub struct DayRunner<'r> {
     /// Sets the guest clock (time-jump); None hands it back to real time.
     pub set_clock: Option<SetClock<'r>>,
     pub reactor: Option<&'r mut dyn React>,
+    /// Continuous planning (agenda.rs); None keeps the frozen plan.
+    pub agenda: Option<&'r mut dyn crate::agenda::Replan>,
     pub results: Vec<ItemResult>,
     /// Attached by the worker, never used to authorize an action.
     pub memory: Option<(std::path::PathBuf, String)>,
@@ -141,6 +143,7 @@ impl<'r> DayRunner<'r> {
             now: Box::new(|| chrono::Local::now().naive_local()),
             set_clock: None,
             reactor: None,
+            agenda: None,
             results: vec![],
             memory: None,
             keep_apps: BTreeSet::new(),
@@ -180,6 +183,15 @@ impl<'r> DayRunner<'r> {
         match (&mut self.set_clock, self.clock) {
             (Some(set), Clock::TimeJump) => set(None),
             _ => Ok(()),
+        }
+    }
+
+    /// Revise the remaining items before the slot at `at` (continuous planning); without an agenda they are kept.
+    pub fn replan(&mut self, day: NaiveDate, at: &str, remaining: Vec<PlanItem>) -> Result<Vec<PlanItem>> {
+        let log = self.log;
+        match self.agenda.as_mut() {
+            Some(a) => calls::on_day(day, || a.replan(log, day, at, remaining)),
+            None => Ok(remaining),
         }
     }
 

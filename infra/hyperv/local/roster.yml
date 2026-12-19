@@ -1,0 +1,322 @@
+---
+# Additive roster on the provisioned local srv01 (roster.ps1 uploads a kit and runs this through roster-run.sh).
+# Adds one generated company beside the base one: AD accounts, grommunio mailboxes, team shares, a chat team and chat
+# certificates, then makes its personas the login mailboxes. Nothing is deleted: the other companies' login mailboxes
+# become shared mailboxes (mail kept; the licence counts logins), their shares, accounts and chat stay. Needs no
+# package downloads, so the sealed firewall stays in place. roster.id 'base' only moves the logins back.
+- name: Local srv01 roster
+  hosts: localhost
+  connection: local
+  become: true
+  gather_facts: false
+  vars_files:
+    - "{{ repo_root }}/infra/ansible/group_vars/all/main.yml"
+    - guest-vars.yml
+    - "{{ secrets_file }}"
+  vars:
+    roster: "{{ lookup('ansible.builtin.file', repo_root ~ '/roster.json') | from_json }}"
+    helper: "{{ repo_root }}/infra/hyperv/local/roster-guest.py"
+    roster_share_root: "{{ share_root }}/{{ roster.id }}"
+    adding: "{{ roster.id != 'base' }}"
+  tasks:
+    - name: Inputs (validated by roster.py on the host; re-checked here against this server)
+      ansible.builtin.assert:
+        that:
+          - roster.id is match('^[a-z][a-z0-9-]{1,23}$')
+          - roster.personas | length > 0 and roster.logins | length <= grommunio_login_mailboxes | int
+          - roster.personas | difference(roster.logins) | length == 0
+          - roster.logins | difference(roster.people | map(attribute='user')) | length == 0
+          - roster.people | map(attribute='user') | select('match', '^[a-z][a-z0-9._-]{0,19}$') | list | length == roster.people | length
+          - ews_user not in roster.people | map(attribute='user')
+          - not adding or roster.chat.team.name is match('^[a-z][a-z0-9-]{1,63}$')
+          - not adding or roster.people | map(attribute='user') | intersect(roster.base.people | map(attribute='user')) | length == 0
+          - user_password_suffix | length >= 6
+        fail_msg: roster.json is malformed or over the grommunio licence ({{ grommunio_login_mailboxes }} logins)
+
+    - name: Provisioned lab (AD, grommunio, chat)
+      ansible.builtin.shell: |
+        set -e
+        test -f /var/lib/samba/private/sam.ldb
+        command -v grommunio-admin >/dev/null
+        test -x /opt/mattermost/bin/mmctl
+        test -f /etc/ludius-chat/pki/ca.key
+      changed_when: false
+
+    - name: Claim the roster's accounts, shares and chat team (refuses anything it does not own)
+      when: adding
+      ansible.builtin.command:
+        argv: [python3, "{{ helper }}", claim]
+        stdin: "{{ roster | to_json }}"
+      register: claimed
+      changed_when: true
+
+    - name: Login mailboxes to demote (for the base company, every roster's personas)
+      when: not adding
+      ansible.builtin.command:
+        argv: [python3, "{{ helper }}", logins]
+        stdin: "{{ roster | to_json }}"
+      register: logins
+      changed_when: false
+
+    - name: Demotion list
+      ansible.builtin.set_fact:
+        demote: "{{ ((claimed.stdout if adding else logins.stdout) | from_json).demote }}"
+
+    - name: AD accounts for the roster's people (created once, tagged with the roster)
+      when: adding
+      ansible.builtin.command:
+        argv:
+          - python3
+          - -c
+          - |
+            import json, subprocess, sys
+            data = json.load(sys.stdin)
+            existing = set(subprocess.check_output(['samba-tool', 'user', 'list'], text=True).split())
+            q = lambda *a: subprocess.run(['samba-tool', 'user', *a], check=True, stdout=subprocess.DEVNULL)
+            for p in data['people']:
+                u = p['user']
+                pw = u + data['suffix']
+                given, _, sur = p['name'].partition(' ')
+                if u in existing:
+                    q('setpassword', u, f'--newpassword={pw}')
+                else:
+                    q('create', u, pw, f'--given-name={given}', f'--surname={sur}', f'--mail-address={u}@{data["domain"]}',
+                      f'--description=Ludius roster {data["id"]}')
+                    print('changed')
+                q('setexpiry', u, '--noexpiry')
+        stdin: "{{ {'domain': domain, 'suffix': user_password_suffix, 'people': roster.people, 'id': roster.id} | to_json }}"
+      register: ad
+      changed_when: "'changed' in ad.stdout"
+      no_log: true
+
+    - name: The base company's accounts are in AD (reactivation creates nothing)
+      when: not adding
+      ansible.builtin.shell: |
+        set -e
+        for u in {{ roster.personas | map('quote') | join(' ') }}; do samba-tool user show "$u" >/dev/null; done
+      changed_when: false
+
+    - name: Other login mailboxes become shared (mail kept; under the licence before any new login)
+      ansible.builtin.shell: |
+        set -eo pipefail
+        addr="$U@{{ domain }}"
+        # read the whole list first: grep -q closing the pipe early would fail it under pipefail
+        users=$(grommunio-admin user query username 2>/dev/null)
+        if grep -q "^$addr[[:space:]]*$" <<<"$users"; then
+          grommunio-admin user modify "$addr" --status 4 >/dev/null
+        fi
+      args:
+        executable: /bin/bash
+      environment:
+        U: "{{ item }}"
+      loop: "{{ demote }}"
+      changed_when: false
+
+    - name: Mailbox per roster person (personas and managers log in, colleagues shared)
+      ansible.builtin.shell: |
+        set -eo pipefail
+        addr="$U@{{ domain }}"
+        # read the whole list first: grep -q closing the pipe early would fail it under pipefail
+        users=$(grommunio-admin user query username 2>/dev/null)
+        if grep -q "^$addr[[:space:]]*$" <<<"$users"; then
+          grommunio-admin user modify "$addr" --status "$STATUS" >/dev/null
+        elif [ "$CREATE" = 1 ]; then
+          grommunio-admin user create "$addr" --domain {{ domain }} --status "$STATUS" --property "displayname=$FULL" >/dev/null
+        else
+          echo "no mailbox $addr" >&2; exit 1
+        fi
+        if [ "$STATUS" = 0 ]; then grommunio-admin passwd "$addr" --password "$P" >/dev/null; fi
+      args:
+        executable: /bin/bash
+      environment:
+        U: "{{ item.user }}"
+        FULL: "{{ item.name }}"
+        P: "{{ item.user }}{{ user_password_suffix }}"
+        STATUS: "{{ '0' if item.user in roster.logins else '4' }}"
+        CREATE: "{{ '1' if adding else '0' }}"
+      loop: "{{ roster.people if adding else roster.people | selectattr('user', 'in', roster.personas) | list }}"
+      loop_control:
+        label: "{{ item.user }}"
+      changed_when: false
+      no_log: true
+
+    # ---- Team shares under share_root/<roster id>, one smb.conf block per roster ----
+
+    - name: Roster shares
+      when: adding
+      block:
+        - name: Roster share folder (users traverse it)
+          ansible.builtin.file:
+            path: "{{ roster_share_root }}"
+            state: directory
+            owner: root
+            group: root
+            mode: "0711"
+
+        - name: Share folders (owner and mode then come from the NT ACL below)
+          ansible.builtin.file:  # noqa: risky-file-permissions
+            path: "{{ roster_share_root }}/{{ item.key }}"
+            state: directory
+          loop: "{{ roster.shares | dict2items }}"
+          loop_control:
+            label: "{{ item.key }}"
+
+        - name: Share ACLs (SYSTEM and admins full, members modify, reader read)
+          ansible.builtin.shell: |
+            set -eo pipefail
+            sid() { wbinfo --name-to-sid "{{ domain_netbios }}\\$1" | awk '{print $1}'; }
+            acl="O:BAG:DUD:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;$(sid {{ share_reader }}))"
+            for u in {{ item.value | map('quote') | join(' ') }}; do acl+="(A;OICI;0x1301bf;;;$(sid "$u"))"; done
+            samba-tool ntacl set "$acl" "{{ roster_share_root }}/{{ item.key }}"
+          args:
+            executable: /bin/bash
+          loop: "{{ roster.shares | dict2items }}"
+          loop_control:
+            label: "{{ item.key }}"
+          changed_when: false
+
+        - name: Share definitions (this roster's block only)
+          ansible.builtin.blockinfile:
+            path: /etc/samba/smb.conf
+            marker: "# {mark} ludius roster {{ roster.id }} shares"
+            block: |
+              {% for name, members in roster.shares.items() %}
+              [{{ name }}]
+                  path = {{ roster_share_root }}/{{ name }}
+                  read only = no
+                  valid users = {{ (members + [share_reader]) | map('regex_replace', '^', domain_netbios ~ '\\') | join(' ') }}
+                  read list = {{ domain_netbios }}\{{ share_reader }}
+              {% endfor %}
+            validate: testparm -s --suppress-prompt %s
+          register: shares_conf
+
+        - name: Reload Samba shares
+          ansible.builtin.command: smbcontrol all reload-config
+          when: shares_conf is changed
+          changed_when: true
+
+    # ---- Chat: certificates, SSO users and a team of its own ----
+
+    - name: Roster chat
+      when: adding
+      block:
+        - name: Client certificate per roster person (keys stay here)
+          ansible.builtin.shell: |
+            set -euo pipefail
+            umask 077; cd /etc/ludius-chat/pki
+            sign() { local f=$1; shift; openssl x509 -req -in "$f.csr" -CA ca.crt -CAkey ca.key -CAcreateserial -days 3650 -out "$f.crt" -extfile <(printf '%s\n' "$@" basicConstraints=CA:false); }
+            for u in {{ roster.people | map(attribute='user') | map('quote') | join(' ') }}; do
+              [ -f "clients/$u.p12" ] && continue
+              openssl req -newkey rsa:2048 -nodes -keyout "clients/$u.key" -out "clients/$u.csr" -subj "/CN=$u" 2>/dev/null
+              sign "clients/$u" extendedKeyUsage=clientAuth
+              openssl pkcs12 -export -in "clients/$u.crt" -inkey "clients/$u.key" -out "clients/$u.p12" -passout pass: \
+                -certpbe PBE-SHA1-3DES -keypbe PBE-SHA1-3DES -macalg sha1
+              echo changed
+            done
+          args:
+            executable: /bin/bash
+          register: pki
+          changed_when: "'changed' in pki.stdout"
+
+        - name: Output folder (fetched back to the host)
+          ansible.builtin.file:
+            path: "{{ chat_pki_dir }}"
+            state: directory
+            mode: "0700"
+
+        - name: Chat CA and the roster personas' client certificates to the output folder
+          ansible.builtin.copy:
+            src: /etc/ludius-chat/pki/{{ item }}
+            dest: "{{ chat_pki_dir }}/{{ item | basename }}"
+            remote_src: true
+            mode: "0600"
+          loop: "{{ ['ca.crt'] + roster.personas | map('regex_replace', '^(.*)$', 'clients/\\1.p12') | list }}"
+
+        - name: SSO users (existing ones kept, roster people added)
+          ansible.builtin.command:
+            argv: [python3, "{{ helper }}", sso]
+            stdin: "{{ {'people': roster.people, 'mail_domain': mail_domain, 'file': '/etc/ludius-chat/users.json'} | to_json }}"
+          register: sso
+          changed_when: "'changed' in sso.stdout"
+
+        - name: SSO shim reloads its users
+          ansible.builtin.systemd_service:
+            name: chat-sso
+            state: restarted
+          when: sso is changed
+
+        - name: Mattermost API up
+          ansible.builtin.uri:
+            url: http://127.0.0.1:8065/api/v4/system/ping
+          register: mm_ping
+          retries: 100
+          delay: 3
+          until: mm_ping is succeeded
+          changed_when: false
+
+        - name: Roster chat setup script (the chat01 template with the roster's team, channels and people)
+          ansible.builtin.template:
+            src: "{{ chat_role_dir }}/templates/chat-setup.sh.j2"
+            dest: /usr/local/sbin/chat-setup-{{ roster.id }}
+            mode: "0755"
+          vars:
+            chat: "{{ roster.chat }}"
+            people: "{{ roster.people }}"
+            team_channels: "{{ roster.team_channels }}"
+
+        - name: Team, channels and users (SSO only)
+          ansible.builtin.command: /usr/local/sbin/chat-setup-{{ roster.id }}
+          register: setup
+          changed_when: "'changed' in setup.stdout"
+
+    - name: Roster registry folder
+      ansible.builtin.file:
+        path: /etc/ludius-rosters
+        state: directory
+        mode: "0755"
+
+    - name: Active roster
+      ansible.builtin.copy:
+        dest: /etc/ludius-rosters/active
+        content: "{{ roster.id }}\n"
+        mode: "0644"
+
+    # ---- Checks: the roster works from outside the configuration, and the other companies' data is still there ----
+
+    - name: Roster checks (Kerberos, EWS log-in, internal and external mail, shares, chat certificate; kept and demoted data)
+      tags: [local_checks]
+      ansible.builtin.command:
+        argv: [python3, "{{ repo_root }}/infra/hyperv/local/guest-check.py"]
+        stdin: "{{ check_input | to_json }}"
+      vars:
+        check_input:
+          domain: "{{ domain }}"
+          netbios: "{{ domain_netbios }}"
+          ip: "{{ srv01_ip }}"
+          ca: /etc/grommunio-common/ssl/ca.crt
+          personas: "{{ roster.personas }}"
+          suffix: "{{ user_password_suffix }}"
+          admin_password: "{{ dc_admin_password }}"
+          reader: "{{ share_reader }}"
+          reader_password: "{{ ews_password }}"
+          shares: "{{ roster.shares }}"
+          chat_host: "{{ chat_host }}"
+          intranet_host: ""
+          intranet_id: ""
+          kept_accounts: "{{ (roster.base.people | map(attribute='user') | list) if adding else [] }}"
+          kept_mailboxes: "{{ demote }}"
+          refused_logins: "{{ demote }}"
+      no_log: true
+      failed_when: false
+      register: checks
+      changed_when: false
+
+    - name: Check results
+      tags: [local_checks]
+      ansible.builtin.debug:
+        msg: "{{ checks.stdout_lines }}"
+
+    - name: Require all roster probes to pass
+      tags: [local_checks]
+      ansible.builtin.assert:
+        that: checks.rc == 0

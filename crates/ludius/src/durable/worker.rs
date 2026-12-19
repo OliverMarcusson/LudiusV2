@@ -16,11 +16,11 @@ use temporalio_macros::activities;
 use temporalio_sdk::ApplicationFailure;
 use temporalio_sdk::activities::ActivityContext;
 
-use super::{DayEnd, DayInput, DayOwner, Done, Fire, Reservation, SlotInput, load_day, workflow_id};
+use super::{DayEnd, DayInput, DayOwner, Done, Fire, ReplanInput, Reservation, SlotInput, load_day, workflow_id};
 use crate::calls::CapReached;
 use crate::day::{DayRunner, Desk, ItemResult, Live};
 use crate::nightly::worker::{Final, is_final};
-use crate::planner::{DayPlan, World};
+use crate::planner::{DayPlan, PlanItem, World};
 use crate::runner::{Clock, GroundTruth, now_ms};
 use crate::tasks::Persona;
 
@@ -189,12 +189,14 @@ fn day_thread(cfg: &Config, inp: &DayInput, ready: &mpsc::Sender<Result<()>>, jo
         let llm = |model_var: &str| LlmClient::new(&cfg.key, Some(std::env::var(model_var).as_deref().unwrap_or(DEFAULT_MODEL)));
         let planner = |on: bool| if on && !cfg.key.is_empty() { llm("LUDIUS_PLANNER_MODEL").map(Some) } else { Ok(None) };
         let planner = (planner(env("LUDIUS_ASSIST") != "0")?, planner(true)?);
+        // continuous personas: the agenda's content writer (None without a key: revisions still run, no initiative)
+        let agenda = if inp.continuous && !cfg.key.is_empty() { Some(llm("LUDIUS_PLANNER_MODEL")?) } else { None };
         let react = if cfg.key.is_empty() || (!crate::chat::available() && !crate::mail::available()) { None } else { Some((llm("LUDIUS_REACT_MODEL")?, DecisionsClient::new(&cfg.key, None, None)?)) };
         let digest = Sha256::digest(format!("{}/{user}/{}", cfg.vm, inp.plan.date));
         let visual = crate::visual::from_env(&cfg.key)?;
-        Ok((decider, log, planner, react, visual, u32::from_be_bytes(digest[..4].try_into()?) as u64, crate::planner::templates()?, crate::policy::Policy::from_env()?))
+        Ok((decider, log, planner, react, visual, u32::from_be_bytes(digest[..4].try_into()?) as u64, crate::planner::templates()?, crate::policy::Policy::from_env()?, agenda))
     })();
-    let (decider, log, planner, react, visual, seed, templates, policy) = match built {
+    let (decider, log, planner, react, visual, seed, templates, policy, agenda_llm) = match built {
         Ok(b) => b,
         Err(e) => {
             let _ = ready.send(Err(e));
@@ -215,9 +217,18 @@ fn day_thread(cfg: &Config, inp: &DayInput, ready: &mpsc::Sender<Result<()>>, jo
         crate::day::React::reserve(&mut r, &inp.plan);
         r
     });
+    let mut agenda = inp.continuous.then(|| {
+        let mut a = crate::agenda::Agenda::new(cfg.persona.clone(), templates.clone(), policy.clone(), cfg.runs.clone());
+        a.existing = Box::new(|| crate::world_state::existing_files(&world, &user));
+        match &agenda_llm {
+            Some(llm) => a.with_writer(llm),
+            None => a,
+        }
+    });
     let mut day = DayRunner::new(templates, &log, inp.clock, seed);
     day.memory = Some((cfg.runs.clone(), user.clone()));
     day.reactor = reactor.as_mut().map(|r| r as &mut dyn crate::day::React);
+    day.agenda = agenda.as_mut().map(|a| a as &mut dyn crate::agenda::Replan);
     crate::progress::write(&cfg.runs, &user, "preparing", "ready", "Desktop connected, starting day", &inp.plan.date);
     let _ = ready.send(Ok(()));
     let mut desk = Live { runner: &mut runner, session: &session };
@@ -314,6 +325,17 @@ impl DayActivities {
                 let date = Self::attempt(day, &i, &s)?;
                 let mut interrupts = s.interrupts.clone();
                 Ok(day.slot(desk, date, &s.item, &mut interrupts, s.jump_at.as_deref())?.iter().map(done).collect())
+            })
+        })
+        .await
+    }
+
+    #[activity(name = "replan")]
+    pub async fn replan(self: Arc<Self>, ctx: ActivityContext, r: ReplanInput) -> Result<Vec<PlanItem>, ActivityError> {
+        self.blocking(&ctx, move |me, i, beat| {
+            me.on_day(&i.key, beat, move |day, _| {
+                let date = NaiveDate::parse_from_str(&r.date, "%Y-%m-%d")?;
+                day.replan(date, &r.at, r.remaining)
             })
         })
         .await

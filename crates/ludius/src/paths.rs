@@ -9,6 +9,14 @@ pub fn runs() -> PathBuf {
     std::env::var_os("LUDIUS_RUNS").map(PathBuf::from).unwrap_or_else(|| root().join("runs"))
 }
 
+/// The company catalogue: LUDIUS_COMPANIES, else `companies` next to runs/ (same filesystem: archiving renames).
+pub fn companies() -> PathBuf {
+    std::env::var_os("LUDIUS_COMPANIES").map(PathBuf::from).unwrap_or_else(|| {
+        let runs = runs();
+        runs.parent().map(|p| p.join("companies")).unwrap_or_else(|| PathBuf::from("companies"))
+    })
+}
+
 /// Templates, apps, personas: LUDIUS_DATA, else data/ in the checkout.
 pub fn data() -> PathBuf {
     std::env::var_os("LUDIUS_DATA").map(PathBuf::from).unwrap_or_else(|| root().join("data"))

@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import { ChevronDown, Play, RotateCcw, SlidersHorizontal, Square, Terminal } from "lucide-react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Play, RotateCcw, Square, Terminal, TriangleAlert } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -11,15 +11,33 @@ import {
   type Catalog,
   type ClockPacing,
   type RunControl,
+  type RunMode,
   type RunPhase,
   startRun,
   stopRun,
   unwarpClocks,
+  useRun,
   useRunControl,
 } from "@/lib/console";
 import { Portrait } from "./portraits";
 
-const DAY_CHOICES = ["1", "2", "3", "5"] as const;
+const MODES: { key: RunMode; label: string; note: string }[] = [
+  {
+    key: "warp",
+    label: "Test warp",
+    note: "Jumps range clocks forward and plays future weekdays. Leaves clock-change events: never for delivery.",
+  },
+  {
+    key: "live",
+    label: "Test live",
+    note: "Plays today on real clocks, once. For template and guardrail checks without a clock jump.",
+  },
+  {
+    key: "production",
+    label: "Production",
+    note: "Ages the range on real clocks: plans every night and plays every day until stopped.",
+  },
+];
 
 function nextWeekdayAfter(isoDate: string): string {
   const parts = isoDate.split("-").map(Number);
@@ -55,17 +73,25 @@ function formatMultiplier(value: number): string {
   return `${Number(value.toFixed(2))}×`;
 }
 
+function modeOf(ctrl: RunControl): RunMode | "unwarp" | null {
+  return ctrl.params?.mode ?? ctrl.kind;
+}
+
 function summarizeActiveRun(ctrl: RunControl): string {
-  if (ctrl.kind === "unwarp") return "Resetting range clocks to real time";
+  const mode = modeOf(ctrl);
+  if (mode === "unwarp") return "Resetting range clocks to real time";
   const p = ctrl.params;
-  if (!p) return ctrl.kind === "live" ? "Live run active" : "Warp run active";
+  if (!p) return mode === "production" ? "Production run active" : mode === "live" ? "Live run active" : "Warp run active";
   const parts: string[] = [];
-  if (p.warp === false || ctrl.kind === "live") {
+  if (mode === "production") {
+    parts.push(`Production · plan ${p.planAt ?? "?"}, day ${p.dayAt ?? "?"} ${p.timezone ?? ""}`.trim());
+    if (p.today) parts.push("started today");
+  } else if (mode === "live") {
     parts.push(p.start ? `Live run (${p.start})` : "Live run (real clocks)");
   } else {
     parts.push(p.start ? `Warp from ${p.start} (${p.days ?? 1}d)` : "Warp run");
   }
-  if (p.clock) parts.push(p.clock);
+  if (p.clock && mode !== "production") parts.push(p.clock);
   if (typeof p.social === "number") {
     parts.push(p.social === 0 ? "gossip off" : `gossip ${formatMultiplier(p.social)}`);
   }
@@ -74,9 +100,12 @@ function summarizeActiveRun(ctrl: RunControl): string {
 
 function summarizeActiveDetail(ctrl: RunControl): string {
   if (ctrl.stopping) {
-    return ctrl.kind === "live"
-      ? "Stopping workers…"
-      : "Stopping workers and restoring real-time clocks…";
+    const mode = modeOf(ctrl);
+    return mode === "production"
+      ? "Stopping workers and pausing the daily schedules…"
+      : mode === "live"
+        ? "Stopping workers…"
+        : "Stopping workers and restoring real-time clocks…";
   }
   const p = ctrl.params;
   const bits: string[] = [];
@@ -86,6 +115,7 @@ function summarizeActiveDetail(ctrl: RunControl): string {
   if (p?.escalate === false) bits.push("escalation off");
   if (p?.decisionCap) bits.push(`decision cap ${p.decisionCap}`);
   if (p?.llmCap) bits.push(`LLM cap ${p.llmCap}`);
+  if (ctrl.startedAt) bits.push(`since ${new Date(ctrl.startedAt).toLocaleString()}`);
   return bits.length > 0 ? bits.join(" · ") : "Managed by console";
 }
 
@@ -96,30 +126,97 @@ function parseOptionalInt(raw: string): number | null {
   return Number.isFinite(n) ? n : null;
 }
 
-export function RunControls({
-  catalog,
-  runPhase,
+/** A titled section; `wide` puts the title above the content instead of beside it (for tables). */
+export function Group({ title, note, wide, children }: { title: string; note?: string; wide?: boolean; children: ReactNode }) {
+  return (
+    <fieldset className={cn("grid gap-x-8 gap-y-4 border-t py-5", !wide && "lg:grid-cols-[14rem_1fr]")}>
+      <legend className="sr-only">{title}</legend>
+      <div aria-hidden="true">
+        <p className="text-sm font-medium">{title}</p>
+        {note && <p className="mt-1 text-xs leading-snug text-muted-foreground">{note}</p>}
+      </div>
+      <div className="min-w-0">{children}</div>
+    </fieldset>
+  );
+}
+
+export function Label({ htmlFor, children }: { htmlFor?: string; children: ReactNode }) {
+  const cls = "mb-1.5 block text-xs font-medium text-muted-foreground";
+  return htmlFor ? (
+    <label htmlFor={htmlFor} className={cls}>
+      {children}
+    </label>
+  ) : (
+    <span className={cls}>{children}</span>
+  );
+}
+
+function SwitchRow({
+  id,
+  label,
+  note,
+  checked,
+  onChange,
 }: {
-  catalog: Catalog | null;
-  runPhase: RunPhase;
+  id: string;
+  label: string;
+  note: string;
+  checked: boolean;
+  onChange: (v: boolean) => void;
 }) {
+  return (
+    <div className="flex items-start justify-between gap-3 rounded-md border bg-background/60 p-3">
+      <div>
+        <label htmlFor={id} className="block text-xs font-medium text-foreground">
+          {label}
+        </label>
+        <p className="mt-0.5 text-[11px] leading-snug text-muted-foreground">{note}</p>
+      </div>
+      <Switch id={id} checked={checked} onCheckedChange={onChange} />
+    </div>
+  );
+}
+
+function ActiveRun({ ctrl, pending, onStop }: { ctrl: RunControl; pending: boolean; onStop: () => void }) {
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-4 border-y py-4">
+      <div className="flex min-w-0 items-center gap-3">
+        <span className="size-2 shrink-0 rounded-full bg-live" aria-hidden="true" />
+        <div className="min-w-0">
+          <p className="text-sm font-medium">{summarizeActiveRun(ctrl)}</p>
+          <p className="text-xs text-muted-foreground">{summarizeActiveDetail(ctrl)}</p>
+        </div>
+      </div>
+      <Button type="button" variant="destructive" size="sm" disabled={ctrl.stopping || pending} onClick={onStop}>
+        <Square className="size-3" aria-hidden="true" />
+        {ctrl.stopping || pending ? "Stopping…" : "Stop run"}
+      </Button>
+    </div>
+  );
+}
+
+export function RunManager({ catalog }: { catalog: Catalog | null }) {
   const state = useRunControl();
   const ctrl = state.data;
+  const runPhase: RunPhase | undefined = useRun().data?.phase;
   const people = useMemo(() => catalog?.people ?? [], [catalog]);
 
-  const [timeMode, setTimeMode] = useState<"warp" | "live">("warp");
+  const [mode, setMode] = useState<RunMode>("warp");
   const [clock, setClock] = useState<ClockPacing>("compressed");
   const [startDate, setStartDate] = useState("");
-  const [days, setDays] = useState("1");
+  const [days, setDays] = useState(1);
+  const [planAt, setPlanAt] = useState("22:00");
+  const [dayAt, setDayAt] = useState("06:30");
+  const [timezone, setTimezone] = useState("Europe/Stockholm");
+  const [today, setToday] = useState(false);
   const [social, setSocial] = useState(1.0);
   const [selected, setSelected] = useState<string[] | null>(null);
-
-  const [showAdvanced, setShowAdvanced] = useState(false);
   const [assist, setAssist] = useState(true);
   const [visual, setVisual] = useState(false);
   const [escalate, setEscalate] = useState(true);
   const [decisionCap, setDecisionCap] = useState("");
   const [llmCap, setLlmCap] = useState("");
+  const [armedFor, setArmedFor] = useState<string | null>(null);
 
   const [pending, setPending] = useState<"start" | "stop" | "unwarp" | null>(null);
   const [showLogs, setShowLogs] = useState(false);
@@ -145,34 +242,53 @@ export function RunControls({
     }
   }, [showLogs, ctrl?.logs?.length]);
 
-  if (!ctrl || !ctrl.enabled) return null;
+  if (!ctrl) {
+    return <p className="text-sm text-muted-foreground">Reading run control…</p>;
+  }
+  if (!ctrl.enabled) {
+    return (
+      <p className="rounded-md border px-4 py-3 text-sm text-muted-foreground">
+        This console is read only. Start it with CONSOLE_RUN_CONTROL=1 or CONSOLE_RUN_SCRIPT to manage runs here.
+      </p>
+    );
+  }
 
-  const warp = timeMode === "warp";
+  const production = mode === "production";
+  const warp = mode === "warp";
+  const pacing: ClockPacing = production ? "realtime" : clock;
   const phaseActive = runPhase === "planning" || runPhase === "preparing" || runPhase === "running";
   const busy = ctrl.active || pending !== null;
-  const advancedModified =
-    !assist || visual || !escalate || decisionCap.trim() !== "" || llmCap.trim() !== "";
+  const hasLogs = (ctrl.logs?.length ?? 0) > 0;
+  const canStart =
+    !busy && !phaseActive && effectiveUsers.length > 0 && (!warp || Boolean(effectiveStartDate));
+  const capUnit = production ? "per persona per day" : "per persona";
+  // A production start is confirmed twice; any change to what it schedules disarms it.
+  const armKey = JSON.stringify([mode, planAt, dayAt, timezone, today, effectiveUsers]);
+  const armed = production && armedFor === armKey;
 
   function toggleUser(user: string) {
     setSelected((prev) => {
       const current = prev ?? people.map((p) => p.user);
-      return current.includes(user)
-        ? current.filter((u) => u !== user)
-        : [...current, user];
+      return current.includes(user) ? current.filter((u) => u !== user) : [...current, user];
     });
   }
 
   async function onStart(e: React.FormEvent) {
     e.preventDefault();
     if (warp && !effectiveStartDate) return;
+    if (production && !armed) {
+      setArmedFor(armKey);
+      return;
+    }
     setLocalError(null);
     setPending("start");
     try {
       await startRun({
+        mode,
         warp,
-        clock,
+        clock: pacing,
         start: warp ? effectiveStartDate : "",
-        days: warp ? Number(days) : 1,
+        days: warp ? days : 1,
         users: effectiveUsers,
         social,
         assist,
@@ -180,11 +296,17 @@ export function RunControls({
         escalate,
         decisionCap: parseOptionalInt(decisionCap),
         llmCap: parseOptionalInt(llmCap),
+        planAt,
+        dayAt,
+        timezone,
+        today: production && today,
       });
       toast.success(
-        warp
-          ? `Warp run started (${effectiveStartDate}, ${days}d, ${clock})`
-          : `Live run started for today (${clock}, real clocks)`,
+        production
+          ? `Production run started (plan ${planAt}, day ${dayAt} ${timezone})`
+          : warp
+            ? `Warp run started (${effectiveStartDate}, ${days}d, ${pacing})`
+            : `Live run started for today (${pacing}, real clocks)`,
       );
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Failed to start run";
@@ -192,6 +314,7 @@ export function RunControls({
       toast.error(msg);
     } finally {
       setPending(null);
+      setArmedFor(null);
     }
   }
 
@@ -200,11 +323,7 @@ export function RunControls({
     setPending("stop");
     try {
       await stopRun();
-      toast(
-        ctrl?.kind === "live"
-          ? "Stopping live run"
-          : "Stopping run and resetting range clocks",
-      );
+      toast(modeOf(ctrl!) === "production" ? "Stopping production run and pausing schedules" : "Stopping run");
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Failed to stop run";
       setLocalError(msg);
@@ -229,300 +348,258 @@ export function RunControls({
     }
   }
 
-  const hasLogs = (ctrl.logs?.length ?? 0) > 0;
-  const canStart =
-    !busy &&
-    !phaseActive &&
-    effectiveUsers.length > 0 &&
-    (!warp || Boolean(effectiveStartDate));
-
   return (
-    <section
-      aria-label="Run controls"
-      className="overflow-hidden rounded-lg border bg-card"
-    >
-      {ctrl.active ? (
-        <div className="flex flex-wrap items-center justify-between gap-4 p-4 sm:p-5">
-          <div className="flex items-center gap-3">
-            <span className="size-2 shrink-0 rounded-full bg-live" aria-hidden="true" />
-            <div>
-              <p className="text-sm font-medium">{summarizeActiveRun(ctrl)}</p>
-              <p className="text-xs text-muted-foreground">
-                {summarizeActiveDetail(ctrl)}
-              </p>
-            </div>
-          </div>
-          <div className="flex items-center gap-2">
-            {hasLogs && (
-              <Button
-                type="button"
+    <div className="space-y-6">
+      <div>
+        <h1 className="text-2xl font-semibold tracking-tight">Runs</h1>
+        <p className="mt-1 text-sm text-muted-foreground">
+          Start test warps and production runs. One run at a time; progress shows on{" "}
+          <a className="link" href="#/status">
+            Status
+          </a>
+          .
+        </p>
+      </div>
+
+      <section aria-label="Run manager">
+        {ctrl.active ? (
+          <ActiveRun ctrl={ctrl} pending={pending === "stop"} onStop={onStop} />
+        ) : (
+          <form onSubmit={onStart}>
+            <div className="pb-5">
+              <Label>Run type</Label>
+              <ToggleGroup
+                type="single"
                 variant="outline"
                 size="sm"
-                onClick={() => setShowLogs((v) => !v)}
+                spacing={0}
+                value={mode}
+                onValueChange={(v) => {
+                  if (v === "warp" || v === "live" || v === "production") setMode(v);
+                }}
+                aria-label="Run type"
               >
-                <Terminal className="size-3.5" aria-hidden="true" />
-                {showLogs ? "Hide output" : "Runner output"}
-              </Button>
-            )}
-            <Button
-              type="button"
-              variant="destructive"
-              size="sm"
-              disabled={ctrl.stopping || pending === "stop"}
-              onClick={onStop}
+                {MODES.map((m) => (
+                  <ToggleGroupItem key={m.key} value={m.key} className="h-9 px-3">
+                    {m.label}
+                  </ToggleGroupItem>
+                ))}
+              </ToggleGroup>
+              <p className="mt-2 text-xs text-muted-foreground">{MODES.find((m) => m.key === mode)?.note}</p>
+            </div>
+
+            <Group
+              title="Timing"
+              note={
+                production
+                  ? "Production is always realtime. Schedules replace any kept from an earlier run."
+                  : "Compressed plays sessions back to back; realtime waits for each item's time."
+              }
             >
-              <Square className="size-3" aria-hidden="true" />
-              {ctrl.stopping || pending === "stop" ? "Stopping…" : "Stop run"}
-            </Button>
-          </div>
-        </div>
-      ) : (
-        <form onSubmit={onStart}>
-          <div className="space-y-5 p-4 sm:p-5">
-            {/* Row 1: Time mode, date/days, and pacing */}
-            <div className="flex flex-wrap items-end gap-x-6 gap-y-4">
-              <div>
-                <span className="mb-1.5 block text-xs font-medium text-muted-foreground">
-                  Clock mode
-                </span>
-                <ToggleGroup
-                  type="single"
-                  variant="outline"
-                  size="sm"
-                  spacing={0}
-                  value={timeMode}
-                  onValueChange={(v) => {
-                    if (v === "warp" || v === "live") setTimeMode(v);
-                  }}
-                  aria-label="Clock mode"
-                >
-                  <ToggleGroupItem value="warp" className="h-9 px-3">
-                    Warp time
-                  </ToggleGroupItem>
-                  <ToggleGroupItem value="live" className="h-9 px-3">
-                    No warp (live)
-                  </ToggleGroupItem>
-                </ToggleGroup>
-              </div>
-
-              {warp ? (
-                <>
-                  <div className="w-40">
-                    <label
-                      htmlFor="warp-start-date"
-                      className="mb-1.5 block text-xs font-medium text-muted-foreground"
-                    >
-                      Start date
-                    </label>
-                    <Input
-                      id="warp-start-date"
-                      type="date"
-                      value={effectiveStartDate}
-                      min={ctrl.defaultStart}
-                      onChange={(e) => setStartDate(e.target.value)}
-                      required
-                      className="h-9 tabular-nums"
-                    />
-                  </div>
-
+              <div className="flex flex-wrap items-end gap-x-6 gap-y-4">
+                {warp && (
+                  <>
+                    <div className="w-40">
+                      <Label htmlFor="run-start-date">Start date</Label>
+                      <Input
+                        id="run-start-date"
+                        type="date"
+                        value={effectiveStartDate}
+                        min={ctrl.defaultStart}
+                        onChange={(e) => setStartDate(e.target.value)}
+                        required
+                        className="h-9 tabular-nums"
+                      />
+                    </div>
+                    <div className="w-28">
+                      <Label htmlFor="run-days">Weekdays (1–7)</Label>
+                      <Input
+                        id="run-days"
+                        type="number"
+                        min={1}
+                        max={7}
+                        value={days}
+                        onChange={(e) => setDays(Math.min(7, Math.max(1, Number(e.target.value) || 1)))}
+                        className="h-9 tabular-nums"
+                      />
+                    </div>
+                  </>
+                )}
+                {mode === "live" && (
                   <div>
-                    <span className="mb-1.5 block text-xs font-medium text-muted-foreground">
-                      Simulated days
-                    </span>
-                    <ToggleGroup
-                      type="single"
-                      variant="outline"
-                      size="sm"
-                      spacing={0}
-                      value={days}
-                      onValueChange={(v) => {
-                        if (v) setDays(v);
-                      }}
-                      aria-label="Simulated days"
-                    >
-                      {DAY_CHOICES.map((d) => (
-                        <ToggleGroupItem
-                          key={d}
-                          value={d}
-                          className="h-9 px-3 tabular-nums"
-                        >
-                          {d}d
-                        </ToggleGroupItem>
-                      ))}
-                    </ToggleGroup>
+                    <Label>Run date</Label>
+                    <div className="flex h-9 items-center gap-2 rounded-md border border-dashed bg-muted/35 px-3 text-sm">
+                      <span className="font-medium tabular-nums">{ctrl.today || "Today"}</span>
+                      <span className="text-xs text-muted-foreground">Real VM clocks</span>
+                    </div>
                   </div>
-                </>
-              ) : (
+                )}
+                {production && (
+                  <>
+                    <div className="w-32">
+                      <Label htmlFor="run-plan-at">Plan next day at</Label>
+                      <Input
+                        id="run-plan-at"
+                        type="time"
+                        value={planAt}
+                        onChange={(e) => setPlanAt(e.target.value)}
+                        required
+                        className="h-9 tabular-nums"
+                      />
+                    </div>
+                    <div className="w-32">
+                      <Label htmlFor="run-day-at">Start day at</Label>
+                      <Input
+                        id="run-day-at"
+                        type="time"
+                        value={dayAt}
+                        onChange={(e) => setDayAt(e.target.value)}
+                        required
+                        className="h-9 tabular-nums"
+                      />
+                    </div>
+                    <div className="w-52">
+                      <Label htmlFor="run-timezone">Time zone</Label>
+                      <Input
+                        id="run-timezone"
+                        value={timezone}
+                        onChange={(e) => setTimezone(e.target.value)}
+                        required
+                        spellCheck={false}
+                        className="h-9"
+                      />
+                    </div>
+                    <div className="flex h-9 items-center gap-2">
+                      <Switch id="run-today" checked={today} onCheckedChange={setToday} />
+                      <label htmlFor="run-today" className="text-sm">
+                        Also plan and play today
+                      </label>
+                    </div>
+                  </>
+                )}
                 <div>
-                  <span className="mb-1.5 block text-xs font-medium text-muted-foreground">
-                    Run date
-                  </span>
-                  <div className="flex h-9 items-center gap-2 rounded-md border border-dashed bg-muted/35 px-3 text-sm">
-                    <span className="font-medium tabular-nums">
-                      {ctrl.today || "Today"}
-                    </span>
-                    <span className="text-xs text-muted-foreground">
-                      Real VM clocks
-                    </span>
-                  </div>
-                </div>
-              )}
-
-              <div>
-                <span className="mb-1.5 block text-xs font-medium text-muted-foreground">
-                  Day pacing
-                </span>
-                <ToggleGroup
-                  type="single"
-                  variant="outline"
-                  size="sm"
-                  spacing={0}
-                  value={clock}
-                  onValueChange={(v) => {
-                    if (v === "compressed" || v === "realtime") setClock(v);
-                  }}
-                  aria-label="Day pacing"
-                >
-                  <ToggleGroupItem value="compressed" className="h-9 px-3">
-                    Compressed
-                  </ToggleGroupItem>
-                  <ToggleGroupItem value="realtime" className="h-9 px-3">
-                    Realtime
-                  </ToggleGroupItem>
-                </ToggleGroup>
-              </div>
-            </div>
-
-            {/* Row 2: Gossip slider and personas */}
-            <div className="flex flex-wrap items-start gap-x-8 gap-y-4 border-t pt-4">
-              <div className="w-full sm:w-64">
-                <div className="mb-2 flex items-baseline justify-between gap-2">
-                  <label
-                    htmlFor="gossip-slider"
-                    className="text-xs font-medium text-muted-foreground"
+                  <Label>Pacing</Label>
+                  <ToggleGroup
+                    type="single"
+                    variant="outline"
+                    size="sm"
+                    spacing={0}
+                    value={pacing}
+                    disabled={production}
+                    onValueChange={(v) => {
+                      if (v === "compressed" || v === "realtime") setClock(v);
+                    }}
+                    aria-label="Pacing"
                   >
-                    Gossip &amp; social
-                  </label>
-                  <span className="text-xs font-medium tabular-nums text-foreground">
-                    {socialLabel(social)} · {formatMultiplier(social)}
-                  </span>
-                </div>
-                <Slider
-                  id="gossip-slider"
-                  aria-label="Gossip and social activity multiplier"
-                  min={0}
-                  max={3}
-                  step={0.25}
-                  value={[social]}
-                  onValueChange={(v) => {
-                    if (typeof v[0] === "number") setSocial(v[0]);
-                  }}
-                />
-                <div className="mt-1.5 flex justify-between text-[11px] text-muted-foreground tabular-nums">
-                  <span>Off (0×)</span>
-                  <span>Normal (1×)</span>
-                  <span>High (3×)</span>
+                    <ToggleGroupItem value="compressed" className="h-9 px-3">
+                      Compressed
+                    </ToggleGroupItem>
+                    <ToggleGroupItem value="realtime" className="h-9 px-3">
+                      Realtime
+                    </ToggleGroupItem>
+                  </ToggleGroup>
                 </div>
               </div>
+            </Group>
 
-              {people.length > 0 && (
-                <div className="min-w-0 flex-1">
-                  <span className="mb-1.5 block text-xs font-medium text-muted-foreground">
-                    Personas ({effectiveUsers.length} of {people.length})
-                  </span>
-                  <div className="flex flex-wrap gap-1.5">
-                    {people.map((p) => {
-                      const on = effectiveUsers.includes(p.user);
-                      return (
-                        <button
-                          key={p.user}
-                          type="button"
-                          aria-pressed={on}
-                          onClick={() => toggleUser(p.user)}
-                          className={cn(
-                            "inline-flex h-9 items-center gap-2 rounded-md border px-2.5 text-sm transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                            on
-                              ? "border-foreground/40 bg-accent text-foreground"
-                              : "border-border bg-background text-muted-foreground opacity-65 hover:opacity-100",
-                          )}
-                        >
-                          <Portrait person={p} className="size-5" />
-                          <span>{p.name}</span>
-                        </button>
-                      );
-                    })}
+            <Group title="Personas" note={`${effectiveUsers.length} of ${people.length} selected`}>
+              <div className="mb-2 flex gap-2">
+                <Button type="button" variant="ghost" size="sm" onClick={() => setSelected(null)}>
+                  All
+                </Button>
+                <Button type="button" variant="ghost" size="sm" onClick={() => setSelected([])}>
+                  None
+                </Button>
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {people.map((p) => {
+                  const on = effectiveUsers.includes(p.user);
+                  return (
+                    <button
+                      key={p.user}
+                      type="button"
+                      aria-pressed={on}
+                      onClick={() => toggleUser(p.user)}
+                      className={cn(
+                        "inline-flex h-9 items-center gap-2 rounded-md border px-2.5 text-sm transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                        on
+                          ? "border-foreground/40 bg-accent text-foreground"
+                          : "border-border bg-background text-muted-foreground opacity-65 hover:opacity-100",
+                      )}
+                    >
+                      <Portrait person={p} className="size-5" />
+                      <span>{p.name}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </Group>
+
+            <Group title="Behaviour" note="How much the personas talk to each other, and which helpers they get.">
+              <div className="grid gap-4 lg:grid-cols-2">
+                <div>
+                  <div className="mb-2 flex items-baseline justify-between gap-2">
+                    <label htmlFor="gossip-slider" className="text-xs font-medium text-muted-foreground">
+                      Gossip &amp; social
+                    </label>
+                    <span className="text-xs font-medium tabular-nums text-foreground">
+                      {socialLabel(social)} · {formatMultiplier(social)}
+                    </span>
+                  </div>
+                  <Slider
+                    id="gossip-slider"
+                    aria-label="Gossip and social activity multiplier"
+                    min={0}
+                    max={3}
+                    step={0.25}
+                    value={[social]}
+                    onValueChange={(v) => {
+                      if (typeof v[0] === "number") setSocial(v[0]);
+                    }}
+                  />
+                  <div className="mt-1.5 flex justify-between text-[11px] text-muted-foreground tabular-nums">
+                    <span>Off (0×)</span>
+                    <span>Normal (1×)</span>
+                    <span>High (3×)</span>
                   </div>
                 </div>
-              )}
-            </div>
-
-            {/* Optional collapsible engine & limits drawer */}
-            {showAdvanced && (
-              <div className="grid gap-4 border-t pt-4 sm:grid-cols-2 lg:grid-cols-5">
-                <div className="flex items-start justify-between gap-3 rounded-md border bg-background/60 p-3">
-                  <div>
-                    <label
-                      htmlFor="opt-assist"
-                      className="block text-xs font-medium text-foreground"
-                    >
-                      LLM assist
-                    </label>
-                    <p className="mt-0.5 text-[11px] leading-snug text-muted-foreground">
-                      Detours and verification when stuck
-                    </p>
-                  </div>
-                  <Switch
+                <div className="grid gap-3 sm:grid-cols-3 lg:grid-cols-1 xl:grid-cols-3">
+                  <SwitchRow
                     id="opt-assist"
+                    label="LLM assist"
+                    note="Detours and verification when stuck"
                     checked={assist}
-                    onCheckedChange={setAssist}
+                    onChange={setAssist}
                   />
-                </div>
-
-                <div className="flex items-start justify-between gap-3 rounded-md border bg-background/60 p-3">
-                  <div>
-                    <label
-                      htmlFor="opt-visual"
-                      className="block text-xs font-medium text-foreground"
-                    >
-                      Visual fallback
-                    </label>
-                    <p className="mt-0.5 text-[11px] leading-snug text-muted-foreground">
-                      Box grounding when UIA misses
-                    </p>
-                  </div>
-                  <Switch
+                  <SwitchRow
                     id="opt-visual"
+                    label="Visual fallback"
+                    note="Box grounding when UIA misses"
                     checked={visual}
-                    onCheckedChange={setVisual}
+                    onChange={setVisual}
                   />
-                </div>
-
-                <div className="flex items-start justify-between gap-3 rounded-md border bg-background/60 p-3">
-                  <div>
-                    <label
-                      htmlFor="opt-escalate"
-                      className="block text-xs font-medium text-foreground"
-                    >
-                      Auto-escalation
-                    </label>
-                    <p className="mt-0.5 text-[11px] leading-snug text-muted-foreground">
-                      Reset stuck apps and desktop dialogs
-                    </p>
-                  </div>
-                  <Switch
+                  <SwitchRow
                     id="opt-escalate"
+                    label="Auto-escalation"
+                    note="Reset stuck apps and desktop dialogs"
                     checked={escalate}
-                    onCheckedChange={setEscalate}
+                    onChange={setEscalate}
                   />
                 </div>
+              </div>
+            </Group>
 
-                <div className="rounded-md border bg-background/60 p-3">
-                  <label
-                    htmlFor="opt-decision-cap"
-                    className="mb-1.5 block text-xs font-medium text-foreground"
-                  >
-                    Decision cap / persona
-                  </label>
+            <Group
+              title="Limits"
+              note={
+                production
+                  ? "Daily caps per persona. Production has no run-wide total, since it has no last day."
+                  : "Caps per persona; the run-wide total is these times personas and days."
+              }
+            >
+              <div className="flex flex-wrap gap-4">
+                <div className="w-48">
+                  <Label htmlFor="opt-decision-cap">Decision calls {capUnit}</Label>
                   <Input
                     id="opt-decision-cap"
                     type="number"
@@ -532,17 +609,11 @@ export function RunControls({
                     placeholder="Default (450)"
                     value={decisionCap}
                     onChange={(e) => setDecisionCap(e.target.value)}
-                    className="h-8 tabular-nums"
+                    className="h-9 tabular-nums"
                   />
                 </div>
-
-                <div className="rounded-md border bg-background/60 p-3">
-                  <label
-                    htmlFor="opt-llm-cap"
-                    className="mb-1.5 block text-xs font-medium text-foreground"
-                  >
-                    LLM cap / persona
-                  </label>
+                <div className="w-48">
+                  <Label htmlFor="opt-llm-cap">LLM calls {capUnit}</Label>
                   <Input
                     id="opt-llm-cap"
                     type="number"
@@ -552,56 +623,30 @@ export function RunControls({
                     placeholder="Default (80)"
                     value={llmCap}
                     onChange={(e) => setLlmCap(e.target.value)}
-                    className="h-8 tabular-nums"
+                    className="h-9 tabular-nums"
                   />
                 </div>
               </div>
-            )}
+            </Group>
 
-            {phaseActive && (
-              <p className="text-xs text-muted-foreground">
-                A run started outside this console is currently active. Wait for it to finish before starting a new one.
-              </p>
-            )}
-          </div>
-
-          {/* Footer action bar */}
-          <div className="flex flex-wrap items-center justify-between gap-3 border-t bg-muted/25 px-4 py-3 sm:px-5">
-            <div className="flex items-center gap-2">
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                aria-expanded={showAdvanced}
-                onClick={() => setShowAdvanced((v) => !v)}
-              >
-                <SlidersHorizontal className="size-3.5" aria-hidden="true" />
-                <span>Engine &amp; limits</span>
-                {advancedModified && (
-                  <span className="size-1.5 rounded-full bg-live" aria-label="Modified" />
+            {(phaseActive || armed) && (
+              <div className="space-y-2 border-t py-3">
+                {phaseActive && (
+                  <p className="text-xs text-muted-foreground">
+                    A run started outside this console is active. Wait for it to finish before starting a new one.
+                  </p>
                 )}
-                <ChevronDown
-                  className={cn(
-                    "size-3.5 text-muted-foreground transition-transform",
-                    showAdvanced && "rotate-180",
-                  )}
-                  aria-hidden="true"
-                />
-              </Button>
-              {hasLogs && (
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => setShowLogs((v) => !v)}
-                >
-                  <Terminal className="size-3.5" aria-hidden="true" />
-                  {showLogs ? "Hide output" : "Output"}
-                </Button>
-              )}
-            </div>
+                {armed && (
+                  <p role="alert" className="flex items-start gap-2 text-sm">
+                    <TriangleAlert className="mt-0.5 size-4 shrink-0 text-stale" aria-hidden="true" />
+                    Production keeps planning and playing every day for {effectiveUsers.join(", ")} until you stop
+                    it. Stopping pauses the schedules. Press the button again to start.
+                  </p>
+                )}
+              </div>
+            )}
 
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-t pt-4">
               <Button
                 type="button"
                 variant="outline"
@@ -613,76 +658,88 @@ export function RunControls({
                 <RotateCcw className="size-3.5" aria-hidden="true" />
                 Reset clocks
               </Button>
-              <Button type="submit" size="sm" disabled={!canStart}>
+              <Button type="submit" size="sm" disabled={!canStart} variant={armed ? "destructive" : "default"}>
                 <Play className="size-3.5" aria-hidden="true" />
                 {pending === "start"
                   ? "Starting…"
-                  : warp
-                    ? "Start warp"
-                    : "Start live run"}
+                  : production
+                    ? armed
+                      ? "Confirm production start"
+                      : "Start production run"
+                    : warp
+                      ? "Start warp"
+                      : "Start live run"}
               </Button>
             </div>
-          </div>
-        </form>
-      )}
+          </form>
+        )}
 
-      {(localError || ctrl.error) && (
-        <p
-          role="alert"
-          className="mx-4 mb-4 rounded-md border border-lost/40 bg-lost/10 px-3 py-2 text-xs text-foreground sm:mx-5"
-        >
-          {localError ?? ctrl.error}
-        </p>
-      )}
-
-      {showLogs && hasLogs && (
-        <div className="border-t px-4 py-3 sm:px-5">
-          <pre
-            ref={logRef}
-            className="max-h-64 overflow-auto rounded-md border bg-muted/60 p-3 font-mono text-xs leading-relaxed text-foreground"
+        {(localError || ctrl.error) && (
+          <p
+            role="alert"
+            className="mt-4 rounded-md border border-lost/40 bg-lost/10 px-3 py-2 text-xs text-foreground"
           >
-            {ctrl.logs.join("\n")}
-          </pre>
-        </div>
+            {localError ?? ctrl.error}
+          </p>
+        )}
+      </section>
+
+      {hasLogs && (
+        <section aria-label="Runner output">
+          <div className="flex items-center justify-between gap-3 pb-2">
+            <p className="text-sm font-medium">Runner output</p>
+            <Button type="button" variant="ghost" size="sm" onClick={() => setShowLogs((v) => !v)}>
+              <Terminal className="size-3.5" aria-hidden="true" />
+              {showLogs ? "Hide" : "Show"}
+            </Button>
+          </div>
+          {showLogs && (
+            <pre
+              ref={logRef}
+              className="max-h-96 overflow-auto rounded-md border bg-muted/60 p-3 font-mono text-xs leading-relaxed text-foreground"
+            >
+              {ctrl.logs.join("\n")}
+            </pre>
+          )}
+        </section>
       )}
-    </section>
+    </div>
   );
 }
 
 export function HeaderRunControl({ activeTab }: { activeTab: string }) {
   const control = useRunControl().data;
   if (!control?.enabled) {
-    return (
-      <span className="hidden text-xs text-muted-foreground sm:inline">
-        Read only
-      </span>
-    );
+    return <span className="hidden text-xs text-muted-foreground sm:inline">Read only</span>;
   }
   if (control.active) {
+    const mode = modeOf(control);
     return (
       <a
-        href="#/status"
+        href="#/runs"
         className="inline-flex items-center gap-2 rounded-md border border-border px-2.5 py-1 text-xs font-medium text-foreground hover:bg-accent"
       >
         <span className="size-2 rounded-full bg-live" aria-hidden="true" />
         <span>
           {control.stopping
             ? "Stopping run"
-            : control.kind === "unwarp"
+            : mode === "unwarp"
               ? "Resetting clocks"
-              : control.kind === "live"
-                ? "Live run active"
-                : "Warp active"}
+              : mode === "production"
+                ? "Production active"
+                : mode === "live"
+                  ? "Live run active"
+                  : "Warp active"}
         </span>
       </a>
     );
   }
-  if (activeTab === "status") {
+  if (activeTab === "runs") {
     return null;
   }
   return (
     <Button asChild size="sm" variant="outline" className="h-7 px-2.5 text-xs">
-      <a href="#/status">Start run</a>
+      <a href="#/runs">Start run</a>
     </Button>
   );
 }

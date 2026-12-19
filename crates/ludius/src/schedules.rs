@@ -105,7 +105,7 @@ pub async fn play(client: &Client, plan: DayPlan, tz: chrono_tz::Tz, clock: Cloc
         .id_reuse_policy(WorkflowIdReusePolicy::AllowDuplicate)
         .id_conflict_policy(WorkflowIdConflictPolicy::UseExisting)
         .build();
-    let inp = DayInput { plan, clock, utc_offset_s, heartbeat_s: 300, retry_s: 30, canary };
+    let inp = DayInput { plan, clock, utc_offset_s, heartbeat_s: 300, retry_s: 30, canary, continuous: crate::agenda::enabled()? };
     let h = client.start_workflow(PersonaDay::run, inp, opts).await?;
     match h.get_result(Default::default()).await {
         Ok(done) => Ok(Ok(done)),
@@ -183,7 +183,7 @@ mod tests {
         let none = |_: &str, _: &str| -> Result<WorkflowExecutionStatus> { bail!("down") };
         assert_eq!(reconcile(&desk, &none, None).unwrap()["reservation"], Value::Null);
         let plan: crate::planner::DayPlan = serde_json::from_value(json!({"persona": "aberg", "date": "2026-10-27", "items": []})).unwrap();
-        let inp = crate::durable::DayInput { plan, clock: Clock::Compressed, utc_offset_s: 0, heartbeat_s: 300, retry_s: 30, canary: false };
+        let inp = crate::durable::DayInput { plan, clock: Clock::Compressed, utc_offset_s: 0, heartbeat_s: 300, retry_s: 30, canary: false, continuous: false };
         DayOwner::new(&desk).claim("default/day-aberg-2026-10-27", &inp).unwrap();
         let ok = Some(("WS01", "default/day-aberg-2026-10-27"));
         assert!(reconcile(&desk, &none, ok).is_err(), "unknown is never closed");

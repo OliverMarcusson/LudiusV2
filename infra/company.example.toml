@@ -1,0 +1,10 @@
+[org]
+name = "Fjordwick Instruments"
+industry = "maintenance and calibration of marine instruments in Gothenburg, Sweden"
+departments = ["Service", "Purchasing", "Accounts"]
+seed = 20261219
+
+[personas]
+count = 3
+tz = "Europe/Stockholm"
+roles = ["one Service coordinator", "one Purchasing buyer", "one Accounts analyst"]

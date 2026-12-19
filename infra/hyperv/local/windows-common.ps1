@@ -90,3 +90,81 @@ function Start-LocalInstall($d) {
     $kbd = Get-CimAssociatedInstance $cs -ResultClassName Msvm_Keyboard
     foreach ($i in 1..20) { Invoke-CimMethod -InputObject $kbd -MethodName TypeKey -Arguments @{ keyCode = [uint32]0x0D } -ErrorAction SilentlyContinue | Out-Null; Start-Sleep -Milliseconds 500 }
 }
+
+# ---- Rosters (roster.ps1): a generated company added beside the base one, its personas on these desktops ----
+
+# The domain account a desktop logs on as: the last profile.ps1 switch, else the base persona named by the VM.
+function Get-LocalDesktopUser([pscustomobject]$Desktop) {
+    $file = Join-Path (Get-LocalDesktopDir $Desktop) 'user'
+    if (Test-Path -LiteralPath $file) { return (Get-Content -LiteralPath $file -Raw).Trim() }
+    $Desktop.VM.Replace('ludius-local-', '')
+}
+
+# The active roster ($null for the base company): its id, bundle folder and roster.json.
+function Get-LocalRoster {
+    $file = Join-Path $LocalBuild 'roster-active.json'
+    if (-not (Test-Path -LiteralPath $file)) { return $null }
+    $id = (Get-Content -LiteralPath $file -Raw | ConvertFrom-Json).id
+    if ($id -eq 'base') { return $null }
+    if ($id -notmatch '^[a-z][a-z0-9-]{1,23}$') { throw "bad roster id '$id' in $file" }
+    $dir = Join-Path $LocalBuild "rosters\$id"
+    [pscustomobject]@{ Id = $id; Dir = $dir; Plan = Get-Content -LiteralPath "$dir\roster.json" -Raw -Encoding utf8 | ConvertFrom-Json }
+}
+
+# The runs directory of the active company: each roster keeps its own world state.
+function Get-LocalRunsDir {
+    $r = Get-LocalRoster
+    if ($r) { Join-Path $r.Dir 'runs' } else { Join-Path $LocalBuild 'runs' }
+}
+
+# Generated secrets (build/local/secrets.yml) as a table without the vault_ prefix.
+function Get-LocalSecrets {
+    $values = @{}
+    foreach ($line in Get-Content (Join-Path $LocalBuild 'secrets.yml')) {
+        if ($line -match '^vault_(\w+): (.+)$') { $values[$Matches[1]] = $Matches[2].Trim("'") }
+    }
+    if (-not $values.dc_admin_password -or -not $values.user_password_suffix) { throw 'Missing domain credentials' }
+    $values
+}
+
+# The domain role's pre-join settings (range CA trust, machine password kept, persona autologon) as a script block.
+function Get-LocalDomainSettings {
+    $yaml = Get-Content (Join-Path $PSScriptRoot '../../ansible/roles/domain/tasks/main.yml') -Raw
+    $block = ($yaml -split 'script: \|\r?\n', 2)[1] -split '(?m)^    parameters:', 2
+    [scriptblock]::Create(($block[0] -replace '(?m)^      ', '' -replace '(?m)^\s*\$Ansible\.\w+ = .*', ''))
+}
+
+# Wait until the desktop is in the domain with ACCOUNT's (CORP\user) explorer running.
+function Wait-LocalSession([pscustomobject]$Desktop, [string]$Account, [int]$Minutes = 12) {
+    $cred = Get-LocalDirectCredential
+    $until = (Get-Date).AddMinutes($Minutes)
+    while ($true) {
+        $ready = Invoke-Command -VMName $Desktop.VM -Credential $cred -ErrorAction SilentlyContinue {
+            param($who, $domain)
+            (Get-CimInstance Win32_ComputerSystem).Domain -eq $domain -and
+                [bool](Get-Process explorer -IncludeUserName -ErrorAction SilentlyContinue | Where-Object UserName -eq $who)
+        } -ArgumentList $Account, $LocalDomain
+        if ($ready) { return }
+        if ((Get-Date) -gt $until) { throw "No interactive domain session for $Account on $($Desktop.VM)" }
+        Start-Sleep 12
+    }
+}
+
+# SSH to the server's management address with the lab key; throws on a failed command.
+function Get-LocalServerTarget {
+    $server = Join-Path $LocalBuild 'server'
+    $vm = Get-VM ludius-local-srv01
+    if ($vm.Id.ToString() -ne (Get-Content "$server/vm-id")) { throw 'Unexpected server VM' }
+    $ip = ($vm | Get-VMNetworkAdapter | Where-Object SwitchName -eq 'Default Switch').IPAddresses | Where-Object { $_ -match '^\d+\.' } | Select-Object -First 1
+    if (-not $ip) { throw 'No management address on the server (is it running?)' }
+    [pscustomobject]@{
+        Target  = "ludius@$ip"
+        Options = @('-i', "$server/id_ed25519", '-o', "UserKnownHostsFile=$server/known_hosts", '-o', 'StrictHostKeyChecking=yes', '-o', 'BatchMode=yes')
+    }
+}
+
+function Invoke-LocalServerCommand([pscustomobject]$Server, [string]$Command) {
+    $o = $Server.Options
+    ssh @o $Server.Target $Command
+    if ($LASTEXITCODE) { throw "Local server command failed ($LASTEXITCODE)" }
+}

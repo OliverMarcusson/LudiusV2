@@ -16,20 +16,37 @@ $env:LUDIUS_EWS_URL = "https://mail.$($env:LUDIUS_MAIL_DOMAIN):17443/EWS/Exchang
 $env:LUDIUS_EWS_ADDR = '127.0.0.1'
 $env:LUDIUS_EWS_CA = "$server/range-ca.crt"
 $env:LUDIUS_PERSONA_PASSWORD_SUFFIX_FILE = "$server/suffix"
-$env:LUDIUS_RUNS = "$build/runs"
 $env:LUDIUS_ROUTINE = '1'
 . "$PSScriptRoot/windows-common.ps1"
 $root = (Resolve-Path "$PSScriptRoot/../../..").Path
 $env:LUDIUS_DATA = "$root/data"
-$env:LUDIUS_PERSONAS = "$build/personas"
-New-Item -ItemType Directory -Force "$build/runs/world",$env:LUDIUS_PERSONAS | Out-Null
-if (!(Test-Path "$build/runs/world/narrative.yaml")) {
-    Copy-Item "$root/runs/world/narrative.yaml" "$build/runs/world/"
+# The company whose personas hold the logins (roster.ps1), else the base one: its personas, world and runs.
+$roster = Get-LocalRoster
+$env:LUDIUS_RUNS = Get-LocalRunsDir
+if ($roster) {
+    $env:LUDIUS_PERSONAS = "$($roster.Dir)/world/personas"
+    $narrative = "$($roster.Dir)/world/runs/world/narrative.yaml"
+    $env:LUDIUS_CHAT_CHANNELS_FILE = "$($roster.Dir)/chat.yaml"
+} else {
+    $env:LUDIUS_PERSONAS = "$build/personas"
+    $narrative = "$root/runs/world/narrative.yaml"
+    Remove-Item Env:LUDIUS_CHAT_CHANNELS_FILE -ErrorAction Ignore
 }
+New-Item -ItemType Directory -Force "$env:LUDIUS_RUNS/world",$env:LUDIUS_PERSONAS | Out-Null
+if (!(Test-Path "$env:LUDIUS_RUNS/world/narrative.yaml")) {
+    Copy-Item $narrative "$env:LUDIUS_RUNS/world/"
+}
+Get-ChildItem Env: | Where-Object Name -like 'LUDIUS_VM_*' | Remove-Item
 foreach ($desktop in $LocalDesktops) {
-    $login = $desktop.VM.Replace('ludius-local-','')
+    $login = Get-LocalDesktopUser $desktop
+    if ($roster -and $login -notin $roster.Plan.personas) { throw "$($desktop.VM) still logs on as $login; run roster.ps1 -WorldDir ... -SkipServer to switch it" }
+    if (!$roster -and $login -ne $desktop.VM.Replace('ludius-local-','')) { throw "$($desktop.VM) logs on as $login; run roster.ps1 -Base -SkipServer to switch it back" }
     Set-Item "Env:LUDIUS_VM_$($login.ToUpperInvariant())" $desktop.VM
-    Copy-Item "$root/data/personas/$login.yaml" $env:LUDIUS_PERSONAS -Force
+    if (!$roster) { Copy-Item "$root/data/personas/$login.yaml" $env:LUDIUS_PERSONAS -Force }
+}
+# Model-driven runs: the key file when the shell has no key (it then wins over a stale .env value).
+if (!$env:OPENROUTER_API_KEY -and (Test-Path "$root/secrets/openrouter")) {
+    $env:OPENROUTER_API_KEY = (Get-Content -Raw "$root/secrets/openrouter").Trim()
 }
 $env:LUDIUS_VM = $LocalDesktops[0].VM
 $env:LUDIUS_AGENT = 'http://127.0.0.1:7451'

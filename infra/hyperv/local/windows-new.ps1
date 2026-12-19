@@ -48,6 +48,7 @@ New-VM -Name $d.VM -Generation 2 -Path $LocalVmRoot -MemoryStartupBytes 2GB -New
 Set-VM -Name $d.VM -ProcessorCount $ProcessorCount -DynamicMemory -MemoryMinimumBytes 1GB -MemoryStartupBytes 2GB -MemoryMaximumBytes 4GB `
     -AutomaticCheckpointsEnabled $false -CheckpointType Standard -AutomaticStopAction ShutDown -AutomaticStartAction Nothing `
     -Notes "Ludius local test range desktop $($d.Computer) $($d.Address)"
+Set-VMVideo -VMName $d.VM -ResolutionType Single -HorizontalResolution 1920 -VerticalResolution 1080
 Set-VMNetworkAdapter -VMName $d.VM -StaticMacAddress $d.Mac
 Rename-VMNetworkAdapter -VMName $d.VM -NewName 'Range'
 Add-VMDvdDrive -VMName $d.VM -Path $LocalIso

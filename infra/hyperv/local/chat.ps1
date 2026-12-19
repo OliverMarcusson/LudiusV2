@@ -1,7 +1,9 @@
-param([Parameter(Mandatory)][string]$Name)
+# -User defaults to the desktop's current account (Get-LocalDesktopUser); the user must be logged on.
+param([Parameter(Mandatory)][string]$Name, [string]$User)
 . "$PSScriptRoot/windows-common.ps1"
 $d = Get-LocalDesktop $Name
-$user = $d.VM.Replace('ludius-local-','')
+if (-not $User) { $User = Get-LocalDesktopUser $d }  # $user below is the same variable
+if ($user -notmatch '^[a-z][a-z0-9._-]{0,19}$') { throw "bad account '$user'" }
 $chat = "$LocalBuild/server/chat"
 $ca = [Convert]::ToBase64String([IO.File]::ReadAllBytes("$chat/ca.crt"))
 $pfx = [Convert]::ToBase64String([IO.File]::ReadAllBytes("$chat/$user.p12"))

@@ -259,7 +259,7 @@ fn plan(llm: &mut dyn FnMut(&str) -> Result<Asks>, world: &World, n: &Narrative,
     for u in left.keys() {
         kinds.extend(allowed[u].iter());
     }
-    let catalog: Vec<String> = kinds.iter().map(|(k, t)| format!("- {k}: {}", t.about)).collect();
+    let catalog: Vec<String> = kinds.iter().map(|(k, t)| format!("- {k} ({}): {}", t.cap(), t.about)).collect();
     let who: Vec<String> = reports
         .iter()
         .filter(|p| left.contains_key(&p.user))
@@ -291,7 +291,7 @@ fn plan(llm: &mut dyn FnMut(&str) -> Result<Asks>, world: &World, n: &Narrative,
          Marcus\": what you need and roughly when; no file names, folders, formats or step-by-step instructions), \
          include (1-3 short words or phrases naming what the result must cover, each written verbatim in the body); \
          for a task that saves a file, the body asks them to mail it to you; \
-         for a mail or meeting to someone else: colleague (their account; their first name in the body). A reply \
+         for every mail.send or calendar.invite task, colleague is required. Use a valid colleague account other than the report and include their first name in the body. A reply \
          task asks the report to answer this mail itself; give it no colleague and no file_name.",
         boss.name,
         boss.role,

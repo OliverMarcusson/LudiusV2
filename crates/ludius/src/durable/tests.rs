@@ -3,12 +3,12 @@ use crate::nightly::worker::is_final;
 
 fn input(date: &str) -> DayInput {
     let plan: DayPlan = serde_json::from_value(serde_json::json!({"persona": "aberg", "date": date, "items": []})).unwrap();
-    DayInput { plan, clock: Clock::Realtime, utc_offset_s: 3600, heartbeat_s: 300, retry_s: 30, canary: false }
+    DayInput { plan, clock: Clock::Realtime, utc_offset_s: 3600, heartbeat_s: 300, retry_s: 30, canary: false, continuous: false }
 }
 
 #[test]
 fn reservation_is_claimed_once_per_owner() {
-    let dir = std::env::temp_dir().join(format!("ludius-durable-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("ludius-durable-{}-{}", std::process::id(), rand::random::<u64>()));
     let owner = DayOwner::new(&dir.join("WS01.lock"));
     assert!(owner.check("ns/a").unwrap().is_none());
     owner.claim("ns/a", &input("2026-11-02")).unwrap();
@@ -20,4 +20,5 @@ fn reservation_is_claimed_once_per_owner() {
     assert!(owner.read().unwrap().is_none());
     std::fs::write(dir.join("WS01.day.json"), "{").unwrap();
     assert!(owner.read().is_err(), "unreadable is unknown, not free");
+    std::fs::remove_dir_all(dir).unwrap();
 }

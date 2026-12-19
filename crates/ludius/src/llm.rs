@@ -150,6 +150,7 @@ impl LlmClient {
                     continue;
                 }
             };
+            calls::record_usage("llm", &data);
             self.cost.set(self.cost.get() + data["usage"]["cost"].as_f64().unwrap_or(0.0));
             self.prompt_tokens.set(self.prompt_tokens.get() + data["usage"]["prompt_tokens"].as_u64().unwrap_or(0));
             self.completion_tokens.set(self.completion_tokens.get() + data["usage"]["completion_tokens"].as_u64().unwrap_or(0));

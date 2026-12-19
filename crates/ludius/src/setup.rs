@@ -1175,18 +1175,37 @@ const PERSONA_SUFFIX: &str = "persona-password-suffix";
 // --- personas ---------------------------------------------------------------------------------
 
 #[derive(Deserialize)]
-struct Generated {
-    personas: Vec<GenPersona>,
+pub(crate) struct Generated {
+    pub(crate) personas: Vec<GenPersona>,
 }
 
 #[derive(Deserialize)]
-struct GenPersona {
-    name: String,
-    user: String,
-    role: String,
-    department: String,
-    hours: (String, String),
-    style: String,
+pub(crate) struct GenPersona {
+    pub(crate) name: String,
+    pub(crate) user: String,
+    pub(crate) role: String,
+    pub(crate) department: String,
+    pub(crate) hours: (String, String),
+    pub(crate) style: String,
+}
+
+/// A generated persona with seeded pacing (typing, think time, pointer); no risk profile.
+pub(crate) fn persona_from(p: GenPersona, rng: &mut rand::rngs::StdRng, tz: &str) -> Persona {
+    Persona {
+        name: p.name,
+        user: p.user,
+        role: p.role,
+        department: p.department,
+        hours: p.hours,
+        style: p.style,
+        typing_mean_ms: rng.random_range(110..=170),
+        typing_jitter_ms: rng.random_range(50..=80),
+        think_mean_s: f64::from(rng.random_range(12..=25_u32)) / 10.0,
+        pointer_ms: (rng.random_range(180..=240), rng.random_range(480..=620)),
+        risk_profile: vec![],
+        manager_priority_minutes: rng.random_range(0..=45),
+        tz: tz.to_string(),
+    }
 }
 
 impl Check for Generated {
@@ -1206,48 +1225,96 @@ impl Check for Generated {
     }
 }
 
-const PERSONA_SYSTEM: &str = "You invent the employees of a fictional, ordinary company for a cyber-defence training range. \
+pub(crate) const PERSONA_SYSTEM: &str = "You invent the employees of a fictional, ordinary company for a cyber-defence training range. \
 They must read as mundane and plausible office workers. No real people, no security staff.";
-
-fn brief(spec: &Spec) -> String {
-    format!("Company: {} ({}). Departments: {}.", spec.org.name, spec.org.industry, spec.org.departments.join(", "))
-}
 
 fn personas(spec: &Spec, l: &Layout) -> Result<()> {
     let key = std::fs::read_to_string(key_path(&spec.ai.planner.key)).with_context(|| format!("AI key {}", spec.ai.planner.key))?;
     let llm = LlmClient::new(key.trim(), Some(&spec.ai.planner.model))?;
-    let n = spec.personas.count as usize;
+    generate_people(&spec.org, &spec.personas, l, &llm, false)
+}
+
+/// Generate company artifacts without provisioning a hypervisor.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Company {
+    org: Org,
+    personas: Personas,
+}
+
+fn generate_company(path: &Path) -> Result<()> {
+    let company: Company = toml::from_str(&std::fs::read_to_string(path)?)?;
+    let l = Layout::new(path);
+    ensure!(!l.narrative().exists() && !l.personas().exists(), "use a fresh directory for a new company");
+    ensure!((1..=78).contains(&company.personas.count) && company.personas.desktops.is_empty(), "specify a count from 1 to 78, without desktops");
+    ensure!(company.personas.tz.parse::<chrono_tz::Tz>().is_ok(), "expected an IANA time zone");
+    ensure!(!company.org.name.trim().is_empty() && !company.org.departments.is_empty(), "company name and departments required");
+    let key = std::env::var("OPENROUTER_API_KEY").context("set OPENROUTER_API_KEY or OPENROUTER_KEY_FILE")?;
+    let model = std::env::var("LUDIUS_PLANNER_MODEL").ok();
+    let llm = LlmClient::new(key.trim(), model.as_deref())?;
+    let staging = Layout { dir: l.dir.join(format!(".company-{}", rand::random::<u64>())) };
+    std::fs::create_dir(&staging.dir)?;
+    let result = (|| -> Result<()> {
+        generate_people(&company.org, &company.personas, &staging, &llm, true)?;
+        std::fs::create_dir_all(l.narrative().parent().unwrap())?;
+        std::fs::rename(staging.personas(), l.personas())?;
+        if let Err(e) = std::fs::rename(staging.narrative(), l.narrative()) {
+            std::fs::rename(l.personas(), staging.personas())?;
+            return Err(e.into());
+        }
+        println!("Saved company in {}", l.dir.display());
+        Ok(())
+    })();
+    let _ = std::fs::remove_dir_all(staging.dir);
+    result
+}
+
+fn prepare_company(n: &mut crate::planner::Narrative, people: &[Persona]) -> Result<()> {
+    let accounts: std::collections::BTreeMap<_, _> = n.people.iter().map(|p| (p.user.as_str(), p)).collect();
+    let valid = re(r"^[a-z][a-z0-9]{1,19}$");
+    ensure!(accounts.len() == n.people.len() && accounts.keys().all(|u| valid.is_match(u)), "invalid or duplicate account");
+    ensure!(accounts.values().filter(|p| p.manager.is_empty()).count() == 1, "expected one company head");
+    for p in people {
+        let row = accounts.get(p.user.as_str()).context("missing persona in narrative")?;
+        ensure!(row.name == p.name && row.department == p.department && row.role == p.role, "inconsistent profile for {}", p.user);
+        ensure!(!row.manager.is_empty() && !n.accounts.contains(&row.manager), "expected a non-persona manager for {}", p.user);
+    }
+    n.shares.clear();
+    for p in &n.people {
+        let mut seen = std::collections::BTreeSet::new();
+        let mut current = p;
+        while !current.manager.is_empty() {
+            ensure!(seen.insert(&current.user), "reporting cycle for {}", p.user);
+            current = accounts.get(current.manager.as_str()).context("unknown manager")?;
+        }
+        let department = p.department.split_whitespace().collect::<Vec<_>>().join("_");
+        ensure!(!n.shares.keys().any(|k| k != &department && k.eq_ignore_ascii_case(&department)), "ambiguous department share");
+        n.shares.entry(department).or_default().push(p.user.clone());
+    }
+    n.shares.retain(|_, members| members.iter().any(|u| n.accounts.contains(u)));
+    n.check()
+}
+
+fn generate_people(org: &Org, people: &Personas, l: &Layout, llm: &LlmClient, department_shares: bool) -> Result<()> {
+    let brief = format!("Company: {} ({}). Departments: {}.", org.name, org.industry, org.departments.join(", "));
+    let n = people.count as usize;
     std::fs::create_dir_all(l.personas())?;
     let mut have: Vec<Persona> = crate::paths::yaml_files(&l.personas())?.iter().map(|p| crate::tasks::load_yaml(p)).collect::<Result<_>>()?;
     if have.is_empty() {
-        let roles = if spec.personas.roles.is_empty() { String::new() } else { format!(" Role mix: {}.", spec.personas.roles.join("; ")) };
+        let roles = if people.roles.is_empty() { String::new() } else { format!(" Role mix: {}.", people.roles.join("; ")) };
         let user = format!(
             "{} Variety seed: {}.{roles}\nReturn JSON {{\"personas\": [...]}} with exactly {n} desk workers who use Windows, Outlook, Word and Excel daily. \
              Each: name (first and last), user (account: first initial + last name, lower case, 2-10 letters or digits), role (job title), \
              department (one of the departments), hours ([\"HH:MM\", \"HH:MM\"] working day), style (2-3 sentences: how they write notes and mails, \
              how they name files, one work habit).",
-            brief(spec),
-            spec.org.seed
+            brief,
+            org.seed
         );
         let g: Generated = llm.json(PERSONA_SYSTEM, &user, 0.9, 3)?;
         ensure!(g.personas.len() >= n, "the planner returned {} personas, {n} asked", g.personas.len());
-        let mut rng = rand::rngs::StdRng::seed_from_u64(spec.org.seed);
+        let mut rng = rand::rngs::StdRng::seed_from_u64(org.seed);
         for p in g.personas.into_iter().take(n) {
-            let persona = Persona {
-                name: p.name,
-                user: p.user,
-                role: p.role,
-                department: p.department,
-                hours: p.hours,
-                style: p.style,
-                typing_mean_ms: rng.random_range(110..=170),
-                typing_jitter_ms: rng.random_range(50..=80),
-                think_mean_s: f64::from(rng.random_range(12..=25_u32)) / 10.0,
-                pointer_ms: (rng.random_range(180..=240), rng.random_range(480..=620)),
-                risk_profile: vec![],
-                manager_priority_minutes: rng.random_range(0..=45),
-                tz: spec.personas.tz.clone(),
-            };
+            let persona = persona_from(p, &mut rng, &people.tz);
             std::fs::write(l.personas().join(format!("{}.yaml", persona.user)), serde_yaml::to_string(&persona)?)?;
             println!("   {} ({}): {}, {}", persona.name, persona.user, persona.role, persona.department);
             have.push(persona);
@@ -1257,9 +1324,14 @@ fn personas(spec: &Spec, l: &Layout) -> Result<()> {
     }
     ensure!(have.len() == n, "{} has {} personas, the spec asks {n}", l.personas().display(), have.len());
     if !l.narrative().exists() {
-        let n = crate::planner::make_narrative(&llm, &have, chrono::Local::now().date_naive(), &brief(spec))?;
+        let mut n = crate::planner::make_narrative(llm, &have, chrono::Local::now().date_naive(), &brief)?;
+        if department_shares {
+            prepare_company(&mut n, &have)?;
+        }
         let path = crate::planner::World::new(&l.runs()).save_narrative(&n)?;
-        println!("   {} ({}): {} people -> {}", n.company, n.city, n.people.len(), path.display());
+        if !department_shares {
+            println!("   {} ({}): {} people -> {}", n.company, n.city, n.people.len(), path.display());
+        }
     }
     println!("   planner cost ${:.4}", llm.cost.get());
     Ok(())
@@ -1461,7 +1533,7 @@ pub mod chat;
 pub mod discover;
 
 pub fn main(args: &[String], root: &Path) -> Result<()> {
-    const USAGE: &str = "usage: ludius setup plan|apply RANGE.toml | discover --subnet A.B.C.D/P --domain DOMAIN [--ews URL] [--out DIR]";
+    const USAGE: &str = "usage: ludius setup generate COMPANY.toml | plan|apply RANGE.toml | discover --subnet A.B.C.D/P --domain DOMAIN [--ews URL] [--out DIR]";
     if args.first().is_some_and(|a| a == "discover") {
         return discover::main(&args[1..]);
     }
@@ -1480,6 +1552,7 @@ pub fn main(args: &[String], root: &Path) -> Result<()> {
             }
             Ok(())
         }
+        "generate" => generate_company(path),
         "apply" => apply(path, root),
         _ => bail!(USAGE),
     }
@@ -1519,6 +1592,28 @@ decider = { provider = "openrouter", model = "liquid/d1.1", key = "secret:openro
     fn spec(edit: &str, with: &str) -> Result<Spec> {
         let s: Spec = toml::from_str(&SPEC.replace(edit, with))?;
         s.validate().map(|()| s)
+    }
+
+    #[test]
+    fn company_structure_and_department_access() {
+        let mut n: crate::planner::Narrative = serde_json::from_value(serde_json::json!({
+            "company":"Co", "city":"A", "summary":"B", "projects":[], "events":[],
+            "people":[
+                {"user":"chief","name":"Sam Ray","role":"Director","department":"Head Office","manager":""},
+                {"user":"reader","name":"Kim Doe","role":"Buyer","department":"Buying","manager":"chief"},
+                {"user":"clerk","name":"Pat Doe","role":"Clerk","department":"Buying","manager":"reader"}
+            ]
+        })).unwrap();
+        n.accounts = vec!["chief".into(), "reader".into()];
+        prepare_company(&mut n, &[]).unwrap();
+        assert_eq!(n.shares["Head_Office"], ["chief"]);
+        assert_eq!(n.shares["Buying"], ["reader", "clerk"]);
+        n.people[1].manager = "clerk".into();
+        assert!(prepare_company(&mut n, &[]).is_err());
+        n.people[1].manager = "unknown".into();
+        assert!(prepare_company(&mut n, &[]).is_err());
+        n.people[1].user = "chief".into();
+        assert!(prepare_company(&mut n, &[]).is_err());
     }
 
     #[test]

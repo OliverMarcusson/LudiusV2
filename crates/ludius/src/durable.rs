@@ -50,6 +50,14 @@ pub struct DayInput {
     pub retry_s: u64,
     #[serde(default)]
     pub canary: bool,
+    /// Continuous personas (agenda.rs, LUDIUS_CONTINUOUS): revise the remaining items before each regular slot.
+    /// Off (the frozen baseline) is left out of the payload, so frozen inputs and histories are unchanged.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub continuous: bool,
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -72,6 +80,14 @@ pub struct SlotInput {
     pub interrupts: Vec<PlanItem>,
     #[serde(default)]
     pub jump_at: Option<String>,
+}
+
+/// Revise the remaining items before the slot at `at` (continuous personas only).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReplanInput {
+    pub date: String,
+    pub at: String,
+    pub remaining: Vec<PlanItem>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -127,7 +143,7 @@ pub fn load_day(runs: &Path, persona: &str, fire: &Fire) -> Result<DayInput> {
     let at = fire.occurrence.with_timezone(&tz) + chrono::Duration::days(fire.schedule.day_offset);
     let plan = scheduled_plan(runs, persona, &at.format("%Y-%m-%d").to_string())?;
     use chrono::Offset as _;
-    Ok(DayInput { plan, clock: fire.schedule.clock, utc_offset_s: at.offset().fix().local_minus_utc() as i64, heartbeat_s: 300, retry_s: 30, canary: fire.schedule.canary })
+    Ok(DayInput { plan, clock: fire.schedule.clock, utc_offset_s: at.offset().fix().local_minus_utc() as i64, heartbeat_s: 300, retry_s: 30, canary: fire.schedule.canary, continuous: crate::agenda::enabled().map_err(|e| Final(e.to_string()))? })
 }
 
 /// The scheduled firing time (scheduled.occurrence_time), never the start time: a late start plays the same day.
@@ -253,7 +269,29 @@ async fn play(ctx: &mut WorkflowContext<PersonaDay>, inp: &DayInput, done: &mut 
         done.extend(skipped);
     }
     let slot = |s: SlotInput| ctx.execute_activity(A::slot, s, opts(ITEM_TIMEOUT, &retry, beat));
-    for (item, interrupts) in slots(&todo) {
+    // continuous personas revise what is left before a regular slot; the revision is an activity result, so a
+    // replay plays the same queue. `effective` holds every item the day may report (moved and inserted ones too).
+    let mut queue = slots(&todo);
+    let mut effective = plan.clone();
+    let (mut revisions, mut fresh, mut n) = (0, false, 0);
+    while n < queue.len() {
+        let (item, interrupts) = queue[n].clone();
+        if inp.continuous && item.template != BREAK && !fresh && revisions < crate::agenda::MAX_REVISIONS {
+            let remaining = remaining(&queue[n..]);
+            let r = ReplanInput { date: plan.date.clone(), at: item.at.clone(), remaining };
+            let items = ctx.execute_activity(A::replan, r, opts(QUICK, &retry, None)).await?;
+            revisions += 1;
+            fresh = true;
+            for it in &items {
+                if !effective.items.iter().any(|e| e.at == it.at && e.template == it.template) {
+                    effective.items.push(it.clone());
+                }
+            }
+            crate::agenda::requeue(&mut queue, n, items);
+            continue;
+        }
+        fresh = false;
+        n += 1;
         if inp.clock == Clock::Realtime {
             let due = day.and_time(NaiveTime::parse_from_str(&item.at, "%H:%M").unwrap_or_default()) - chrono::Duration::seconds(inp.utc_offset_s);
             let now: DateTime<Utc> = ctx.workflow_time().map(DateTime::from).unwrap_or_default();
@@ -281,8 +319,13 @@ async fn play(ctx: &mut WorkflowContext<PersonaDay>, inp: &DayInput, done: &mut 
             done.extend(slot(SlotInput { date: plan.date.clone(), item: late, interrupts: vec![], jump_at: Some(back.format("%H:%M").to_string()) }).await?);
         }
     }
-    ctx.execute_activity(A::day_end, DayEnd { plan: plan.clone(), done: done.clone() }, opts(QUICK, &retry, None)).await?;
+    ctx.execute_activity(A::day_end, DayEnd { plan: effective, done: done.clone() }, opts(QUICK, &retry, None)).await?;
     Ok(())
+}
+
+/// The items of the queue from a slot on: each regular item followed by its interrupts.
+pub fn remaining(queue: &[(PlanItem, Vec<PlanItem>)]) -> Vec<PlanItem> {
+    queue.iter().flat_map(|(it, ints)| std::iter::once(it.clone()).chain(ints.iter().cloned())).collect()
 }
 
 #[workflow]

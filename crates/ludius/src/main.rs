@@ -19,7 +19,7 @@ const USAGE: &str = "usage: ludius [--agent ADDR] [--vm VM] run TASK.yaml [--per
        ludius mind USER [YYYY-MM-DDTHH:MM]
        ludius plan-worker --temporal HOST:PORT [--model M]
        ludius [--agent ADDR] [--vm VM] worker --temporal HOST:PORT [--persona USER|P.yaml] [--model M]
-       ludius [--agent ADDR] range up|status|interactions [USER...] [--temporal HOST:PORT] [--model M] [--timezone TZ] [--clock C] [--day-at HH:MM] [--plan-at HH:MM] [--today]
+       ludius [--agent ADDR] range up|status|interactions [USER...] [--temporal HOST:PORT] [--model M] [--timezone TZ] [--clock C] [--day-at HH:MM] [--plan-at HH:MM] [--today] [--managed]
        ludius [--agent ADDR] range warp [USER...] --start YYYY-MM-DD [--days 1-7] [--plan-at HH:MM] [--temporal HOST:PORT] [--timezone TZ]
        ludius [--agent ADDR] range unwarp|sweep
        ludius [--agent ADDR] [--vm VM] canary [APP...] [--persona P.yaml] [--model M] [--restore CHECKPOINT]
@@ -34,6 +34,12 @@ const USAGE: &str = "usage: ludius [--agent ADDR] [--vm VM] run TASK.yaml [--per
        ludius mail check USER
        ludius metrics LOG... [--human LOG...] [--features CSV] [--timeline CSV [--before CSV] [--manifest JSON]]
        ludius timeline LOG.jsonl... [--out CSV]
+       ludius company list [--json] | company show|remove SLUG [--json]
+       ludius company new [--name N] [--industry I] [--city C] [--country C] [--size N] [--departments a,b,c] [--notes TEXT] [--seed N] [--model M] [--no-images] [--json]
+       ludius company staff SLUG --add N [--roles TEXT] | --fill [--model M] [--no-images] [--json]
+       ludius company images SLUG [--missing | --all] [--json]
+       ludius company activate SLUG --users u1,u2,... [--no-provision] [--json]
+       ludius setup generate COMPANY.toml
        ludius setup plan|apply RANGE.toml
        ludius store [--dsn DSN] [--s3 http://KEY:SECRET@host:port/bucket]   (defaults LUDIUS_PG, LUDIUS_S3)";
 
@@ -78,6 +84,9 @@ fn main() -> Result<()> {
         }))?);
         return Ok(());
     }
+    if args.first().is_some_and(|a| a == "company") {
+        return ludius::company::main(&args[1..]);
+    }
     if args.first().is_some_and(|a| a == "setup") {
         return ludius::setup::main(&args[1..], &root());
     }
@@ -121,7 +130,7 @@ fn main() -> Result<()> {
     let limit: usize = flag("--limit")?.as_deref().unwrap_or("60").parse().context("--limit")?;
     let (day_at, at, date, confirm_vm, confirm_owner) = (flag("--day-at")?, flag("--at")?, flag("--date")?, flag("--confirm-vm")?, flag("--confirm-owner")?);
     let mut switch = |name: &str| args.iter().position(|a| a == name).map(|i| args.remove(i)).is_some();
-    let (today, canary, nightly, unpause) = (switch("--today"), switch("--canary"), switch("--nightly"), switch("--unpause"));
+    let (today, canary, nightly, unpause, managed) = (switch("--today"), switch("--canary"), switch("--nightly"), switch("--unpause"), switch("--managed"));
     let tz_name = tz.clone().unwrap_or_else(|| "Europe/Stockholm".into());
     let temporal_addr = temporal.clone().unwrap_or_else(|| "127.0.0.1:7233".into());
     let planner_model = || model_flag.clone().unwrap_or_else(|| std::env::var("LUDIUS_PLANNER_MODEL").unwrap_or_else(|_| PLANNER_MODEL.into()));
@@ -432,11 +441,18 @@ fn main() -> Result<()> {
                 let temporal = temporal_addr.clone();
                 let (plan_at, day_at) = (plan_at.as_deref().unwrap_or("22:00"), day_at.as_deref().unwrap_or("06:30"));
                 let rt = tokio::runtime::Runtime::new()?;
+                // Construct schedule timeouts inside this runtime's timer context.
+                let _timer_context = rt.enter();
                 let client = rt.block_on(tokio::time::timeout(std::time::Duration::from_secs(60), async {
                     let client = schedules::connect(&temporal, "default").await?;
                     for u in &users {
                         for d in [schedules::plan(u, plan_at, &tz_name, false)?, schedules::day(u, day_at, &tz_name, sched_clock, false, false, 0)?] {
                             let id = d.id.clone();
+                            if managed {
+                                // --managed (console production runs): this run's times and clock win over a kept schedule.
+                                // A missing schedule is the usual case; any other failure shows again at create.
+                                let _ = client.get_schedule_handle(&id).delete(Default::default()).await;
+                            }
                             println!("{id}: {}", if schedules::create(&client, d).await? { "created" } else { "exists, kept as it is" });
                         }
                     }
@@ -459,7 +475,21 @@ fn main() -> Result<()> {
                     }
                 }
                 let specs = rangerun::specs(&users, &agent_addr, &temporal, &model, &env);
-                rangerun::serve(rangerun::Supervisor::new(specs.into_iter().map(rangerun::Child::new).collect(), &state, Box::new(rangerun::spawn)))?;
+                let served = rangerun::serve(rangerun::Supervisor::new(specs.into_iter().map(rangerun::Child::new).collect(), &state, Box::new(rangerun::spawn)));
+                if managed {
+                    // Workers are gone: a schedule left running would queue days that play late when workers return.
+                    for u in &users {
+                        for id in [schedules::plan_id(u)?, schedules::day_id(u)?] {
+                            let paused = rt.block_on(tokio::time::timeout(std::time::Duration::from_secs(30), client.get_schedule_handle(&id).pause(Some("range up --managed stopped"), Default::default())));
+                            match paused {
+                                Ok(Ok(_)) => println!("{id}: paused"),
+                                Ok(Err(e)) => eprintln!("{id}: pause failed, still active: {e}"),
+                                Err(_) => eprintln!("{id}: pause timed out, still active"),
+                            }
+                        }
+                    }
+                }
+                served?;
             }
             Some("interactions") => {
                 let days = runs().join("days");

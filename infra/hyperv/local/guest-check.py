@@ -81,6 +81,9 @@ INBOX = ('<m:FindItem Traversal="Shallow"><m:ItemShape><t:BaseShape>Default</t:B
          '<m:ParentFolderIds><t:DistinguishedFolderId Id="inbox"/></m:ParentFolderIds></m:FindItem>')
 for p in cfg["personas"]:
     ok(f"EWS log-in and inbox for {p}", "<m:ResponseCode>NoError</m:ResponseCode>" in ews(p, INBOX))
+# Another company's personas (roster.yml): their mailboxes are shared now, so their own log-in no longer opens them.
+for p in cfg.get("refused_logins", []):
+    ok(f"EWS log-in refused for {p} (shared mailbox)", "<m:ResponseCode>NoError</m:ResponseCode>" not in ews(p, INBOX))
 
 sender, rcpt = cfg["personas"][0], cfg["personas"][-1]
 subject = f"ludius local probe {uuid.uuid4().hex[:10]}"
@@ -173,6 +176,16 @@ ok(f"chat: {p0}'s certificate passes nginx (shim 403 without client_id)",
 r = run(["curl", "-s", "-o", "/dev/null", "-w", "%{http_code}", "--cacert", CA, "--resolve", f"mail.{D}:443:{IP}",
          f"https://mail.{D}/Autodiscover/Autodiscover.xml"])
 ok("grommunio still the mail vhost (Autodiscover 401)", r.stdout == "401")
+
+# --- Kept: another company's accounts and mailboxes survive a roster change (roster.yml) ---
+if cfg.get("kept_accounts"):
+    have = set(run(["samba-tool", "user", "list"]).stdout.split())
+    missing = [u for u in cfg["kept_accounts"] if u not in have]
+    ok(f"{len(cfg['kept_accounts'])} other AD accounts kept", not missing, " ".join(missing))
+if cfg.get("kept_mailboxes"):
+    have = set(run(["grommunio-admin", "user", "query", "username"]).stdout.split())
+    missing = [u for u in cfg["kept_mailboxes"] if f"{u}@{D}" not in have]
+    ok(f"{len(cfg['kept_mailboxes'])} demoted mailboxes kept", not missing, " ".join(missing))
 
 # --- Intranet ---
 if cfg["intranet_host"]:

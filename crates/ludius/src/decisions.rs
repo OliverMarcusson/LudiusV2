@@ -352,7 +352,10 @@ impl DecisionsClient {
             if status != 200 {
                 return err(format!("HTTP {status}: {}", text.chars().take(300).collect::<String>()));
             }
-            match serde_json::from_str::<Value>(&text).map_err(anyhow::Error::from).and_then(|d| parse(&d)) {
+            match serde_json::from_str::<Value>(&text).map_err(anyhow::Error::from).and_then(|d| {
+                calls::record_usage("decision", &d);
+                parse(&d)
+            }) {
                 Ok(r) => return Ok((r, t0.elapsed().as_millis() as u64, throttled)),
                 Err(e) => last = e.to_string(),
             }

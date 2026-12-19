@@ -31,6 +31,8 @@ fn range_metrics_and_filterability() {
     let d = dir("a");
     let (noise, human) = (log(d.join("n.jsonl"), 1000, "open_from_start", 4), log(d.join("h.jsonl"), 1000, "human", 4));
     let r = report(&[noise], &[human], None).unwrap();
+    assert_eq!(r["performance"]["completion_rate"], 0.75);
+    assert_eq!(r["performance"]["task_ms"], json!({"samples":4, "p50":3000, "p95":3000}));
     assert_eq!(r["coherence"]["completion_by_template"], json!({"tpl": 0.75}));
     assert_eq!(r["coherence"]["orphan_steps"], 1);
     assert_eq!(r["guardrails"]["failure_rate_by_app"], json!({"x.exe": 0.25}));

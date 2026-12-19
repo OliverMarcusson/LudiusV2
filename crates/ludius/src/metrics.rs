@@ -28,6 +28,7 @@ pub struct Logs {
     pub instances: Vec<Instance>,
     pub orphans: usize,
     pub blocked: Map<String, Value>,
+    pub task_ms: Vec<u64>,
     pub span_ms: BTreeMap<String, i64>,
 }
 
@@ -80,7 +81,7 @@ fn source(p: &Path, root: &Path) -> Result<String> {
 pub fn load(paths: &[PathBuf], root: &Path) -> Result<Logs> {
     let mut logs = Logs::default();
     for path in paths {
-        let (mut persona, mut cur, mut first, mut last) = (String::new(), None::<usize>, 0i64, 0i64);
+        let (mut persona, mut cur, mut first, mut last) = (String::new(), None::<(usize, i64)>, 0i64, 0i64);
         let src = source(path, root)?;
         for (n, line) in std::fs::read_to_string(path).with_context(|| path.display().to_string())?.lines().enumerate() {
             if line.trim().is_empty() {
@@ -100,15 +101,18 @@ pub fn load(paths: &[PathBuf], root: &Path) -> Result<Logs> {
                     let launch = r["subgoals"].get(0).and_then(Value::as_str).unwrap_or("").to_string();
                     let template = r["task"].as_str().unwrap_or("").to_string();
                     logs.instances.push(Instance { persona: persona.clone(), template, launch, status: "open".into(), steps: vec![], source: src.clone(), line: n + 1 });
-                    cur = Some(logs.instances.len() - 1);
+                    cur = Some((logs.instances.len() - 1, ms));
                 }
                 Some("task_end") => {
-                    if let Some(i) = cur.take() {
+                    if let Some((i, start)) = cur.take() {
+                        if ms >= start && start > 0 {
+                            logs.task_ms.push((ms - start) as u64);
+                        }
                         logs.instances[i].status = r["status"].as_str().unwrap_or("").into();
                     }
                 }
                 Some("step") => match cur {
-                    Some(i) => logs.instances[i].steps.push(r),
+                    Some((i, _)) => logs.instances[i].steps.push(r),
                     None => logs.orphans += 1,
                 },
                 Some("blocked") => {
@@ -177,7 +181,10 @@ fn performance(logs: &Logs) -> Value {
             }
         }
     }
-    json!({"task_status": statuses, "routine_steps": routine, "observe_ms": timing(observe),
+    let total = logs.instances.len();
+    let done = statuses.get("done").copied().unwrap_or_default();
+    json!({"tasks_started": total, "completion_rate": (total > 0).then(|| round(done as f64 / total as f64, 4)),
+        "task_ms": timing(logs.task_ms.clone()), "task_status": statuses, "routine_steps": routine, "observe_ms": timing(observe),
         "settle_ms": timing(settle), "model_ms": timing(model)})
 }
 

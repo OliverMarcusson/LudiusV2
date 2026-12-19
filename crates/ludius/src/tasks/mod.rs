@@ -256,6 +256,29 @@ mod tests {
     }
 
     #[test]
+    fn outlook_accepts_only_the_expected_resolved_unicode_name() {
+        unsafe { std::env::set_var("LUDIUS_DATA", data_dir()) };
+        let t = load_template(&data_dir().join("templates/outlook_send_mail.yaml")).unwrap();
+        let inst = TaskInstance {
+            template: t.task.clone(),
+            params: [("to", "hsjoberg@example.test"), ("to_name", "Henrik Sjöberg"), ("subject", "Access"), ("body", "Please confirm.")]
+                .into_iter().map(|(k, v)| (k.into(), v.into())).collect(),
+            ..Default::default()
+        };
+        let task = Task::new(t, inst, &mut rand::rng()).unwrap();
+        let check = ElementCheck { value: Some(RECIPIENT.into()), ..Default::default() };
+        let mut e = Element { actions: vec!["value".into()], value: "Henrik Sjöberg; ".into(), ..Default::default() };
+        assert!(guard_matches(&e, &check, &task).unwrap());
+        for wrong in ["Henrik Sjöberg; other@example.test", "Henrik Sjöberg <other@example.test>", "Henrik Sjöberğ"] {
+            e.value = wrong.into();
+            assert!(!guard_matches(&e, &check, &task).unwrap());
+        }
+        e.value = "Henrik Sjöberg".into();
+        e.actions.clear();
+        assert!(!guard_matches(&e, &check, &task).unwrap());
+    }
+
+    #[test]
     fn recipient_address_survives_a_stale_display_name() {
         let re = RECIPIENT.replace("{to}", &crate::template::escape("sdekker@example.test")).replace("{to_name}", &crate::template::escape("Mattias Eklund"));
         assert!(fullmatch(&re, "Sofia Dekker <sdekker@example.test>; \r", true));
