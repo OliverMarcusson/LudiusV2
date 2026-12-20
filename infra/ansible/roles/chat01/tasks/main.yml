@@ -217,6 +217,11 @@
     flat: true
   loop: "{{ ['ca.crt'] + range_personas | map(attribute='user') | map('regex_replace', '^', 'clients/') | map('regex_replace', '$', '.p12') | list }}"
 
+- name: Install work desk
+  ansible.builtin.include_tasks: desk.yml
+  vars:
+    desk_source: "{{ role_path }}/files/desk.py"
+
 - name: Nginx site
   ansible.builtin.template:
     src: nginx.conf.j2

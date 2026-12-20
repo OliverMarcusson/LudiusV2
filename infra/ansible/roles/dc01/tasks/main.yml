@@ -203,6 +203,7 @@
     content: "{{ lookup('ansible.builtin.template', 'intranet.html.j2') }}"
     dest: C:\inetpub\wwwroot\index.html
   vars:
+    workdesk_enabled: "{{ chat_enabled | default(false) | bool }}"
     intranet_company: "{{ (lookup('ansible.builtin.file', narrative_file) | from_yaml).company }}"
     intranet_articles: "{{ intranet_pages.stdout | from_json }}"
 

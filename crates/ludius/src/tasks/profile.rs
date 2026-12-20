@@ -7,6 +7,9 @@ pub struct Form {
     #[serde(default = "value_default")]
     pub recipients: String,
     pub to: ElementCheck,
+    /// The Cc field: in `empty` for a mail to one colleague, required to hold the planned Cc for a mail with Cc.
+    #[serde(default)]
+    pub cc: Option<ElementCheck>,
     #[serde(default)]
     pub empty: Vec<ElementCheck>,
     #[serde(default)]
@@ -21,17 +24,29 @@ pub(crate) fn value_default() -> String {
 impl Form {
     pub(crate) fn validate(&self) -> Result<()> {
         ensure!(self.recipients == "value", "form recipients must be value");
-        let all = std::iter::once(&self.to).chain(&self.empty).chain(&self.never_filled);
+        let all = std::iter::once(&self.to).chain(&self.cc).chain(&self.empty).chain(&self.never_filled);
         ensure!(all.into_iter().all(|c| c.value.is_none() && c.name.as_deref().is_some_and(|n| !n.is_empty())), "form fields are selectors: a name and no value");
         Ok(())
     }
 
-    pub fn contract(&self) -> (Vec<ElementCheck>, Vec<ElementCheck>, Vec<ElementCheck>) {
-        let mut require = vec![ElementCheck { value: Some(RECIPIENT.into()), ..self.to.clone() }];
-        require.extend(self.empty.iter().map(|c| ElementCheck { value: Some("^$".into()), ..c.clone() }));
-        let forbid =
-            self.empty.iter().chain(&self.never_filled).map(|c| ElementCheck { name: c.name.clone(), value: Some(r"\S".into()), ..Default::default() }).collect();
-        (require, forbid, self.avoid.clone())
+    /// (require, forbid, avoid) at the send. `many_to`: the To field holds exactly the planned To list; `cc`: the Cc
+    /// field holds exactly the planned Cc list (else it stays empty like every other `empty` field).
+    pub fn contract(&self, many_to: bool, cc: bool) -> Result<(Vec<ElementCheck>, Vec<ElementCheck>, Vec<ElementCheck>)> {
+        let to = if many_to { RECIPIENTS_TO } else { RECIPIENT };
+        let mut require = vec![ElementCheck { value: Some(to.into()), ..self.to.clone() }];
+        let cc_name = self.cc.as_ref().and_then(|c| c.name.clone());
+        if cc {
+            let field = self.cc.as_ref().ok_or_else(|| anyhow!("the form has no cc field"))?;
+            require.push(ElementCheck { value: Some(RECIPIENTS_CC.into()), ..field.clone() });
+        }
+        let empty: Vec<&ElementCheck> = self.empty.iter().filter(|c| !cc || c.name != cc_name).collect();
+        require.extend(empty.iter().map(|c| ElementCheck { value: Some("^$".into()), ..(*c).clone() }));
+        let forbid = empty
+            .into_iter()
+            .chain(&self.never_filled)
+            .map(|c| ElementCheck { name: c.name.clone(), value: Some(r"\S".into()), ..Default::default() })
+            .collect();
+        Ok((require, forbid, self.avoid.clone()))
     }
 }
 

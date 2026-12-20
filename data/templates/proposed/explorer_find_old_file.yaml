@@ -1,0 +1,43 @@
+# Proposed: not admitted. Runs only by name (`ludius run --task`) until live validation admits it.
+task: explorer_find_old_file
+app: explorer
+capability: file.find
+processes: [explorer.exe, winword.exe, excel.exe, powerpnt.exe]
+params: [file_name, file_ext, search_query]
+about: "Look up an older file: search the Documents folder in File Explorer for one of the persona's own Word, Excel or PowerPoint files untouched for at least 3 days (under Own recent files), open it from the search results to read it, and close it unchanged. file_name: the file's name without folder and extension; file_ext: docx, xlsx or pptx; search_query: 1-3 words the persona remembers from the name, each the start of a word in file_name."
+example: {file_name: admission test notes, file_ext: docx, search_query: admission notes}
+variants:
+  - [open_explorer_keys, go_documents, search_files, open_result, close_app, close_explorer]
+  - [open_explorer_taskbar, go_documents, search_files, open_result, close_app, close_explorer]
+weights: [1, 1]
+budget_steps: 40
+budget_minutes: 8
+on_abandon: close_without_saving
+subgoals:
+  open_explorer_keys: {use: open_explorer_keys}
+  open_explorer_taskbar: {use: open_explorer_taskbar}
+  go_documents: {use: explorer_documents}
+  search_files:
+    goal: "Click File Explorer's search box (top right, Search Documents), type {search_query} and press Enter"
+    text: search_query
+    replace: true
+    field: '^Search'
+    keys: [Enter]
+    steps: 10
+    in_window: &explorer {process: explorer.exe, class_name: CabinetWClass}
+    avoid: [{role: menu item}]
+    done: {ask: "Does File Explorer show search results in the user's own Documents folder for \"{search_query}\", with the file {file_name} listed among them?"}
+  open_result:
+    goal: "Open {file_name} from the search results with a double-click"
+    steps: 12
+    in_window: *explorer
+    avoid: [{role: edit}, {role: menu item}]
+    done: {file: {path: 'Documents\{file_name}.{file_ext}', opened: true}}
+  close_app:
+    goal: "Close the window showing {file_name} without changing anything (if asked to save, choose Don't Save)"
+    allow_destructive: ["^Don't Save$"]
+    steps: 6
+    done: {ask: "Is the Word, Excel or PowerPoint window that showed {file_name} closed?"}
+  close_explorer:
+    goal: "Close File Explorer"
+    done: {window: {process: explorer.exe, class_name: CabinetWClass, absent: true}}

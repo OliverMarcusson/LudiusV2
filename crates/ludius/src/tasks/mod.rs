@@ -21,6 +21,8 @@ mod templates;
 mod screen;
 mod outcome;
 mod docs;
+pub mod desk;
+pub mod sheet;
 pub use checks::*;
 pub use profile::*;
 pub use templates::*;
@@ -55,6 +57,7 @@ pub struct Task {
     pub variant: usize,
     pub subgoal_names: Vec<String>,
     pub values: HashMap<String, String>,
+    pub desk_before: Option<u64>,
     pub mail_before: Option<mail::Seen>,
     /// The last outside check could not read (unknown) and no other check had failed.
     pub outside_unknown: bool,
@@ -121,6 +124,7 @@ impl Task {
             ensure!(!have["search_query"].contains("://"), "use intranet search terms, not a URL");
             have.insert("intranet_search".into(), have["search_query"].split_whitespace().collect::<Vec<_>>().join(" "));
         }
+        if template.cap().starts_with("desk.") { desk::validate(template.cap(), &mut have)?; }
         let n = template.variants.len();
         ensure!(n > 0, "{t}: no variants");
         let idx = match inst.variant {
@@ -185,6 +189,7 @@ impl Task {
             variant: idx,
             subgoal_names,
             values,
+            desk_before: None,
             mail_before: None,
             outside_unknown: false,
             files_absent: None,
@@ -231,6 +236,9 @@ impl Task {
         }
     }
 }
+
+#[cfg(test)]
+mod mail_tests;
 
 #[cfg(test)]
 mod tests {

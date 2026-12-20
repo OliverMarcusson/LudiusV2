@@ -578,7 +578,10 @@ fn main() -> Result<()> {
             if variant.is_some() {
                 inst.variant = variant;
             }
-            let template = load_template(&data().join("templates").join(format!("{}.yaml", inst.template)))?;
+            // a proposed (not yet admitted) template runs only when named here, for its live validation runs
+            let file = format!("{}.yaml", inst.template);
+            let catalog = data().join("templates").join(&file);
+            let template = load_template(&if catalog.exists() { catalog } else { data().join("templates").join("proposed").join(&file) })?;
             Some(Task::new(template, inst, &mut rand::rngs::StdRng::seed_from_u64(seed))?)
         }
         None => None,

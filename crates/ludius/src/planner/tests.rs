@@ -385,3 +385,47 @@ fn slots_prefill_downloads_and_avoid_recycle_conflicts() {
         }
     }
 }
+
+/// The Excel total/sort/filter and Explorer lookup proposals load with the shared checks, stay out of the
+/// planner catalog until admitted, and plan-load validation rejects bad parameters.
+#[test]
+fn sheet_and_find_proposals_validate_but_stay_unadmitted() {
+    setup();
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/templates/proposed");
+    let names = ["excel_add_total", "excel_sort_table", "excel_filter_table", "explorer_find_old_file"];
+    let catalog = templates().unwrap();
+    let mut ts = BTreeMap::new();
+    for n in names {
+        assert!(!catalog.contains_key(n), "{n} is a proposal, not in the catalog");
+        let t = crate::tasks::load_template(&dir.join(format!("{n}.yaml"))).unwrap();
+        let inst = crate::tasks::TaskInstance { template: n.into(), params: t.example.clone(), ..Default::default() };
+        crate::tasks::Task::new(t.clone(), inst, &mut <rand::rngs::StdRng as rand::SeedableRng>::seed_from_u64(0)).unwrap();
+        ts.insert(n.to_string(), t);
+    }
+    let policy = crate::policy::Policy::default();
+    let problem = |it: &PlanItem| item_problem(it, &ts, &policy, "aberg", &[], &[]).unwrap();
+    let total = |column: &str, label: &str| item("excel_add_total", "09:00", &[("file_name", "budget"), ("column", column), ("label", label)]);
+    assert_eq!(problem(&total("Amount", "Total")), None);
+    assert!(problem(&total("Amount", "12")).unwrap().contains("label"));
+    assert!(problem(&total("", "Total")).is_some());
+    let sort = |order: &str| item("excel_sort_table", "09:00", &[("file_name", "budget"), ("column", "Item"), ("order", order)]);
+    assert_eq!(problem(&sort("descending")), None);
+    assert!(problem(&sort("random")).unwrap().contains("ascending or descending"));
+    let filter = item("excel_filter_table", "09:00", &[("file_name", "budget"), ("column", "Item"), ("value", "pens")]);
+    assert_eq!(problem(&filter), None);
+    assert!(problem(&item("excel_add_total", "09:00", &[("file_name", "budget"), ("column", "Amount"), ("label", "Total"), ("total_cell", "Z9")])).is_some(), "derived cells are never planned");
+    let find = |ext: &str, q: &str| item("explorer_find_old_file", "09:00", &[("file_name", "Q3 supplier review"), ("file_ext", ext), ("search_query", q)]);
+    assert_eq!(problem(&find("docx", "supplier rev")), None);
+    assert!(problem(&find("txt", "supplier")).unwrap().contains("file_ext"));
+    assert!(problem(&find("docx", "budget")).unwrap().contains("search_query"));
+
+    // both act on an own file; the lookup only on one untouched for RECYCLE_AGE_DAYS
+    let owned = BTreeMap::from([(r"documents\budget.xlsx".to_string(), "2026-10-20".to_string()), (r"documents\q3 supplier review.docx".to_string(), "2026-10-20".to_string())]);
+    assert_eq!(owned_problem(&filter, &ts["excel_filter_table"], &owned, "2026-10-28", &[]), None);
+    let other = item("excel_sort_table", "09:00", &[("file_name", "someone else"), ("column", "Item"), ("order", "ascending")]);
+    assert!(owned_problem(&other, &ts["excel_sort_table"], &owned, "2026-10-28", &[]).unwrap().contains("own files"));
+    let t = &ts["explorer_find_old_file"];
+    assert_eq!(owned_problem(&find("docx", "supplier"), t, &owned, "2026-10-28", &[]), None);
+    assert!(owned_problem(&find("docx", "supplier"), t, &owned, "2026-10-21", &[]).unwrap().contains("untouched"));
+    assert!(owned_problem(&find("pptx", "supplier"), t, &owned, "2026-10-28", &[]).unwrap().contains("look up"));
+}

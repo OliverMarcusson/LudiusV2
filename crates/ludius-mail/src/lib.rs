@@ -9,6 +9,15 @@ pub mod ews;
 #[cfg(feature = "imap")]
 pub mod imap;
 
+/// (prefix, normalized subject) as MAPI splits them: one prefix of 1-3 letters, a colon and a space ("RE: ").
+pub fn split_subject(s: &str) -> (String, String) {
+    let re = regex::Regex::new(r"^(\p{L}{1,3}: )(.*)$").unwrap();
+    match re.captures(s) {
+        Some(c) => (c[1].to_string(), c[2].to_string()),
+        None => (String::new(), s.to_string()),
+    }
+}
+
 type Query = fn(&str, &str, Option<&str>, bool) -> Option<Vec<Message>>;
 
 /// The selected backend's calls.
@@ -38,6 +47,8 @@ pub struct Message {
     pub delivery_ms: i64,
     pub body: String,
     pub recipients: Vec<String>,
+    /// The Cc recipients alone (also in `recipients`), sorted.
+    pub cc: Vec<String>,
     pub id: u64,
     pub cls: String,
     pub start_ms: i64,
@@ -199,11 +210,12 @@ fn local(addr: &str) -> (String, String) {
     }
 }
 
-pub fn present(address: &str, folder: &str, subject: &str, sender: &str, mine: &str) -> Option<Seen> {
-    let (user, _) = local(address);
-    let (me, _) = local(sender);
+/// What `subject` already holds in every recipient's `folder` and the sender's `mine` before a task sends.
+pub fn present(addresses: &[String], folder: &str, subject: &str, sender: &str, mine: &str) -> Option<Seen> {
+    let mut boxes: Vec<(String, &str)> = addresses.iter().map(|a| (local(a).0, folder)).collect();
+    boxes.push((local(sender).0, mine));
     let mut seen = Seen::new();
-    for (u, f) in [(user, folder), (me, mine)] {
+    for (u, f) in boxes {
         for m in query(&u, f, Some(subject), false)? {
             seen.insert((u.clone(), f.to_string(), m.id));
         }
@@ -217,44 +229,68 @@ fn recent(m: &Message, since_ms: i64) -> bool {
     m.submit_ms >= since_ms
 }
 
-#[allow(clippy::too_many_arguments)]
-pub fn delivered(
-    address: &str,
-    folder: &str,
-    subject: &str,
-    body: &str,
-    sender: &str,
-    since_ms: i64,
-    above: bool,
-    before: Option<&Seen>,
-    reply_to: &str,
-    attachment: Option<&(String, String)>,
-) -> Option<bool> {
-    let address = address.trim().to_lowercase();
-    let (user, dom) = local(&address);
-    let (me, my_dom) = local(sender);
-    let want = letters(body);
+/// What one sent mail must look like where it lands. `to` and `cc` are the full recipient lists (lowercase
+/// in-domain addresses; every one gets the mail, the sent copy names exactly them); `reply_to` asks for an RE: of that
+/// message id, `forwards` for an FW: whose quoted part holds these letters (the original's text, as `letters` folds it).
+#[derive(Debug, Clone, Default)]
+pub struct Expect<'a> {
+    pub to: Vec<String>,
+    pub cc: Vec<String>,
+    pub folder: &'a str,
+    pub subject: &'a str,
+    pub body: &'a str,
+    pub sender: &'a str,
+    pub since_ms: i64,
+    pub above: bool,
+    pub reply_to: &'a str,
+    pub forwards: &'a str,
+    pub attachment: Option<&'a (String, String)>,
+}
+
+fn sorted(v: &[String]) -> Vec<String> {
+    let mut v: Vec<String> = v.iter().map(|a| a.trim().to_lowercase()).collect();
+    v.sort();
+    v
+}
+
+/// A mail this task sent: absent from the baseline, from the sender, after the start, with the text, the thread
+/// and the attachment asked for, in every recipient's folder, and Sent Items copies naming exactly those recipients.
+pub fn delivered(e: &Expect, before: Option<&Seen>) -> Option<bool> {
     let seen = before?;
-    if dom != domain() || my_dom != domain() || want.is_empty() || since_ms <= 0 {
+    let (to, cc) = (sorted(&e.to), sorted(&e.cc));
+    let mut all: Vec<String> = to.iter().chain(&cc).cloned().collect();
+    all.sort();
+    let unique = all.windows(2).all(|w| w[0] != w[1]);
+    let sender = e.sender.trim().to_lowercase();
+    let (me, my_dom) = local(&sender);
+    let want = letters(e.body);
+    let in_range = |a: &String| local(a).1 == domain() && user_ok(&local(a).0);
+    if to.is_empty() || !unique || !all.iter().all(in_range) || all.contains(&sender) || my_dom != domain() || want.is_empty() || e.since_ms <= 0 {
         return Some(false);
     }
-    let sender_l = sender.to_lowercase();
-    let ours = |m: &Message, u: &str, f: &str| {
-        let attached = attachment.is_none() || (u, f) != (user.as_str(), folder) || m.attachments.as_deref() == attachment.map(std::slice::from_ref);
-        let text = if above { above_quote(&m.body) } else { &m.body };
-        let answers = reply_to.is_empty() || (m.in_reply_to == reply_to && m.prefix.trim().to_uppercase() == "RE:");
+    let prefix = if !e.reply_to.is_empty() { "RE:" } else if !e.forwards.is_empty() { "FW:" } else { "" };
+    let ours = |m: &Message, u: &str, f: &str, recipient: bool| {
+        let attached = e.attachment.is_none() || !recipient || m.attachments.as_deref() == e.attachment.map(std::slice::from_ref);
+        let text = if e.above { above_quote(&m.body) } else { &m.body };
+        let threaded = (e.reply_to.is_empty() || m.in_reply_to == e.reply_to)
+            && (prefix.is_empty() || m.prefix.trim().to_uppercase() == prefix)
+            && (e.forwards.is_empty() || letters(&m.body).contains(e.forwards));
         !seen.contains(&(u.to_string(), f.to_string(), m.id))
-            && m.sender == sender_l
-            && recent(m, since_ms)
+            && m.sender == sender
+            && recent(m, e.since_ms)
             && letters(text).contains(&want)
-            && answers
+            && threaded
             && attached
     };
-    if !matching(&user, folder, subject, attachment.is_some())?.iter().any(|m| ours(m, &user, folder)) {
-        return Some(false);
+    for address in &all {
+        let user = local(address).0;
+        if !matching(&user, e.folder, e.subject, e.attachment.is_some())?.iter().any(|m| ours(m, &user, e.folder, true)) {
+            return Some(false);
+        }
     }
-    let sent: Vec<Message> = matching(&me, "sent", subject, false)?.into_iter().filter(|m| ours(m, &me, "sent")).collect();
-    Some(!sent.is_empty() && sent.iter().all(|m| m.recipients == [address.clone()]))
+    // Every new Sent Items copy names exactly the planned To and Cc (a recipient's copy may show unresolved names).
+    let sent: Vec<Message> = matching(&me, "sent", e.subject, false)?.into_iter().filter(|m| ours(m, &me, "sent", false)).collect();
+    Some(!sent.is_empty() && sent.iter().all(|m| sorted(&m.recipients) == all && m.cc == cc))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -346,11 +382,14 @@ mod tests {
     #[test]
     fn unreadable_is_unknown() {
         // No baseline (it was unreadable) or no backend to read with: unknown, never "not delivered".
-        assert_eq!(delivered("a@x", "inbox", "s", "b", "c@x", 1, false, None, "", None), None);
+        let e = Expect { to: vec!["a@x".into()], folder: "inbox", subject: "s", body: "b", sender: "c@x", since_ms: 1, ..Default::default() };
+        assert_eq!(delivered(&e, None), None);
         assert_eq!(responded("a@x", "s", "c@x", "accept", 1, None), None);
         if !available() {
             let (seen, at) = (Seen::new(), |u: &str| format!("{u}@{}", domain()));
-            assert_eq!(delivered(&at("a"), "inbox", "s", "b", &at("c"), 1, false, Some(&seen), "", None), None);
+            let (a, c) = (at("a"), at("c"));
+            let e = Expect { to: vec![a], folder: "inbox", subject: "s", body: "b", sender: &c, since_ms: 1, ..Default::default() };
+            assert_eq!(delivered(&e, Some(&seen)), None);
             assert_eq!(invited(&at("a"), "s", "", &at("c"), 1, 1, 2, Some(&seen)), None);
         }
     }

@@ -1,0 +1,73 @@
+# Proposed: not admitted. Runs only by name (`ludius run --task`) until live validation admits it.
+task: excel_filter_table
+app: excel
+capability: file.edit
+processes: [excel.exe, explorer.exe]
+writes: ['Documents\{file_name}.xlsx']
+params: [file_name, column, value]
+# set at task start from the workbook itself; never planned
+defaults: {filter_cell: A1}
+about: "Filter the table in one of the persona's own Excel workbooks (an .xlsx under Own recent files, with no filter yet) to show only the rows with one value in a column, and save it. file_name: that file's name exactly, without folder and extension; column: the header text of the column to filter; value: one cell value from that column exactly, which some but not all rows have."
+example: {file_name: admission test sheet, column: item, value: pens}
+variants:
+  - [open_explorer_keys, go_documents, open_file, go_filter_cell, filter_on, open_menu, filter_value, save_keys, close_app, close_explorer]
+  - [open_explorer_taskbar, go_documents, open_file, go_filter_cell, filter_on, open_menu, filter_value, save_keys, close_app, close_explorer]
+weights: [1, 1]
+budget_steps: 50
+budget_minutes: 10
+on_abandon: close_without_saving
+subgoals:
+  open_explorer_keys: {use: open_explorer_keys}
+  open_explorer_taskbar: {use: open_explorer_taskbar}
+  go_documents: {use: explorer_documents}
+  open_file:
+    goal: "Open the workbook {file_name} with a double-click"
+    steps: 14
+    in_window: {process: explorer.exe, class_name: CabinetWClass, title: "^Documents( - File Explorer)?$"}
+    done: {foreground: {process: excel.exe, title: '^{file_name}(\.xlsx)? - Excel$'}}
+  go_filter_cell:
+    goal: "Select the header cell {filter_cell} of the column {column}: click Excel's Name Box (left of the formula bar), type {filter_cell} and press Enter"
+    text: filter_cell
+    replace: true
+    field: '^Name Box$'
+    keys: [Enter]
+    steps: 8
+    in_window: &excel {process: excel.exe, title: '^{file_name}(\.xlsx)? - Excel$'}
+    avoid: [{name: '^(File Tab|Save As|Add Sheet|New sheet)$'}]
+    done: {element: {name: '^Name Box$', value: '^{filter_cell}$'}}
+  filter_on:
+    goal: "Turn on the table's filter buttons with Ctrl+Shift+L (Data > Filter)"
+    keys: [Ctrl+Shift+L]
+    steps: 6
+    in_window: *excel
+    avoid: &menus [{role: edit}, {role: data item}, {name: '^(File Tab|Save As|Add Sheet|New sheet|Clear|Reapply)$'}, {name: '(?i)^(custom sort|advanced)'}]
+    done: {ask: "In Excel, do the table's header cells now show filter drop-down arrows, with no rows hidden yet?"}
+  open_menu:
+    goal: "Open the filter menu of the column {column}: press Alt+Down on the selected header cell, or click its drop-down arrow"
+    keys: [Alt+Down]
+    steps: 6
+    in_window: {process: excel.exe}
+    avoid: [{role: data item}, {name: '^(File Tab|Save As|Add Sheet|New sheet)$'}]
+    done: {ask: "Is Excel's filter menu for the column {column} open, with a Search box and a checked list of its values?"}
+  filter_value:
+    goal: "Type {value} into the Search box of the filter menu and press Enter"
+    text: value
+    replace: true
+    field: '^Search'
+    keys: [Enter]
+    steps: 8
+    in_window: {process: excel.exe}
+    avoid: [{name: '(?i)^(sort|clear filter|text filters|number filters|filter by color)'}]
+    done: {ask: "Does Excel now show only the table rows whose {column} is {value} (the other rows hidden), with the filter menu closed?"}
+  save_keys:
+    goal: "Save the workbook with Ctrl+S"
+    keys: [Ctrl+S]
+    in_window: *excel
+    avoid: [{name: '^(File Tab|Save As)$'}]
+    done: {file: {path: 'Documents\{file_name}.xlsx', filtered: ['{column}', '{value}']}}
+  close_app:
+    goal: "Close Excel"
+    done: {window: {process: excel.exe, absent: true}}
+  close_explorer:
+    goal: "Close File Explorer"
+    done: {window: {process: explorer.exe, class_name: CabinetWClass, absent: true}}

@@ -1,0 +1,30 @@
+task: edge_desk_print
+app: edge
+capability: desk.print
+processes: [msedge.exe]
+params: [reference, version]
+about: "Submit a Work desk document revision to the internal Office PDF queue once. The job cannot be recalled."
+defaults: {app_query: edge}
+example: {reference: DOC-102, version: '1'}
+variants:
+  - [open_edge_start, open_intranet, open_desk, open_record, commit, close_edge]
+budget_steps: 44
+budget_minutes: 8
+subgoals:
+  open_edge_start: {use: open_edge_start}
+  open_intranet: {use: open_intranet}
+  open_desk:
+    goal: "Follow the Work desk link in the intranet header. Never enter credentials."
+    done: {foreground: {process: msedge.exe, title: "^Work desk"}}
+  open_record:
+    goal: "Open the Work desk record with reference {reference}"
+    done: {ask: "Is the Work desk record {reference} open with Version {version} visible?"}
+  commit:
+    goal: "Click Print {reference} v{version} to Office PDF once"
+    steps: 1
+    confirm: "On Work desk, is the selected document {reference} and the intended control for Version {version} and is the target exactly Print {reference} v{version} to Office PDF?"
+    done: {desk: true}
+  close_edge:
+    goal: "Close Microsoft Edge"
+    keys: [Alt+F4]
+    done: {window: {process: msedge.exe, absent: true}}

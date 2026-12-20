@@ -1,0 +1,35 @@
+# Proposed: unverified on the VM. Admitted only after a live run (move to data/templates/ via admission).
+task: outlook_reply_all_mail
+app: outlook
+capability: mail.reply_all
+params: [to, to_name, subject]
+about: "Reply to all in Outlook to a colleague's mail in the Inbox that also went to other colleagues. to: the address of the colleague who sent it (<user>@${MAIL_DOMAIN}); subject: that mail's exact subject without RE:, as listed in the inbox, or empty for their newest unanswered mail. The other recipients come from the mail itself; the reply text is written when the task runs."
+defaults: {subject: ""}
+example: {to: "mvellinga@${MAIL_DOMAIN}", to_name: Marcus Vellinga, subject: ""}
+variants:
+  - [open_outlook, open_message, reply_all_button, write_reply, send_button, close_message_click]
+weights: [1]
+budget_steps: 40
+budget_minutes: 8
+on_abandon: close_without_saving
+subgoals:
+  open_outlook: {use: outlook_open}
+  open_message:
+    goal: "In the Inbox, double-click the mail with the subject {subject} to open it in its own window"
+    done: {window: {process: outlook.exe, title: '^(?:\w+:\s*)*{subject}\s*-\s*Message'}}
+  reply_all_button:
+    goal: "Click the Reply All button on the Message tab to reply to everyone on the open mail"
+    done: {window: {process: outlook.exe, title: '^RE: {subject}\s*-\s*Message'}, element: {role: button, name: '^Send$'}}
+  write_reply:
+    goal: "Type the reply at the top of the message body, above the quoted mail"
+    text: body
+    unreadable_ok: true
+    caret: start
+    done: {ask: "In the Outlook reply to all about \"{subject}\", is this complete reply text in the message body above the quoted original mail: {body}?"}
+  send_button:
+    goal: "Click the Send button to send the reply to all"
+    allow_destructive: ["Send"]
+    done: {mail: {mailbox: "{to}", also_to: "{also_to}", cc: "{cc}", above_quote: true, reply_to: "{reply_to}"}}
+  close_message_click:
+    goal: "Close the original mail's window by clicking its Close button"
+    done: {window: {process: outlook.exe, title: '^(?:\w+:\s*)*{subject}\s*-\s*Message', absent: true}}

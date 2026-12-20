@@ -24,6 +24,12 @@ server {
     ssl_verify_client optional;
     client_max_body_size 50M;
 
+    location /desk/ {
+        if ($ssl_client_verify != SUCCESS) { return 401; }
+        proxy_set_header X-Remote-User $client_cn;
+        proxy_pass http://127.0.0.1:8071;
+    }
+
     location = /oauth/authorize {
         if ($ssl_client_verify != SUCCESS) {
             return 401;

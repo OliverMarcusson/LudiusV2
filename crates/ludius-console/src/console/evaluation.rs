@@ -177,6 +177,16 @@ pub(super) fn measure(runs: &FsPath, date: &str, user: &str, events: Option<&[Ob
             _ => {}
         }
     }
+    // A rerun of the same logical day must never inherit the previous run's evidence.
+    let forensic = file_text(&runs.join("forensics").join(date).join("summary.json"))?
+        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+        .filter(|s| s["date"] == date)
+        .and_then(|s| {
+            let item = &s["personas"][user];
+            let start = rows.first()?.get("host_ms")?.as_i64()?;
+            (item["start"].as_i64() == Some(start) && item["missing"].is_array())
+                .then(|| item.clone())
+        });
     let summary = file_text(&runs.join("benchmark").join(date).join("summary.json"))?
         .map(|s| serde_json::from_str::<Value>(s.trim_start_matches('\u{feff}')).map_err(|_| Bad))
         .transpose()?;
@@ -202,6 +212,6 @@ pub(super) fn measure(runs: &FsPath, date: &str, user: &str, events: Option<&[Ob
     };
     Ok(
         json!({"days":days,"openings":ratio(familiar,compared),"review":review,"sentReview":result,"repeats":repeats,"duplicates":duplicates,"questions":questions,"timed":timed,
-        "objectives":objectives,"reasons":reasons,"blocked":blocked,"memory":memory,"revisions":revisions,"benchmark":benchmark}),
+        "objectives":objectives,"reasons":reasons,"blocked":blocked,"memory":memory,"revisions":revisions,"benchmark":benchmark,"forensic":forensic}),
     )
 }

@@ -16,6 +16,9 @@ fn outside(done: &Done, task: &mut Task) -> Result<Option<bool>> {
         unknown |= v.is_none();
         v == Some(false)
     };
+    if done.desk && failed(desk::verify(task)?) {
+        return Ok(Some(false));
+    }
     if let Some(c) = &done.mail
         && failed(mail_ok(c, task)?)
     {
@@ -112,7 +115,7 @@ pub(crate) fn chat_post_ok(c: &ChatPostCheck, task: &Task) -> Result<Option<bool
 // Replies already carry the normalized subject of the original message.
 fn mail_subject(c: &MailCheck, task: &Task) -> Result<String> {
     let subject = task.fmt(&c.subject)?;
-    Ok(if c.reply_to.is_empty() { mail::imap::split_subject(&subject).1 } else { subject })
+    Ok(if c.reply_to.is_empty() { mail::split_subject(&subject).1 } else { subject })
 }
 
 #[test]
@@ -129,6 +132,27 @@ fn new_mail_uses_outlooks_normalized_subject_once() -> Result<()> {
     Ok(())
 }
 
+/// Task value holding the forwarded mail's folded text (`mail::letters`), bound when the task starts.
+pub const FORWARDED: &str = "forwarded";
+
+/// Split a formatted recipient list ("a@x, b@x" or one per line) into lowercase addresses.
+pub fn address_list(raw: &str) -> Vec<String> {
+    raw.split([',', ';', '\n']).map(|a| a.trim().to_lowercase()).filter(|a| !a.is_empty()).collect()
+}
+
+/// (To, Cc) of a mail check, formatted.
+pub(crate) fn mail_recipients(c: &MailCheck, task: &Task) -> Result<(Vec<String>, Vec<String>)> {
+    let mut to = vec![task.fmt(&c.mailbox)?.trim().to_lowercase()];
+    if let Some(a) = &c.also_to {
+        to.extend(address_list(&task.fmt(a)?));
+    }
+    let cc = match &c.cc {
+        Some(c) => address_list(&task.fmt(c)?),
+        None => vec![],
+    };
+    Ok((to, cc))
+}
+
 pub(crate) fn mail_ok(c: &MailCheck, task: &Task) -> Result<Option<bool>> {
     let sender = if task.owner.is_empty() { String::new() } else { format!("{}@{}", task.owner, mail::domain()) };
     let mut attachment = None;
@@ -137,18 +161,26 @@ pub(crate) fn mail_ok(c: &MailCheck, task: &Task) -> Result<Option<bool>> {
         let Some(data) = task.sources_before.get(&rel) else { return Ok(Some(false)) };
         attachment = Some((casefold(&leaf(&rel)), sha256_hex(data)));
     }
-    Ok(mail::delivered(
-        &task.fmt(&c.mailbox)?,
-        &c.folder,
-        &mail_subject(c, task)?,
-        &task.fmt(&c.body)?,
-        &sender,
-        task.started_ms,
-        c.above_quote,
-        task.mail_before.as_ref(),
-        &task.fmt(&c.reply_to)?,
-        attachment.as_ref(),
-    ))
+    let forwards = if c.forward { task.values.get(FORWARDED).cloned().unwrap_or_default() } else { String::new() };
+    if c.forward && forwards.is_empty() {
+        return Ok(Some(false));
+    }
+    let (to, cc) = mail_recipients(c, task)?;
+    let (subject, body, reply_to) = (mail_subject(c, task)?, task.fmt(&c.body)?, task.fmt(&c.reply_to)?);
+    let expect = mail::Expect {
+        to,
+        cc,
+        folder: &c.folder,
+        subject: &subject,
+        body: &body,
+        sender: &sender,
+        since_ms: task.started_ms,
+        above: c.above_quote,
+        reply_to: &reply_to,
+        forwards: &forwards,
+        attachment: attachment.as_ref(),
+    };
+    Ok(mail::delivered(&expect, task.mail_before.as_ref()))
 }
 
 pub fn local_ms(date: &str, hhmm: &str, tz: &str) -> Result<i64> {
@@ -203,16 +235,28 @@ pub(crate) fn sent_check(done: Option<&Done>) -> Option<(String, String, String,
     d.response.as_ref().map(|r| (r.mailbox.clone(), "inbox".into(), r.subject.clone(), "sent"))
 }
 
+/// Every address a subgoal's sent check mails (To, more To, Cc; or the invitee or organizer).
+pub(crate) fn sent_recipients(done: Option<&Done>, task: &Task) -> Result<Vec<String>> {
+    if let Some(c) = done.and_then(|d| d.mail.as_ref()) {
+        let (to, cc) = mail_recipients(c, task)?;
+        return Ok(to.into_iter().chain(cc).collect());
+    }
+    Ok(match sent_check(done) {
+        Some((mb, ..)) => vec![task.fmt(&mb)?],
+        None => vec![],
+    })
+}
+
 pub fn mail_baseline(task: &Task) -> Result<Option<mail::Seen>> {
     let sender = format!("{}@{}", task.owner, mail::domain());
     let mut seen = mail::Seen::new();
     for sg in task.template.subgoals.values() {
-        if let Some((mb, folder, subject, mine)) = sent_check(sg.done.as_ref()) {
+        if let Some((_, folder, subject, mine)) = sent_check(sg.done.as_ref()) {
             let subject = match sg.done.as_ref().and_then(|d| d.mail.as_ref()) {
                 Some(c) => mail_subject(c, task)?,
                 None => task.fmt(&subject)?,
             };
-            match mail::present(&task.fmt(&mb)?, &folder, &subject, &sender, mine) {
+            match mail::present(&sent_recipients(sg.done.as_ref(), task)?, &folder, &subject, &sender, mine) {
                 Some(found) => seen.extend(found),
                 None => return Ok(None),
             }
@@ -224,10 +268,7 @@ pub fn mail_baseline(task: &Task) -> Result<Option<mail::Seen>> {
 pub const RESERVED_RECIPIENT: &str = "precondition: the planned recipient is scenario-reserved";
 
 pub fn recipient_reserved(sg: &Subgoal, task: &Task, policy: &crate::policy::Policy) -> Result<bool> {
-    Ok(match sent_check(sg.done.as_ref()) {
-        Some((mb, ..)) => policy.reserved(&task.fmt(&mb)?),
-        None => false,
-    })
+    Ok(sent_recipients(sg.done.as_ref(), task)?.iter().any(|a| policy.reserved(a)))
 }
 
 pub fn write_paths(task: &Task) -> Result<Vec<String>> {
@@ -240,6 +281,45 @@ pub fn file_reserved(user: &str, rel: &str, policy: &crate::policy::Policy) -> b
     policy.path_reserved(rel) || full.is_some_and(|f| policy.path_reserved(&format!("{f}{any_ext}")))
 }
 
+/// Sheet checks keep the workbook as it was and set the cells the subgoals go to; an opened check keeps the
+/// file and needs its owner file absent. A reason means abandon before acting.
+fn sheet_baseline(task: &mut Task, files: &[FileCheck]) -> Result<Option<String>> {
+    let owner = task.owner.clone();
+    for c in files.iter().filter(|c| c.sheet().is_some() || c.opened) {
+        let rel = task.fmt(&c.path)?;
+        let f = match guestfile::read(&owner, &rel) {
+            None => return Ok(Some(format!("{rel}: unreadable on the guest"))),
+            Some(f) if !f.exists => return Ok(Some(format!("{rel}: not there, nothing to {}", if c.opened { "open" } else { "edit" }))),
+            Some(f) => f,
+        };
+        if c.opened {
+            for l in sheet::owner_files(&rel) {
+                match guestfile::read(&owner, &l) {
+                    None => return Ok(Some(format!("{l}: unreadable on the guest"))),
+                    Some(o) if o.exists => return Ok(Some(format!("{rel}: already open (owner file {l})"))),
+                    Some(_) => {}
+                }
+            }
+            task.sources_before.insert(rel, f.data);
+            continue;
+        }
+        let Some((kind, args)) = c.sheet() else { continue };
+        let Some(before) = guestfile::xlsx_sheet(&f.data) else { return Ok(Some(format!("{rel}: not a one-sheet workbook"))) };
+        let (a, b) = (task.fmt(&args[0])?, task.fmt(&args[1])?);
+        let prepared = match kind {
+            "total" => sheet::total_prepare(&before, &a, &b),
+            "sorted" => sheet::sorted_prepare(&before, &a, &b),
+            _ => sheet::filtered_prepare(&before, &a, &b),
+        };
+        match prepared {
+            Err(why) => return Ok(Some(format!("{rel}: {why}"))),
+            Ok(values) => task.values.extend(values),
+        }
+        task.sources_before.insert(rel, f.data);
+    }
+    Ok(None)
+}
+
 /// Read what the done checks will compare against; a reason string means abandon before acting.
 pub fn file_baseline(task: &mut Task, policy: &crate::policy::Policy) -> Result<Option<String>> {
     let files: Vec<FileCheck> = task.template.dones().filter_map(|d| d.file.clone()).collect();
@@ -249,6 +329,11 @@ pub fn file_baseline(task: &mut Task, policy: &crate::policy::Policy) -> Result<
         if let Some(s) = c.source.as_ref().or(c.export_of.as_ref()).or(c.extract_of.as_ref()) {
             sources.push(task.fmt(s)?);
         }
+        if c.opened {
+            let rel = task.fmt(&c.path)?;
+            sources.extend(sheet::owner_files(&rel));
+            sources.push(rel);
+        }
     }
     let attached: Vec<String> = task.template.attaches().iter().map(|a| task.fmt(a)).collect::<Result<_>>()?;
     let removes: Vec<String> = task.template.removes.iter().map(|r| task.fmt(r)).collect::<Result<_>>()?;
@@ -256,6 +341,9 @@ pub fn file_baseline(task: &mut Task, policy: &crate::policy::Policy) -> Result<
         if file_reserved(&owner, rel, policy) {
             return Ok(Some(format!("{rel}: scenario-reserved file")));
         }
+    }
+    if let Some(why) = sheet_baseline(task, &files)? {
+        return Ok(Some(why));
     }
     let mut absent = BTreeSet::new();
     let mut present = BTreeSet::new();
@@ -409,11 +497,13 @@ pub fn file_baseline(task: &mut Task, policy: &crate::policy::Policy) -> Result<
         task.comments_before.insert(rel, notes);
     }
     let mut checked: Vec<String> = Vec::new();
-    for c in files.iter().filter(|c| c.append.is_none() && c.comment.is_none() && !c.recycled && c.share.is_none()) {
+    // A sheet check edits a file in place and an opened check reads one: neither must be absent first.
+    let in_place: BTreeSet<String> = files.iter().filter(|c| c.sheet().is_some() || c.opened).map(|c| task.fmt(&c.path)).collect::<Result<_>>()?;
+    for c in files.iter().filter(|c| c.append.is_none() && c.comment.is_none() && !c.recycled && c.share.is_none() && c.sheet().is_none() && !c.opened) {
         checked.push(task.fmt(&c.path)?);
     }
     if !task.inst.request.is_empty() {
-        checked.extend(write_paths(task)?.into_iter().filter(|w| !w.ends_with(".*") && !edits.contains_key(w)));
+        checked.extend(write_paths(task)?.into_iter().filter(|w| !w.ends_with(".*") && !edits.contains_key(w) && !in_place.contains(w)));
     }
     let mut done_rel: Vec<String> = Vec::new();
     for rel in checked {
@@ -447,6 +537,24 @@ pub(crate) fn file_ok(c: &FileCheck, task: &mut Task) -> Result<bool> {
     if c.recycled {
         let f = guestfile::read(&owner, &rel);
         return Ok(task.files_present.contains(&rel) && f.is_some_and(|f| !f.exists));
+    }
+    if c.opened {
+        let unchanged = guestfile::read(&owner, &rel).is_some_and(|f| f.exists && Some(&f.data) == task.sources_before.get(&rel));
+        let owner_file = sheet::owner_files(&rel).iter().any(|l| guestfile::read(&owner, l).is_some_and(|f| f.exists));
+        return Ok(task.sources_before.contains_key(&rel) && unchanged && owner_file);
+    }
+    if let Some((kind, args)) = c.sheet() {
+        let (Some(before), Some(f)) = (task.sources_before.get(&rel).and_then(|d| guestfile::xlsx_sheet(d)), guestfile::read(&owner, &rel)) else { return Ok(false) };
+        if !f.exists || f.written_ms < task.started_ms {
+            return Ok(false);
+        }
+        let Some(after) = guestfile::xlsx_sheet(&f.data) else { return Ok(false) };
+        let (a, b) = (task.fmt(&args[0])?, task.fmt(&args[1])?);
+        return Ok(match kind {
+            "total" => sheet::total_ok(&before, &after, &a, &b),
+            "sorted" => sheet::sorted_ok(&before, &after, &a, &b),
+            _ => sheet::filtered_ok(&before, &after, &a, &b),
+        });
     }
     if let Some(comment) = &c.comment {
         let (f, before) = (guestfile::read(&owner, &rel), task.comments_before.get(&rel));

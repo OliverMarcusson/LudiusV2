@@ -1,0 +1,36 @@
+task: edge_desk_update
+app: edge
+capability: desk.update
+processes: [msedge.exe]
+params: [reference, version, action, details]
+about: "Respond or Close record on a known assignment at its exact version. Appends a permanent revision."
+defaults: {app_query: edge}
+example: {reference: IT-102, version: '1', action: Respond, details: The display cable was replaced.}
+variants:
+  - [open_edge_start, open_intranet, open_desk, open_record, enter_details, commit, close_edge]
+budget_steps: 44
+budget_minutes: 8
+subgoals:
+  open_edge_start: {use: open_edge_start}
+  open_intranet: {use: open_intranet}
+  open_desk:
+    goal: "Follow the Work desk link in the intranet header. Never enter credentials."
+    done: {foreground: {process: msedge.exe, title: "^Work desk"}}
+  open_record:
+    goal: "Open the Work desk record with reference {reference}"
+    done: {ask: "Is the Work desk record {reference} open with Version {version} visible?"}
+  enter_details:
+    goal: "Enter {details} in Details"
+    text: details
+    field: "^Details$"
+    replace: true
+    done: {typed: true}
+  commit:
+    goal: "Click {action} once"
+    steps: 1
+    confirm: "On Work desk, is {reference} at latest Version {version}, with Details set to {details} and revision request unchecked and is the target exactly {action}?"
+    done: {desk: true}
+  close_edge:
+    goal: "Close Microsoft Edge"
+    keys: [Alt+F4]
+    done: {window: {process: msedge.exe, absent: true}}

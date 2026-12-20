@@ -1,0 +1,34 @@
+# Proposed: unverified on the VM. Admitted only after a live run (move to data/templates/ via admission).
+task: outlook_search_mail
+app: outlook
+capability: mail.search
+params: [sender, subject, query]
+defaults: {sender_name: ""}
+about: "Find an older, still unread mail from a colleague with Outlook's search box, open it, read it, close it and clear the search. sender: the address of the colleague who sent it (<user>@${MAIL_DOMAIN}); subject: that mail's exact subject; query: 1-6 words copied from that subject, as typed into the search box."
+example: {sender: "mvellinga@${MAIL_DOMAIN}", subject: "Points for tomorrow's ERP cost policy review", query: "ERP cost policy"}
+variants:
+  - [open_outlook, search_box, open_result, close_message_click, clear_search]
+weights: [1]
+budget_steps: 45
+budget_minutes: 9
+on_abandon: close_without_saving
+subgoals:
+  open_outlook: {use: outlook_open}
+  search_box:
+    goal: "Click the Search box at the top of the Outlook window, type {query} and press Enter"
+    text: query
+    steps: 10
+    done: {ask: "Does Outlook show search results for \"{query}\" that list a mail from {sender_name} with the subject \"{subject}\"?"}
+  open_result:
+    goal: "In the search results, double-click the mail from {sender_name} with the subject {subject} to open it in its own window"
+    steps: 15
+    done:
+      window: {process: outlook.exe, title: '^(?:\w+:\s*)*{subject}\s*-\s*Message'}
+      read: true
+  close_message_click:
+    goal: "Close the mail's window by clicking its Close button"
+    done: {window: {process: outlook.exe, title: '^(?:\w+:\s*)*{subject}\s*-\s*Message', absent: true}}
+  clear_search:
+    goal: "Clear the search: click the Close Search (X) button in the Search box, or press Esc in it, so the Inbox shows again"
+    steps: 6
+    done: {ask: "Is the Outlook main window showing the normal Inbox list with no active search (the Search box empty)?"}

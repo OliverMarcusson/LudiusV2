@@ -1,5 +1,5 @@
 //! Guest files in the noise folders, read through the host agent; Office parts for outcome checks.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Cursor, Read};
 use std::sync::OnceLock;
 
@@ -121,6 +121,40 @@ fn runs(p: Node, ns: &str) -> String {
 }
 
 pub fn xlsx_cells(data: &[u8]) -> Option<BTreeMap<String, String>> {
+    let s = xlsx_sheet(data)?;
+    s.formulas.is_empty().then_some(s.cells)
+}
+
+/// The one worksheet of a workbook: shown values (a formula's cached result), formulas (without '='),
+/// hidden rows and the AutoFilter, for the sort, filter and total checks.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Sheet {
+    pub cells: BTreeMap<String, String>,
+    pub formulas: BTreeMap<String, String>,
+    pub hidden_rows: BTreeSet<u32>,
+    pub filter: Option<AutoFilter>,
+}
+
+/// `<autoFilter ref>` and, per filtered column (0-based from the range's first column), the values it shows.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct AutoFilter {
+    pub range: String,
+    pub columns: BTreeMap<u32, Vec<String>>,
+}
+
+/// "C7" -> (2, 7); None for anything else.
+pub fn cell_ref(r: &str) -> Option<(usize, u32)> {
+    let split = r.find(|c: char| c.is_ascii_digit())?;
+    let (letters, digits) = r.split_at(split);
+    if letters.is_empty() || !letters.bytes().all(|b| b.is_ascii_uppercase()) || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let col = letters.bytes().fold(0usize, |n, b| n * 26 + (b - b'A') as usize + 1) - 1;
+    let row: u32 = digits.parse().ok().filter(|r| *r > 0)?;
+    Some((col, row))
+}
+
+pub fn xlsx_sheet(data: &[u8]) -> Option<Sheet> {
     let (mut z, names) = open(data)?;
     let sheets: Vec<&String> = names
         .iter()
@@ -138,12 +172,15 @@ pub fn xlsx_cells(data: &[u8]) -> Option<BTreeMap<String, String>> {
     }
     let xml = part(&mut z, &sheet)?;
     let doc = Document::parse(&xml).ok()?;
-    let mut cells = BTreeMap::new();
+    let mut out = Sheet::default();
     let data_el = child(doc.root_element(), M, "sheetData")?;
     for row in data_el.children().filter(|c| is(c, M, "row")) {
+        if matches!(row.attribute("hidden"), Some("1" | "true")) {
+            out.hidden_rows.insert(row.attribute("r")?.parse().ok()?);
+        }
         for c in row.children().filter(|c| is(c, M, "c")) {
-            if child(c, M, "f").is_some() {
-                return None;
+            if let Some(f) = child(c, M, "f") {
+                out.formulas.insert(c.attribute("r").unwrap_or("").to_string(), f.text().unwrap_or("").to_string());
             }
             let kind = c.attribute("t");
             let v = child(c, M, "v");
@@ -164,11 +201,20 @@ pub fn xlsx_cells(data: &[u8]) -> Option<BTreeMap<String, String>> {
                 continue;
             };
             if !text.is_empty() {
-                cells.insert(c.attribute("r").unwrap_or("").to_string(), text);
+                out.cells.insert(c.attribute("r").unwrap_or("").to_string(), text);
             }
         }
     }
-    Some(cells)
+    if let Some(af) = child(doc.root_element(), M, "autoFilter") {
+        let mut filter = AutoFilter { range: af.attribute("ref").unwrap_or("").to_string(), ..Default::default() };
+        for fc in af.children().filter(|c| is(c, M, "filterColumn")) {
+            let col: u32 = fc.attribute("colId")?.parse().ok()?;
+            let vals = fc.descendants().filter(|e| is(e, M, "filter") || is(e, M, "customFilter")).filter_map(|e| e.attribute("val")).map(String::from).collect();
+            filter.columns.insert(col, vals);
+        }
+        out.filter = Some(filter);
+    }
+    Some(out)
 }
 
 pub fn docx_paragraphs(data: &[u8]) -> Option<Vec<String>> {
@@ -286,6 +332,31 @@ mod tests {
         assert_eq!(g.get("C1").map(String::as_str), Some("c"));
         assert_eq!(g.get("A2").map(String::as_str), Some("d"));
         assert!(!g.contains_key("B1"));
+    }
+
+    #[test]
+    fn sheet_reads_formulas_hidden_rows_and_the_autofilter() {
+        use std::io::Write;
+        let xml = r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>
+            <row r="1"><c r="A1" t="inlineStr"><is><t>item</t></is></c><c r="B1" t="inlineStr"><is><t>count</t></is></c></row>
+            <row r="2" hidden="1"><c r="A2" t="inlineStr"><is><t>pads</t></is></c><c r="B2"><v>3</v></c></row>
+            <row r="3"><c r="A3" t="inlineStr"><is><t>pens</t></is></c><c r="B3"><f>SUM(B2:B2)</f><v>3</v></c></row>
+            </sheetData><autoFilter ref="A1:B3"><filterColumn colId="0"><filters><filter val="pens"/></filters></filterColumn></autoFilter></worksheet>"#;
+        let mut buf = Cursor::new(Vec::new());
+        let mut z = zip::ZipWriter::new(&mut buf);
+        z.start_file("xl/worksheets/sheet1.xml", zip::write::SimpleFileOptions::default()).unwrap();
+        z.write_all(xml.as_bytes()).unwrap();
+        z.finish().unwrap();
+        let data = buf.into_inner();
+        let s = xlsx_sheet(&data).unwrap();
+        assert_eq!(s.cells.get("B3").map(String::as_str), Some("3"));
+        assert_eq!(s.formulas.get("B3").map(String::as_str), Some("SUM(B2:B2)"));
+        assert_eq!(s.hidden_rows, BTreeSet::from([2]));
+        let f = s.filter.unwrap();
+        assert_eq!((f.range.as_str(), f.columns.get(&0).cloned()), ("A1:B3", Some(vec!["pens".to_string()])));
+        assert!(xlsx_cells(&data).is_none(), "the plain-cell reader still refuses formulas");
+        assert_eq!(cell_ref("AB12"), Some((27, 12)));
+        assert_eq!(cell_ref("a1"), None);
     }
 
     #[test]

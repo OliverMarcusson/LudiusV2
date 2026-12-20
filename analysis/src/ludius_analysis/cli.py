@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from .coverage import artifact_report
+from .daybook import publish
 from .filterability import filterability_report
 from .ingest import ingest_ground_truth, ingest_timelines, open_db
 
@@ -213,6 +214,17 @@ def build_parser() -> argparse.ArgumentParser:
     p_rep.add_argument("--parquet", help="Optional Parquet export path")
     p_rep.add_argument("--out", help="Write JSON report to file instead of stdout")
     p_rep.set_defaults(func=cmd_report)
+
+    day = sub.add_parser("daybook", help="Publish a complete run's forensic report to Daybook")
+    day.add_argument("--runs", required=True)
+    day.add_argument("--date", required=True)
+    day.add_argument("--timeline", action="append", required=True)
+    day.add_argument("--before", action="append", default=[])
+    day.add_argument("--manifest")
+    day.add_argument("--previous", help="Earlier Daybook summary.json")
+    day.add_argument("--human", action="append", default=[], help="Comparison log")
+    day.add_argument("--verified-human-baseline", action="store_true")
+    day.set_defaults(func=publish)
 
     return parser
 

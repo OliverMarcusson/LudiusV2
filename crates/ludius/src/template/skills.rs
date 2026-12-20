@@ -87,7 +87,9 @@ pub fn load_skills(dir: &Path) -> Result<BTreeMap<String, Skill>> {
 
 /// The skills directory for a template file: `skills/` next to its `templates/` folder.
 pub fn skills_dir(template: &Path) -> PathBuf {
-    template.parent().and_then(Path::parent).map(|d| d.join("skills")).unwrap_or_else(|| crate::paths::data().join("skills"))
+    // A proposal (templates/proposed/<task>.yaml) uses the same skills as the catalog next to it.
+    let dir = template.parent().filter(|d| d.file_name().is_some_and(|n| n == "proposed")).and_then(Path::parent).or(template.parent());
+    dir.and_then(Path::parent).map(|d| d.join("skills")).unwrap_or_else(|| crate::paths::data().join("skills"))
 }
 
 fn uses(raw: &Value) -> bool {

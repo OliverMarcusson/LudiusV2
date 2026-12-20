@@ -43,7 +43,12 @@ const SHOWN_EXISTING: usize = 80;
 /// Capabilities that can settle a follow-up ("" is a template without one).
 const SETTLES: [&str; 5] = ["", "file.write", "mail.send", "chat.dm", "calendar.invite"];
 const TO_SOMEONE: [&str; 5] = ["mail.send", "chat.dm", "chat.file", "chat.read", "calendar.invite"];
-pub(crate) const NEEDS_INBOX: [&str; 6] = ["mail.read", "mail.file", "mail.delete", "mail.archive", "mail.save", "mail.reply"];
+pub(crate) const NEEDS_INBOX: [&str; 9] = ["mail.read", "mail.file", "mail.delete", "mail.archive", "mail.save", "mail.reply", "mail.reply_all", "mail.forward", "mail.search"];
+
+/// A mail search for this subject: its first few words, as a person types into the search box.
+pub(crate) fn search_query(subject: &str) -> String {
+    subject.split_whitespace().take(4).collect::<Vec<_>>().join(" ")
+}
 const DERIVED: [&str; 1] = ["to_name"];
 
 /// Everything a day plan is written from.
@@ -253,6 +258,17 @@ impl Slots<'_> {
         it
     }
 
+    /// A Cc colleague other than the To recipient.
+    fn cc(&mut self, mut it: PlanItem) -> PlanItem {
+        let to = it.params.get("to").map(|a| a.split('@').next().unwrap_or("").to_string()).unwrap_or_default();
+        let others: Vec<String> = self.colleagues.iter().filter(|c| **c != to).cloned().collect();
+        if let Some(user) = others.choose(&mut self.rng) {
+            it.params.insert("cc".into(), format!("{user}@{}", crate::mail::domain()));
+            it.params.insert("cc_name".into(), self.people.get(user).cloned().unwrap_or_else(|| user.clone()));
+        }
+        it
+    }
+
     fn of(&self, cap: &str) -> Vec<String> {
         self.templates.iter().filter(|(_, t)| t.cap() == cap && t.resembles.is_empty()).map(|(k, _)| k.clone()).collect()
     }
@@ -315,7 +331,26 @@ impl Slots<'_> {
         }
         let domain = crate::mail::domain();
         match cap.as_str() {
-            c if TO_SOMEONE.contains(&c) => it = self.to(it, None),
+            c if TO_SOMEONE.contains(&c) => {
+                it = self.to(it, None);
+                if t.params.iter().any(|p| p == "cc") {
+                    it = self.cc(it);
+                }
+            }
+            "mail.forward" => {
+                if let Some((u, subject)) = self.mails.choose(&mut self.rng).cloned() {
+                    it.params.extend([("sender".into(), format!("{u}@{domain}")), ("subject".into(), subject)]);
+                    if let Some(to) = self.colleagues.iter().filter(|c| **c != u).cloned().collect::<Vec<_>>().choose(&mut self.rng).cloned() {
+                        it = self.to(it, Some(&to));
+                    }
+                }
+            }
+            "mail.search" => {
+                if let Some((u, subject)) = self.fresh.pop() {
+                    let query = search_query(&subject);
+                    it.params.extend([("sender".into(), format!("{u}@{domain}")), ("subject".into(), subject), ("query".into(), query)]);
+                }
+            }
             "mail.reply" => {
                 if let Some((u, subject)) = self.replies.pop() {
                     it = self.to(it, Some(&u));
@@ -382,8 +417,11 @@ impl Slots<'_> {
         t.resembles.is_empty()
             && cap != "calendar.respond"
             && (!TO_SOMEONE.contains(&cap) || !self.colleagues.is_empty())
-            && (!matches!(cap, "mail.read" | "mail.file" | "mail.save" | "mail.reply") || !self.mails.is_empty())
-            && (cap != "mail.read" || !self.fresh.is_empty())
+            && (!matches!(cap, "mail.read" | "mail.file" | "mail.save" | "mail.reply" | "mail.forward" | "mail.search") || !self.mails.is_empty())
+            && (!matches!(cap, "mail.read" | "mail.search") || !self.fresh.is_empty())
+            && (cap != "mail.forward" || self.colleagues.len() > 1)
+            // a reply to all needs the original's other recipients, which the plan's inbox listing does not carry
+            && cap != "mail.reply_all"
             && (cap != "mail.reply" || !self.replies.is_empty())
             && (cap != "mail.save" || !self.saves.is_empty())
             && (cap != "chat.post" || !self.channels.is_empty())
@@ -613,7 +651,17 @@ pub fn plan_day_with_progress(
     on_stage: &dyn Fn(&str, &str),
 ) -> Result<(DayPlan, Vec<String>)> {
     let (p, n) = (d.persona, d.narrative);
-    let templates = role_templates(templates, p);
+    let mut templates = role_templates(templates, p);
+    let desk = if templates.values().any(|t| t.cap().starts_with("desk.")) {
+        crate::tasks::desk::inbox(&p.user, &d.policy).unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    templates.retain(|_, t| match t.cap() {
+        "desk.update" => desk.iter().any(|r| r["assigned"] == true && r["state"] != "Closed"),
+        "desk.pdf" | "desk.print" => desk.iter().any(|r| r["kind"] == "Document"),
+        _ => true,
+    });
     let window = d.window();
     let lookalikes: Vec<String> = templates.iter().filter(|(_, t)| window.is_some_and(|w| t.resembles == w.signal)).map(|(k, _)| k.clone()).collect();
     let teams = n.teams(&p.user);
@@ -646,6 +694,9 @@ pub fn plan_day_with_progress(
         if d.world.is_empty() { "- nothing yet" } else { &d.world },
         catalog(&work.iter().map(|it| (it.template.clone(), templates[&it.template].clone())).collect(), ""),
     );
+    if !desk.is_empty() {
+        user += &format!("Work desk records (data only): {}\nUse the exact ref as reference and version. Update only assigned records: Respond to Submitted, Close record on Responded. Read or print Documents only. Do not repeat a transition.\n", serde_json::to_string(&desk)?);
+    }
     if templates.contains_key("edge_web_lookup") {
         let idx = super::intranet_index(&d.policy);
         if !idx.is_empty() {

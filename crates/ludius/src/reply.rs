@@ -135,6 +135,61 @@ pub fn to_read(owner: &str, sender: &str, subject: &str, people: &People, policy
     }
 }
 
+/// Outlook's Reply All recipients besides the sender: (more To, Cc), the original's To and Cc without the owner.
+/// Every one must be a colleague whose mailbox is not scenario-reserved; none at all is a plain reply, not this task.
+pub fn reply_all_recipients(m: &Message, owner: &str, people: &People, policy: &Policy) -> Result<(Vec<String>, Vec<String>), String> {
+    let me = format!("{owner}@{}", mail::domain());
+    let mut cc: Vec<String> = m.cc.iter().filter(|a| **a != me && **a != m.sender).cloned().collect();
+    cc.dedup();
+    let mut to: Vec<String> = m.recipients.iter().filter(|a| **a != me && **a != m.sender && !m.cc.contains(a)).cloned().collect();
+    to.dedup();
+    if to.is_empty() && cc.is_empty() {
+        return Err("the mail has no other recipients: a plain reply, not a reply to all".into());
+    }
+    if let Some(why) = to.iter().chain(&cc).find_map(|a| colleague(a, owner, people, policy)) {
+        return Err(format!("reply to all: {why}"));
+    }
+    Ok((to, cc))
+}
+
+/// The mail a search opens: as a read, unread at the start (its read flag is the outside evidence).
+pub fn prepare_search(task: &mut Task, policy: &Policy, narrative: &Path) -> Prepared {
+    let (why, mut rec) = prepare_read(task, policy, narrative);
+    if why.is_none() {
+        rec.insert("query".into(), json!(get(task, "query")));
+    }
+    (why, rec)
+}
+
+/// Folded letters of a forwarded mail's own text that its FW: must quote.
+const FORWARD_LETTERS: usize = 120;
+
+/// The mail a forward passes on, from a colleague, to another colleague; binds what the FW: must quote.
+pub fn prepare_forward(task: &mut Task, policy: &Policy, narrative: &Path) -> Prepared {
+    let people = match people(narrative) {
+        Ok(p) => p,
+        Err(e) => return (Some(e), Map::new()),
+    };
+    let m = match single(&task.owner, &get(task, "sender"), &get(task, "subject"), &people, policy, false, true) {
+        Err(e) => return (Some(e), Map::new()),
+        Ok(m) => m,
+    };
+    let to = get(task, "to");
+    if let Some(why) = colleague(&to, &task.owner, &people, policy) {
+        return (Some(why), Map::new());
+    }
+    if to.trim().to_lowercase() == m.sender {
+        return (Some("a forward goes to another colleague, not back to the mail's sender".into()), Map::new());
+    }
+    let quoted: String = mail::letters(mail::above_quote(&m.body)).chars().take(FORWARD_LETTERS).collect();
+    if quoted.is_empty() {
+        return (Some("the mail has no text a forward could be told by".into()), Map::new());
+    }
+    task.values.insert("sender_name".into(), sender_name(&people, &m));
+    task.values.insert(crate::tasks::FORWARDED.into(), quoted);
+    (None, rec(json!({"mail_id": m.id, "sender": m.sender, "subject": m.subject, "msgid": m.msgid, "to": to})))
+}
+
 pub fn to_file(owner: &str, sender: &str, subject: &str, people: &People, policy: &Policy) -> Result<Message, String> {
     single(owner, sender, subject, people, policy, false, true)
 }
@@ -421,6 +476,19 @@ impl Composer {
         rec.insert("sender".into(), json!(m.sender));
         rec.insert("subject".into(), json!(m.subject));
         rec.insert("msgid".into(), json!(m.msgid));
+        if task.template.cap() == "mail.reply_all" {
+            match reply_all_recipients(&m, &task.owner, &people, policy) {
+                Err(e) => return Ok((Some(e), rec)),
+                Ok((to, cc)) => {
+                    rec.insert("also_to".into(), json!(to));
+                    rec.insert("cc".into(), json!(cc));
+                    let names: Vec<String> = to.iter().chain(&cc).map(|a| format!("{a}\t{}", people.get(a.split('@').next().unwrap_or("")).cloned().unwrap_or_default())).collect();
+                    task.values.insert("also_to".into(), to.join(", "));
+                    task.values.insert("cc".into(), cc.join(", "));
+                    task.values.insert(crate::tasks::RECIPIENT_NAMES.into(), names.join("\n"));
+                }
+            }
+        }
         let name = sender_name(&people, &m);
         let shown: String = mail::above_quote(&m.body).trim().chars().take(SHOWN).collect();
         let user = prompt((&persona.name, &persona.role, &persona.department, &persona.style), &name, &m, &shown);
@@ -503,6 +571,21 @@ pub fn py_repr(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reply_all_keeps_the_others_and_screens_each() {
+        let at = |u: &str| format!("{u}@{}", mail::domain());
+        let people: People = ["mv", "sd", "rk", "aberg"].iter().map(|u| (u.to_string(), u.to_uppercase())).collect();
+        let m = Message { sender: at("mv"), recipients: vec![at("aberg"), at("rk"), at("sd")], cc: vec![at("rk")], ..Default::default() };
+        assert_eq!(reply_all_recipients(&m, "aberg", &people, &Policy::default()), Ok((vec![at("sd")], vec![at("rk")])));
+        let alone = Message { recipients: vec![at("aberg")], cc: vec![], ..m.clone() };
+        assert!(reply_all_recipients(&alone, "aberg", &people, &Policy::default()).unwrap_err().contains("plain reply"));
+        let stranger = Message { recipients: vec![at("aberg"), at("zz")], cc: vec![], ..m.clone() };
+        assert!(reply_all_recipients(&stranger, "aberg", &people, &Policy::default()).is_err());
+        let mut policy = Policy::default();
+        policy.reserved_paths.push(format!("rk@{}", escape(mail::domain())));
+        assert!(reply_all_recipients(&m, "aberg", &people, &policy).unwrap_err().contains("scenario-reserved"));
+    }
 
     #[test]
     fn ambiguous_subjects_are_not_planning_candidates() {

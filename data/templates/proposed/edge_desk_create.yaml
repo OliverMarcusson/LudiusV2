@@ -1,0 +1,54 @@
+task: edge_desk_create
+app: edge
+capability: desk.create
+processes: [msedge.exe]
+params: [reference, kind, subject, to, to_name, details]
+about: "Create a Ticket, Document, Order or Expense on Work desk and assign it to a colleague. Creates a permanent revision."
+defaults: {app_query: edge}
+example: {reference: IT-102, kind: Ticket, subject: Display repair, to: dkoster@corp.ludius.test, to_name: Daan Koster, details: The second display flickers.}
+variants:
+  - [open_edge_start, open_intranet, open_desk, choose_type, fill_reference, fill_subject, fill_assignee, enter_details, commit, close_edge]
+budget_steps: 44
+budget_minutes: 8
+subgoals:
+  open_edge_start: {use: open_edge_start}
+  open_intranet: {use: open_intranet}
+  open_desk:
+    goal: "Follow the Work desk link in the intranet header. Never enter credentials."
+    done: {foreground: {process: msedge.exe, title: "^Work desk"}}
+  choose_type:
+    goal: "Use New record and select {kind} in Record type"
+    done: {ask: "In Work desk is the new record type set to {kind}?"}
+  fill_reference:
+    goal: "Enter {reference} in Reference"
+    text: reference
+    replace: true
+    field: "^Reference$"
+    done: {typed: true}
+  fill_subject:
+    goal: "Enter {subject} in Subject"
+    text: subject
+    replace: true
+    field: "^Subject$"
+    done: {typed: true}
+  fill_assignee:
+    goal: "Enter {assignee} in Assign to"
+    text: assignee
+    replace: true
+    field: "^Assign to$"
+    done: {typed: true}
+  enter_details:
+    goal: "Enter {details} in Details"
+    text: details
+    field: "^Details$"
+    replace: true
+    done: {typed: true}
+  commit:
+    goal: "Click Submit record once"
+    steps: 1
+    confirm: "On Work desk, does the new {kind} show {reference}, {subject}, assignee {assignee} and details {details}, with the related document empty and is the target exactly Submit record?"
+    done: {desk: true}
+  close_edge:
+    goal: "Close Microsoft Edge"
+    keys: [Alt+F4]
+    done: {window: {process: msedge.exe, absent: true}}

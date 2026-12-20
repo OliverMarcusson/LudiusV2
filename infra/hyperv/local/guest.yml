@@ -366,6 +366,7 @@
             dest: /var/www/intranet/index.html
             mode: "0644"
           vars:
+            workdesk_enabled: true
             intranet_company: "{{ (lookup('ansible.builtin.file', narrative_file) | from_yaml).company }}"
 
         - name: Intranet downloads
@@ -388,6 +389,11 @@
           loop: "{{ intranet_have.files | rejectattr('path', 'in', intranet_articles | map(attribute='files') | flatten | map('regex_replace', '^', '/var/www/intranet/files/') | list) | list }}"
           loop_control:
             label: "{{ item.path | basename }}"
+
+    - name: Install work desk
+      ansible.builtin.include_tasks: "{{ chat_role_dir }}/tasks/desk.yml"
+      vars:
+        desk_source: "{{ chat_role_dir }}/files/desk.py"
 
     # ---- Web front: chat and intranet vhosts next to grommunio's ----
 

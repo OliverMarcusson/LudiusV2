@@ -192,6 +192,8 @@ pub fn parse(el: Node) -> Message {
         .flat_map(|n| addresses(child(el, T, n)))
         .collect();
     recipients.sort();
+    let mut cc = addresses(child(el, T, "CcRecipients"));
+    cc.sort();
     let first = |n: &str| addresses(child(el, T, n)).into_iter().next().filter(|a| a != "?").unwrap_or_default();
     let cls = text(el, T, "ItemClass");
     let mut subject = ext.get("0x0E1D").cloned().unwrap_or_default();
@@ -209,6 +211,7 @@ pub fn parse(el: Node) -> Message {
         delivery_ms: ms(&text(el, T, "DateTimeReceived")),
         body: text(el, T, "TextBody"),
         recipients,
+        cc,
         id: key(&item_id(el)),
         cls,
         start_ms: ms(&text(el, T, "Start")),

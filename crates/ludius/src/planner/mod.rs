@@ -26,7 +26,7 @@ pub(crate) use world::{sorted_glob, stem_of};
 pub const BREAK: &str = "break";
 pub const VALUE_MAX: usize = 300;
 pub const RECYCLE_AGE_DAYS: i64 = 3;
-pub const OWN_FILES: [&str; 7] = ["file.edit", "file.reuse", "file.export", "file.recycle", "file.share", "file.organize", "file.move"];
+pub const OWN_FILES: [&str; 8] = ["file.edit", "file.reuse", "file.export", "file.recycle", "file.share", "file.organize", "file.move", "file.find"];
 pub const MULTILINE: [&str; 6] = ["body", "notes", "rows", "bullets", "bullets2", "targets"];
 pub const WORK_DAY: (&str, &str) = ("08:00", "17:00");
 pub const MEETING_MINUTES: (i64, i64) = (15, 120);
@@ -46,6 +46,7 @@ pub fn missing_addon(cap: &str) -> Option<&'static str> {
     let (need, ok) = match cap.split('.').next().unwrap_or("") {
         _ if cap == "file.share" => ("the share add-on (feature share, LUDIUS_SHARE_HOST)", crate::share::available()),
         _ if matches!(cap, "file.download" | "web.lookup") => ("the intranet add-on (feature intranet, LUDIUS_INTRANET)", intranet_available()),
+        "desk" => ("the work desk on a built chat host", cfg!(feature="chat") && std::env::var("LUDIUS_DESK").as_deref() == Ok("1") && std::env::var("LUDIUS_CHAT_HOST").is_ok_and(|h| !h.is_empty())),
         "chat" => ("the chat add-on (feature chat, LUDIUS_CHAT_HOST or LUDIUS_CHAT_API)", crate::chat::available()),
         "mail" => ("a mail backend (feature mail, LUDIUS_MAIL_BACKEND)", crate::mail::available()),
         "calendar" => ("a calendar backend (Exchange: feature mail, LUDIUS_MAIL_BACKEND=exchange)", crate::mail::calendar()),

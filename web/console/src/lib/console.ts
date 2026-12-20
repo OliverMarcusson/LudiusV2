@@ -66,6 +66,14 @@ export interface DayEvent {
 type Ratio = [number, number] | null
 export interface Daybook {
   evaluation?: {
+    forensic?: {
+      missing: string[]
+      lostCoverage: string[] | null
+      rate: number | null
+      survival: boolean | null
+      human: boolean | null
+      auc: number | null
+    } | null
     days: number
     repeats: Ratio
     duplicates: Ratio

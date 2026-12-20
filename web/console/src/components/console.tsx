@@ -1052,6 +1052,17 @@ function DayEvidence({ day }: { day: Daybook }) {
         {data.blocked?.map((why, i) => <p key={i}><strong>Response blocked</strong> · {why}</p>)}
         {reasons.map((why, i) => <p key={i} className="text-muted-foreground">{why}</p>)}
       </div>
+      {data.forensic && (
+        <div className="flex flex-wrap gap-x-5 gap-y-1 border-t px-4 py-3 text-xs tabular-nums">
+          <strong>Forensic evidence</strong>
+          <span>Events per hour · {data.forensic.rate ?? "unknown"}</span>
+          <span>Scenario survival · {data.forensic.survival == null ? "unknown" : data.forensic.survival ? "passed" : "failed"}</span>
+          <span>Missing types · {data.forensic.missing.join(", ") || "none"}</span>
+          {data.forensic.lostCoverage && <span>Newly missing · {data.forensic.lostCoverage.join(", ") || "none"}</span>}
+          <span>{data.forensic.human == null ? "No comparison baseline" :
+            (data.forensic.human ? "Human baseline" : "Unverified comparison") + " · AUC " + (data.forensic.auc ?? "unknown")}</span>
+        </div>
+      )}
       {benchmark && (
         <div className="flex flex-wrap gap-x-5 gap-y-1 border-t px-4 py-3 text-xs tabular-nums">
           <strong>Roster medians</strong>

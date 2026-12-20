@@ -1,0 +1,65 @@
+- name: Local PDF renderer and isolated print queue
+  ansible.builtin.apt:
+    name: [python3-reportlab, cups, printer-driver-cups-pdf]
+    install_recommends: false
+    state: present
+
+- name: Run the spooler locally
+  ansible.builtin.systemd_service:
+    name: cups
+    enabled: true
+    state: started
+
+- name: Configure the dedicated virtual queue
+  ansible.builtin.shell: |
+    set -eu
+    if lpstat -v OfficePDF >/dev/null 2>&1; then
+      lpstat -v OfficePDF | grep -q ' cups-pdf:/$' || exit 1
+    else
+      lpadmin -p OfficePDF -E -v cups-pdf:/ -P /usr/share/ppd/cups-pdf/CUPS-PDF_opt.ppd -o printer-is-shared=false
+      echo configured
+    fi
+  register: desk_queue
+  changed_when: "'configured' in desk_queue.stdout"
+
+- name: Work desk application
+  ansible.builtin.copy:
+    src: "{{ desk_source }}"
+    dest: /usr/local/lib/desk.py
+    mode: "0644"
+  register: desk_code
+
+- name: Work desk service
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/workdesk.service
+    mode: "0644"
+    content: |
+      [Unit]
+      Description=Internal work desk
+      After=cups.service
+      [Service]
+      User=ludius
+      StateDirectory=workdesk
+      StateDirectoryMode=0700
+      ExecStart=/usr/bin/python3 /usr/local/lib/desk.py
+      NoNewPrivileges=true
+      ProtectSystem=strict
+      ProtectHome=true
+      PrivateTmp=true
+      Restart=on-failure
+      [Install]
+      WantedBy=multi-user.target
+  register: desk_unit
+
+- name: Start work desk
+  ansible.builtin.systemd_service:
+    name: workdesk
+    enabled: true
+    daemon_reload: true
+    state: "{{ 'restarted' if desk_unit.changed or desk_code.changed else 'started' }}"
+
+- name: Check work desk listener
+  ansible.builtin.wait_for:
+    host: 127.0.0.1
+    port: 8071
+    timeout: 15

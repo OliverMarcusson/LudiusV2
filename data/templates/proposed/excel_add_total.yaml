@@ -1,0 +1,71 @@
+# Proposed: not admitted. Runs only by name (`ludius run --task`) until live validation admits it.
+task: excel_add_total
+app: excel
+capability: file.edit
+processes: [excel.exe, explorer.exe]
+writes: ['Documents\{file_name}.xlsx']
+params: [file_name, column, label]
+# set at task start from the workbook itself (the row below the table); never planned
+defaults: {label_cell: A1, total_cell: A1, formula: "=SUM(A1)"}
+about: "Add a total row under a number column of one of the persona's own Excel workbooks (an .xlsx under Own recent files) and save it: a label in column A and a SUM formula of the column next to it. file_name: that file's name exactly, without folder and extension; column: the header text of a column holding only whole numbers (not column A); label: a short word starting with a letter, such as Total."
+example: {file_name: admission test sheet, column: count, label: Total}
+variants:
+  - [open_explorer_keys, go_documents, open_file, go_label, write_label, go_total, write_formula, save_keys, close_app, close_explorer]
+  - [open_explorer_taskbar, go_documents, open_file, go_label, write_label, go_total, write_formula, save_keys, close_app, close_explorer]
+weights: [1, 1]
+budget_steps: 50
+budget_minutes: 10
+on_abandon: close_without_saving
+subgoals:
+  open_explorer_keys: {use: open_explorer_keys}
+  open_explorer_taskbar: {use: open_explorer_taskbar}
+  go_documents: {use: explorer_documents}
+  open_file:
+    goal: "Open the workbook {file_name} with a double-click"
+    steps: 14
+    in_window: {process: explorer.exe, class_name: CabinetWClass, title: "^Documents( - File Explorer)?$"}
+    done: {foreground: {process: excel.exe, title: '^{file_name}(\.xlsx)? - Excel$'}}
+  go_label:
+    goal: "Select cell {label_cell}, the first empty cell below the table in column A: click Excel's Name Box (left of the formula bar), type {label_cell} and press Enter"
+    text: label_cell
+    replace: true
+    field: '^Name Box$'
+    keys: [Enter]
+    steps: 8
+    in_window: &excel {process: excel.exe, title: '^{file_name}(\.xlsx)? - Excel$'}
+    avoid: &menus [{name: '^(File Tab|Save As|Add Sheet|New sheet)$'}]
+    done: {element: {name: '^Name Box$', value: '^{label_cell}$'}}
+  write_label:
+    goal: "Type the label {label} into the selected cell and press Enter"
+    text: label_enter
+    in_window: *excel
+    avoid: &cells [{role: edit}, {role: combo box}, {role: data item}, {name: '^(File Tab|Save As|Add Sheet|New sheet)$'}]
+    done: {typed: true}
+  go_total:
+    goal: "Select cell {total_cell}, next to the label under the column {column}: click the Name Box, type {total_cell} and press Enter"
+    text: total_cell
+    replace: true
+    field: '^Name Box$'
+    keys: [Enter]
+    steps: 8
+    in_window: *excel
+    avoid: *menus
+    done: {element: {name: '^Name Box$', value: '^{total_cell}$'}}
+  write_formula:
+    goal: "Type the formula {formula} into the selected cell and press Enter"
+    text: formula_enter
+    in_window: *excel
+    avoid: *cells
+    done: {typed: true}
+  save_keys:
+    goal: "Save the workbook with Ctrl+S"
+    keys: [Ctrl+S]
+    in_window: *excel
+    avoid: [{name: '^(File Tab|Save As)$'}]
+    done: {file: {path: 'Documents\{file_name}.xlsx', total: ['{column}', '{label}']}}
+  close_app:
+    goal: "Close Excel"
+    done: {window: {process: excel.exe, absent: true}}
+  close_explorer:
+    goal: "Close File Explorer"
+    done: {window: {process: explorer.exe, class_name: CabinetWClass, absent: true}}

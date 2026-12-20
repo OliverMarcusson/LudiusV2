@@ -105,7 +105,7 @@ impl Template {
     }
 
     pub fn task_content(&self) -> Option<&'static str> {
-        (self.cap() == "mail.reply").then_some("reply")
+        matches!(self.cap(), "mail.reply" | "mail.reply_all").then_some("reply")
     }
 
     pub(crate) fn dones(&self) -> impl Iterator<Item = &Done> {
@@ -118,6 +118,7 @@ impl Template {
         if let Some(c) = &self.capability {
             ensure!(CAPABILITIES.contains(&c.as_str()), "{t}: unknown capability {c:?}");
         }
+        ensure!(self.cap().starts_with("desk.") == self.dones().any(|d| d.desk), "{t}: desk tasks require their own external check");
         ensure!(self.plan_weight > 0.0 && self.plan_weight <= 1.0, "{t}: plan_weight in (0, 1]");
         if let Some(px) = &self.pixels {
             ensure!(!px.anchors.is_empty() && px.done.values().all(|c| !c.present.is_empty()), "{t}: pixels need anchors and present");
@@ -145,17 +146,36 @@ impl Template {
                 "{t}: a task-time reply needs mail checks with reply_to and no planned body"
             );
         }
+        // _recipients: more To and Cc go with the capabilities that mail several colleagues
+        let checks: Vec<&MailCheck> = self.dones().filter_map(|d| d.mail.as_ref()).collect();
+        let reply_all = self.cap() == "mail.reply_all";
+        ensure!(
+            checks.iter().all(|c| c.also_to.is_none() || reply_all) && checks.iter().all(|c| c.cc.is_none() || matches!(self.cap(), "mail.send" | "mail.reply_all")),
+            "{t}: also_to goes with mail.reply_all, cc with mail.send or mail.reply_all"
+        );
+        ensure!(
+            !reply_all || (!checks.is_empty() && checks.iter().all(|c| c.also_to.as_deref() == Some("{also_to}") && c.cc.as_deref() == Some("{cc}"))),
+            "{t}: mail.reply_all checks also_to '{{also_to}}' and cc '{{cc}}', bound from the original mail"
+        );
+        let forwards = self.cap() == "mail.forward";
+        ensure!(
+            checks.iter().all(|c| c.forward == forwards) && (!forwards || (!checks.is_empty() && self.params.iter().any(|p| p == "sender"))),
+            "{t}: mail.forward needs mail checks with forward (only it) and a sender param"
+        );
         // _read
         let params: BTreeSet<&str> = self.params.iter().map(String::as_str).collect();
         let reads = self.dones().any(|d| d.read);
+        let readers = matches!(self.cap(), "mail.read" | "mail.search");
         ensure!(
-            reads == (self.cap() == "mail.read") && (!reads || params.is_superset(&BTreeSet::from(["sender", "subject"]))),
-            "{t}: mail.read needs a read done check and params sender, subject (only it)"
+            reads == readers && (!reads || params.is_superset(&BTreeSet::from(["sender", "subject"]))),
+            "{t}: mail.read and mail.search need a read done check and params sender, subject (only they)"
         );
+        ensure!(self.cap() != "mail.search" || params.contains("query"), "{t}: mail.search types a planned query");
         let typed = self.subgoals.values().any(|sg| {
-            sg.text.as_deref().is_some_and(|x| x != LAUNCH_TEXT) || !sg.search.is_empty() || sg.copy_text || !sg.allow_destructive.is_empty()
+            let searched = self.cap() == "mail.search" && sg.text.as_deref() == Some("query");
+            sg.text.as_deref().is_some_and(|x| x != LAUNCH_TEXT && !searched) || !sg.search.is_empty() || sg.copy_text || !sg.allow_destructive.is_empty()
         });
-        ensure!(!(reads && (!self.writes.is_empty() || typed)), "{t}: mail.read types only the launch query, no writes or destructive clicks");
+        ensure!(!(reads && (!self.writes.is_empty() || typed)), "{t}: mail.read and mail.search type only the launch query (a search its query), no writes or destructive clicks");
         let files = self.dones().any(|d| d.filed);
         ensure!(
             files == (self.cap() == "mail.file") && (!files || params == BTreeSet::from(["sender", "subject", "folder"])),
@@ -175,7 +195,10 @@ impl Template {
         ensure!(chats == (self.cap() == "chat.file"), "{t}: chat.file needs a chat_file done check (only it)");
         // _writes_declared
         let attaches = self.attaches();
-        let own = !attaches.is_empty() || matches!(self.cap(), "file.recycle" | "file.share");
+        let own = !attaches.is_empty() || matches!(self.cap(), "file.recycle" | "file.share" | "file.find");
+        let opens = self.dones().any(|d| d.file.as_ref().is_some_and(|f| f.opened));
+        ensure!(opens == (self.cap() == "file.find"), "{t}: file.find needs an opened file check (only it)");
+        ensure!(!opens || (self.writes.is_empty() && self.removes.is_empty()), "{t}: file.find only opens a file: no writes or removes");
         let names: Vec<&str> = NAME_PARAMS.iter().copied().filter(|n| params.contains(n)).collect();
         ensure!(names.is_empty() || !self.writes.is_empty() || own, "{t}: creates {names:?} but declares no writes");
         for r in &self.removes {
@@ -197,7 +220,9 @@ impl Template {
             }
         }
         for f in self.dones().filter_map(|d| d.file.as_ref()) {
-            if f.recycled {
+            if f.opened {
+                continue;
+            } else if f.recycled {
                 ensure!(self.removes.contains(&f.path) && self.cap() == "file.recycle", "{t}: recycled check {:?} is not a file.recycle remove", f.path);
             } else if f.share.is_some() {
                 ensure!(self.cap() == "file.share", "{t}: share check {:?} needs capability file.share", f.path);
@@ -208,7 +233,7 @@ impl Template {
                 ensure!(self.writes.contains(&f.path), "{t}: file check {:?} is not a declared write", f.path);
             }
         }
-        let appends: Vec<&FileCheck> = self.dones().filter_map(|d| d.file.as_ref()).filter(|f| f.append.is_some() || f.comment.is_some()).collect();
+        let appends: Vec<&FileCheck> = self.dones().filter_map(|d| d.file.as_ref()).filter(|f| f.append.is_some() || f.comment.is_some() || f.sheet().is_some()).collect();
         let kinds: BTreeSet<&str> = appends.iter().map(|c| if c.source.is_some() { "file.reuse" } else { "file.edit" }).collect();
         let revise = self.cap() == "mail.send" && kinds == BTreeSet::from(["file.edit"]);
         if revise {
@@ -228,7 +253,9 @@ impl Template {
         if self.sends_mail() {
             ensure!(!sends_names.is_empty(), "{t}: {} without a subgoal whose done check is a mail check", self.cap());
             let form = p.forms.get(form_kind).ok_or_else(|| anyhow!("{t}: app {:?} has no {form_kind} form in its profile", self.app))?;
-            let (require, forbid, avoid) = form.contract();
+            let checks: Vec<&MailCheck> = self.dones().filter_map(|d| d.mail.as_ref()).collect();
+            let (many_to, cc) = (checks.iter().any(|c| c.also_to.is_some()), checks.iter().any(|c| c.cc.is_some()));
+            let (require, forbid, avoid) = form.contract(many_to, cc).with_context(|| t.clone())?;
             for (name, sg) in self.subgoals.iter_mut() {
                 sg.avoid = avoid.iter().cloned().chain(sg.avoid.drain(..)).collect();
                 if sends_names.contains(name) {

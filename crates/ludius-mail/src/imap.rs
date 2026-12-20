@@ -251,14 +251,7 @@ fn addresses(a: Option<&Address>) -> Vec<String> {
     a.map(|a| a.iter().map(|x| x.address().map(|s| s.trim().to_lowercase()).unwrap_or_else(|| "?".into())).collect()).unwrap_or_default()
 }
 
-/// (prefix, normalized subject) as MAPI splits them: one prefix of 1-3 letters, a colon and a space ("RE: ").
-pub fn split_subject(s: &str) -> (String, String) {
-    let re = regex::Regex::new(r"^(\p{L}{1,3}: )(.*)$").unwrap();
-    match re.captures(s) {
-        Some(c) => (c[1].to_string(), c[2].to_string()),
-        None => (String::new(), s.to_string()),
-    }
-}
+pub use crate::split_subject;
 
 fn internal_ms(s: &str) -> i64 {
     chrono::DateTime::parse_from_str(s.trim(), "%d-%b-%Y %H:%M:%S %z").map(|d| d.timestamp_millis()).unwrap_or(0)
@@ -273,6 +266,8 @@ pub fn parse(uidvalidity: u32, uid: u32, flags: &str, internal: &str, raw: &[u8]
     let m = MessageParser::default().parse(raw)?;
     let mut recipients: Vec<String> = [m.to(), m.cc(), m.bcc()].into_iter().flat_map(addresses).collect();
     recipients.sort();
+    let mut cc: Vec<String> = addresses(m.cc());
+    cc.sort();
     let (prefix, subject) = split_subject(m.subject().unwrap_or("").trim());
     let delivered = internal_ms(internal);
     let parts: Vec<_> = m.attachments().collect();
@@ -295,6 +290,7 @@ pub fn parse(uidvalidity: u32, uid: u32, flags: &str, internal: &str, raw: &[u8]
         delivery_ms: delivered,
         body: m.body_text(0).map(|b| b.replace("\r\n", "\n")).unwrap_or_default(),
         recipients,
+        cc,
         id: key(uidvalidity, uid),
         cls: "IPM.Note".into(),
         created_ms: delivered,

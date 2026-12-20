@@ -1,0 +1,41 @@
+# Proposed: unverified on the VM. Admitted only after a live run (move to data/templates/ via admission).
+task: outlook_send_mail_cc
+app: outlook
+capability: mail.send
+params: [to, to_name, cc, cc_name, subject, body]
+about: "Write a new mail to one colleague with a second colleague on Cc in Outlook and send it. to: the colleague's address <user>@${MAIL_DOMAIN}; cc: another colleague's address, kept informed; subject: one line; body: the mail text (ASCII, a few short lines)."
+example: {to: "mvellinga@${MAIL_DOMAIN}", to_name: Marcus Vellinga, cc: "sdekker@${MAIL_DOMAIN}", cc_name: Sofia Dekker, subject: lund accruals q4 status, body: "hi marcus\nlund accruals for q4 are booked, sofia for your info\n- anna"}
+variants:
+  - [open_outlook, new_message_ribbon, fill_to, fill_cc, fill_subject, write_body, send_button]
+  - [open_outlook, new_message_shortcut, fill_to, fill_cc, fill_subject, write_body, send_button]
+weights: [1, 0.1]
+budget_steps: 45
+budget_minutes: 9
+on_abandon: close_without_saving
+subgoals:
+  open_outlook: {use: outlook_open}
+  new_message_shortcut: {use: outlook_new_message_shortcut}
+  new_message_ribbon:
+    goal: "Start a new mail by clicking the New Email button on the Home tab"
+    done: {window: {process: outlook.exe, title: "^Untitled - Message"}}
+  fill_to:
+    goal: "Type {to} into the To field of the new mail"
+    text: to
+    done: {ask: "In the new Outlook mail, does the To field contain {to} (or {to_name}) as the only To recipient?"}
+  fill_cc:
+    goal: "Type {cc} into the Cc field of the new mail (not the To field)"
+    text: cc
+    done: {ask: "In the new Outlook mail, does the Cc field contain {cc} (or {cc_name}) as the only Cc recipient, with {to_name} still the only To recipient?"}
+  fill_subject:
+    goal: "Type the subject into the Subject field: {subject}"
+    text: subject
+    done: {ask: "In the new Outlook mail, does the Subject field contain \"{subject}\"?"}
+  write_body:
+    goal: "Type the mail text into the message body (below the Subject field)"
+    text: body
+    unreadable_ok: true
+    done: {ask: "In the new Outlook mail to {to_name} with subject \"{subject}\", is this complete text in the message body below the Subject field: {body}?"}
+  send_button:
+    goal: "Click the Send button to send the mail"
+    allow_destructive: ["Send"]
+    done: {mail: {mailbox: "{to}", cc: "{cc}"}}

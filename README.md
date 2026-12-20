@@ -84,13 +84,17 @@ Built and live-tested on Proxmox ranges:
 - Rust guest observer (`uiprobe.exe` with `uiAccess`, DXGI settle, vsock), Rust Proxmox host agent (QMP input, RFB console frames, vsock relay, lifecycle), Rust controller & planner, and Rust + React operator console (`ludius-console` + `web/console`).
 - Durable execution via Temporal + PostgreSQL (`infra/compose/`, `ludius range up` / `range warp`), range-wide clock control (`rangeclock`), and `ludius setup` for both fresh builds (`mode = "build"`) and adopting existing ranges (`mode = "existing"`).
 - Mail backends: Exchange (EWS), Postfix/Dovecot (IMAP/SMTP), and adopted existing Exchange or IMAP servers. Chat backend: Mattermost (built or adopted). Intranet pages/downloads and SMB team shares.
-- 35 templates across Outlook, Word, Excel, PowerPoint, Notepad, WordPad, Explorer, Edge, Mattermost chat, and PowerShell, plus cross-persona reactions, manager requests, and weekly narrative revision.
+- 38 catalog templates across Outlook, Word, Excel, PowerPoint, Notepad, WordPad, Explorer, Edge, Mattermost chat, and PowerShell, plus cross-persona reactions, manager requests, and weekly narrative revision.
 - Ground-truth JSONL logging, instructor timeline export, PostgreSQL/S3 mirror (`ludius store`), and offline metrics over ground-truth logs (`ludius metrics`).
 
 Not built, or still partial:
-- Offline forensic analysis pipeline (`analysis/`: Plaso -> DuckDB + Polars + LightGBM) and a recorded human baseline.
+- Automatic collection and a recorded human baseline. Offline analysis and Daybook publication use operator-supplied exports.
 - Pixels-only mode and host-side visual fallback (fixtures exist; not wired into the Rust controller's live loop).
 - Non-ASCII typing (the planner rejects it).
+
+## Office proposals and Daybook analysis
+
+The [office roadmap](docs/office-plan.md) lists the ten implementation priorities. See [Work desk and admission checks](docs/work-desk.md) for the twelve proposed tasks, the built chat server extension and the command that publishes forensic reports to Daybook.
 
 ## Persona commitments and performance
 

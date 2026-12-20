@@ -97,6 +97,12 @@ pub fn item_problem(it: &PlanItem, templates: &BTreeMap<String, Template>, polic
     if ["chat.post", "chat.dm", "chat.file"].contains(&cap) && !(2..=200).contains(&message) {
         return Ok(Some("message: one line of 2-200 characters".into()));
     }
+    if let Some(why) = sheet_params(t, &get) {
+        return Ok(Some(why));
+    }
+    if cap == "file.find" && let Some(why) = find_params(&get("file_name"), &get("file_ext"), &get("search_query")) {
+        return Ok(Some(why));
+    }
     if cap == "file.download" && !download_listed(&get("file_name"), &get("page"), policy) {
         return Ok(Some("file_name and page: one download and its page from the intranet downloads list, exactly".into()));
     }
@@ -157,6 +163,40 @@ pub fn item_problem(it: &PlanItem, templates: &BTreeMap<String, Template>, polic
     Ok(None)
 }
 
+/// A sheet check's parameters: a column header and a label, order or value the persona types or picks.
+/// Whether the workbook has that column (and what it holds) is checked at task start, on the real file.
+fn sheet_params(t: &Template, get: &dyn Fn(&str) -> String) -> Option<String> {
+    let f = t.dones().filter_map(|d| d.file.as_ref()).find_map(|f| f.sheet())?;
+    let (kind, args) = f;
+    let key = |s: &str| keys(s).into_iter().next().unwrap_or_default();
+    let (column, second) = (key(&args[0]), key(&args[1]));
+    let header = get(&column);
+    if !fullmatch(CELL, &header) || !header.starts_with(|c: char| c.is_ascii_alphabetic()) {
+        return Some(format!("{column}: the column's header text exactly, 1-30 chars starting with a letter"));
+    }
+    let v = get(&second);
+    match kind {
+        "sorted" if !matches!(v.as_str(), "ascending" | "descending") => Some(format!("{second}: ascending or descending")),
+        "sorted" => None,
+        _ if !fullmatch(CELL, &v) => Some(format!("{second}: a cell value, 1-30 chars starting with a letter, or a whole number")),
+        "total" if !v.starts_with(|c: char| c.is_ascii_alphabetic()) => Some(format!("{second}: a short label starting with a letter")),
+        _ => None,
+    }
+}
+
+pub(crate) const OPENABLE: [&str; 3] = ["docx", "xlsx", "pptx"];
+
+/// A historical lookup opens an Office file found by typing words that start words of its name.
+pub(crate) fn find_params(file_name: &str, file_ext: &str, query: &str) -> Option<String> {
+    if !OPENABLE.contains(&file_ext) {
+        return Some(format!("file_ext: one of {}", OPENABLE.join(", ")));
+    }
+    let words: Vec<String> = casefold(file_name).split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(String::from).collect();
+    let terms: Vec<String> = casefold(query).split_whitespace().map(String::from).collect();
+    let ok = (1..=3).contains(&terms.len()) && terms.iter().all(|q| q.chars().count() >= 3 && q.chars().all(char::is_alphanumeric) && words.iter().any(|w| w.starts_with(q.as_str())));
+    (!ok).then(|| "search_query: 1-3 words of 3+ letters or digits, each the start of a word in file_name".into())
+}
+
 fn download_listed(file: &str, page: &str, policy: &Policy) -> bool {
     super::downloads(policy).iter().any(|(f, p)| f == file && p == page)
 }
@@ -204,6 +244,16 @@ pub(crate) fn recipient(it: &PlanItem, colleagues: &BTreeSet<String>, people: &B
     if !it.handoff.is_empty() && it.handoff != user {
         return Some(format!("handoff {:?} must be the mail's recipient {user:?}", it.handoff));
     }
+    if let Some(cc) = it.value("cc") {
+        let (cc_user, cc_domain) = account(cc);
+        if cc_domain != crate::mail::domain() || !colleagues.contains(&cc_user) || cc_user == user {
+            return Some(format!("cc {cc:?} is not another colleague's address (<account>@{}), different from to", crate::mail::domain()));
+        }
+        let cc_name = it.value("cc_name").map(String::as_str).unwrap_or("");
+        if re(NOT_A_NAME).is_match(cc_name) || Some(cc_name) != people.get(&cc_user).map(String::as_str) {
+            return Some(format!("cc_name {cc_name:?} is not {cc_user:?}'s name from the company story"));
+        }
+    }
     None
 }
 
@@ -230,6 +280,8 @@ pub fn owned_problem(it: &PlanItem, t: &Template, owned: &BTreeMap<String, Strin
     if paths.is_empty() || paths.iter().any(|p| !owned.contains_key(&casefold(p))) {
         let verb = if recycle {
             "recycle"
+        } else if cap == "file.find" {
+            "look up"
         } else if !t.removes.is_empty() {
             "move"
         } else if shared {
@@ -258,6 +310,13 @@ pub fn owned_problem(it: &PlanItem, t: &Template, owned: &BTreeMap<String, Strin
             return Some("file_name: another item today uses this file, recycle a different one".into());
         }
     }
+    // A historical lookup searches for a file the persona has not touched lately (out of Quick access).
+    if cap == "file.find" {
+        let cutoff = NaiveDate::parse_from_str(day, "%Y-%m-%d").map(|d| (d - Duration::days(RECYCLE_AGE_DAYS)).format("%Y-%m-%d").to_string()).unwrap_or_default();
+        if paths.iter().any(|p| owned[&casefold(p)] > cutoff) {
+            return Some(format!("file_name: look up only an own file untouched for {RECYCLE_AGE_DAYS} days or more"));
+        }
+    }
     None
 }
 
@@ -272,7 +331,7 @@ fn input_paths(t: &Template) -> Vec<String> {
     let files: Vec<_> = t.dones().filter_map(|d| d.file.as_ref()).collect();
     let shared: Vec<String> = files.iter().filter(|f| f.share.is_some()).map(|f| f.path.clone()).collect();
     let sources: Vec<String> =
-        files.iter().filter_map(|f| f.source.clone().or(f.export_of.clone()).or(f.extract_of.clone()).or(f.moved_from.clone())).filter(|s| !s.is_empty()).collect();
+        files.iter().filter_map(|f| f.source.clone().or(f.export_of.clone()).or(f.extract_of.clone()).or(f.moved_from.clone()).or(f.opened.then(|| f.path.clone()))).filter(|s| !s.is_empty()).collect();
     let attaches = t.attaches();
     let named = if recycle || cap == "file.organize" {
         &t.removes

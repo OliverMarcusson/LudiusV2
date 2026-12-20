@@ -80,6 +80,15 @@ pub struct MailCheck {
     pub reply_to: String,
     #[serde(default)]
     pub attachment: Option<String>,
+    /// More To recipients besides `mailbox` (comma-separated addresses after formatting, e.g. "{also_to}").
+    #[serde(default)]
+    pub also_to: Option<String>,
+    /// The Cc recipients (comma-separated addresses after formatting, e.g. "{cc}").
+    #[serde(default)]
+    pub cc: Option<String>,
+    /// An FW: whose quoted part holds the forwarded mail's text (bound at task time).
+    #[serde(default)]
+    pub forward: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -164,6 +173,14 @@ pub struct FileCheck {
     pub export_of: Option<String>,
     pub extract_of: Option<String>,
     pub comment: Option<String>,
+    /// [column header, label]: a label in column A and a SUM of the column in the first row below the table.
+    pub total: Option<Vec<String>>,
+    /// [column header, ascending|descending]: the table's rows, sorted by that column.
+    pub sorted: Option<Vec<String>>,
+    /// [column header, value]: an AutoFilter on the table showing only that value in the column.
+    pub filtered: Option<Vec<String>>,
+    /// The file is open in its Office app (its owner file appeared) and unchanged.
+    pub opened: bool,
 }
 
 pub(crate) fn noise(rel: &str) -> bool {
@@ -193,6 +210,11 @@ impl FileCheck {
             "attachment_of" => self.attachment_of.is_some(),
             "export_of" => self.export_of.is_some(),
             "extract_of" => self.extract_of.is_some(),
+            "comment" => self.comment.is_some(),
+            "source" => self.source.is_some(),
+            "total" => self.total.is_some(),
+            "sorted" => self.sorted.is_some(),
+            "filtered" => self.filtered.is_some(),
             _ => unreachable!("{k}"),
         }
     }
@@ -201,9 +223,29 @@ impl FileCheck {
         keys.iter().any(|k| self.set(k))
     }
 
+    /// Which sheet check (total, sorted, filtered) this is, with its two parameters.
+    pub fn sheet(&self) -> Option<(&'static str, &[String])> {
+        [("total", &self.total), ("sorted", &self.sorted), ("filtered", &self.filtered)].into_iter().find_map(|(k, v)| v.as_deref().map(|v| (k, v)))
+    }
+
     pub fn validate(&self) -> Result<()> {
         pub(crate) const NEED: [&str; 3] = ["cells", "paragraphs", "slides"];
+        const ALL: [&str; 15] = [
+            "cells", "paragraphs", "slides", "download", "append", "share", "moved_from", "attachment_of", "export_of", "extract_of", "comment", "source",
+            "total", "sorted", "filtered",
+        ];
         let p = &self.path;
+        if let Some((kind, args)) = self.sheet() {
+            ensure!(noise(p) && p.to_lowercase().ends_with(".xlsx") && args.len() == 2, "file check {p:?}: a {kind} check takes [column, value] on a noise .xlsx");
+            let others: Vec<&str> = ALL.iter().copied().filter(|k| *k != kind).collect();
+            ensure!(!self.recycled && !self.opened && !self.any(&others), "file check {p:?}: a {kind} check stands alone");
+            return Ok(());
+        }
+        if self.opened {
+            ensure!(noise(p), "file check {p:?}: an opened file is in a noise folder");
+            ensure!(!self.recycled && !self.any(&ALL), "file check {p:?}: an opened check stands alone");
+            return Ok(());
+        }
         let ext = last5(p);
         if let Some(src) = &self.source
             && (self.append.is_none() || !noise(src) || last5(src) != ext || src == p)
@@ -298,6 +340,7 @@ pub struct Done {
     pub filed: bool,
     pub deleted: bool,
     pub archived: bool,
+    pub desk: bool,
     pub chat_file: Option<ChatFileCheck>,
     pub chat_post: Option<ChatPostCheck>,
     pub ask: Option<String>,
@@ -336,6 +379,7 @@ impl Done {
             || self.filed
             || self.deleted
             || self.archived
+            || self.desk
             || self.chat_file.is_some()
             || self.chat_post.is_some()
     }
@@ -424,15 +468,21 @@ impl Subgoal {
     }
 }
 
+/// Guard markers: the field holds exactly the planned To (or Cc) list, each entry an address, a name or "name <address>".
+pub const RECIPIENTS_TO: &str = "\u{1}planned To list";
+pub const RECIPIENTS_CC: &str = "\u{1}planned Cc list";
+/// Task value: "address\tdisplay name" lines for planned recipients beyond to/to_name and cc/cc_name.
+pub const RECIPIENT_NAMES: &str = "recipient_names";
 pub const RECIPIENT: &str = r"^({to}|{to_name}|[^;<>,\r\n]+ <{to}>);?\s*$";
-pub const CAPABILITIES: [&str; 24] = [
-    "mail.send", "mail.reply", "mail.read", "mail.save", "mail.file", "mail.delete", "mail.archive", "calendar.invite", "calendar.respond", "file.move",
-    "file.write", "file.edit", "file.reuse", "file.export", "file.recycle", "file.share", "file.organize", "file.download", "web.lookup",
+pub const CAPABILITIES: [&str; 32] = [
+    "desk.create", "desk.update", "desk.pdf", "desk.print",
+    "mail.send", "mail.reply", "mail.reply_all", "mail.forward", "mail.search", "mail.read", "mail.save", "mail.file", "mail.delete", "mail.archive", "calendar.invite", "calendar.respond", "file.move",
+    "file.write", "file.edit", "file.reuse", "file.export", "file.recycle", "file.share", "file.organize", "file.download", "file.find", "web.lookup",
     "chat.post", "chat.dm", "chat.read", "chat.read_channel", "chat.file",
 ];
 pub fn sends(cap: &str) -> Option<&'static str> {
     match cap {
-        "mail.send" | "mail.reply" => Some("mail"),
+        "mail.send" | "mail.reply" | "mail.reply_all" | "mail.forward" => Some("mail"),
         "calendar.invite" => Some("meeting"),
         _ => None,
     }
@@ -442,15 +492,16 @@ pub fn irreversible(cap: &str) -> bool {
 }
 pub fn refers_to_existing(cap: &str) -> &'static [&'static str] {
     match cap {
-        "mail.send" => &["to", "to_name", "file_name"],
-        "mail.reply" => &["to", "to_name", "subject"],
-        "mail.read" | "mail.save" | "mail.file" => &["sender", "subject"],
+        "mail.send" => &["to", "to_name", "cc", "cc_name", "file_name"],
+        "mail.reply" | "mail.reply_all" => &["to", "to_name", "subject"],
+        "mail.forward" => &["sender", "subject", "to", "to_name"],
+        "mail.read" | "mail.save" | "mail.file" | "mail.search" => &["sender", "subject"],
         "mail.delete" | "mail.archive" => &["targets"],
         "calendar.invite" | "chat.dm" | "chat.read" => &["to", "to_name"],
         "calendar.respond" => &["to", "to_name", "subject", "response"],
         "file.move" => &["file_name", "folder_name"],
         "file.edit" | "file.reuse" | "file.export" | "file.organize" => &["file_name"],
-        "file.recycle" => &["file_name", "file_ext"],
+        "file.recycle" | "file.find" => &["file_name", "file_ext"],
         "file.share" => &["file_name", "file_ext", "share"],
         "chat.post" | "chat.read_channel" => &["channel"],
         "chat.file" => &["to", "to_name", "file_name"],

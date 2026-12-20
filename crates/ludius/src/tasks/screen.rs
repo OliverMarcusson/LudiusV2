@@ -210,8 +210,55 @@ pub fn element_matches(e: &Element, c: &ElementCheck, task: &Task) -> Result<boo
     Ok(c.focused.is_none_or(|f| e.focused == f) && c.selected.is_none_or(|s| e.selected == s))
 }
 
+/// (address, display name) of the planned To or Cc recipients.
+pub(crate) fn planned_recipients(task: &Task, cc: bool) -> Vec<(String, String)> {
+    let get = |k: &str| task.values.get(k).cloned().unwrap_or_default();
+    let names: HashMap<String, String> = get(RECIPIENT_NAMES)
+        .lines()
+        .filter_map(|l| l.split_once('\t'))
+        .map(|(a, n)| (a.trim().to_lowercase(), n.trim().to_string()))
+        .collect();
+    let (first, first_name, more) = if cc { (String::new(), String::new(), get("cc")) } else { (get("to"), get("to_name"), get("also_to")) };
+    let mut out: Vec<(String, String)> = Vec::new();
+    if !first.trim().is_empty() {
+        out.push((first.trim().to_lowercase(), first_name));
+    }
+    let listed = address_list(&more);
+    let single_cc = cc && listed.len() == 1;
+    for a in listed {
+        let name = if single_cc && task.values.contains_key("cc_name") { get("cc_name") } else { names.get(&a).cloned().unwrap_or_default() };
+        out.push((a, name));
+    }
+    out
+}
+
+/// A recipient field's entries ("a; b;") each name a different planned recipient, and all of them.
+pub(crate) fn recipients_match(value: &str, planned: &[(String, String)]) -> bool {
+    let entries: Vec<&str> = value.split(';').map(str::trim).filter(|e| !e.is_empty()).collect();
+    let mut used = vec![false; planned.len()];
+    for entry in &entries {
+        if entry.contains([',', '\r', '\n']) {
+            return false;
+        }
+        let lower = entry.to_lowercase();
+        let hit = planned.iter().enumerate().position(|(i, (a, n))| {
+            !used[i] && (lower == *a || (!n.is_empty() && *entry == n) || lower.strip_suffix(&format!("<{a}>")).is_some_and(|p| !p.trim().is_empty() && !p.contains(['<', '>'])))
+        });
+        match hit {
+            Some(i) => used[i] = true,
+            None => return false,
+        }
+    }
+    !planned.is_empty() && used.iter().all(|u| *u)
+}
+
 /// Require a readable value pattern. Outlook can resolve an ASCII address to a Unicode directory name.
 pub fn guard_matches(e: &Element, c: &ElementCheck, task: &Task) -> Result<bool> {
+    if let Some(list @ (RECIPIENTS_TO | RECIPIENTS_CC)) = c.value.as_deref() {
+        let loose = ElementCheck { value: None, ..c.clone() };
+        let planned = planned_recipients(task, list == RECIPIENTS_CC);
+        return Ok(e.actions.iter().any(|a| a == "value") && recipients_match(&e.value, &planned) && element_matches(e, &loose, task)?);
+    }
     let resolved = c.value.as_deref() == Some(RECIPIENT) && task.values.get("to_name").is_some_and(|name| {
         let value = e.value.trim_end();
         let recipient = value.strip_suffix(';').unwrap_or(value);

@@ -2,13 +2,24 @@
 title: Ludius V2 office and infrastructure plan
 description: The full office and range roadmap, with ten implementation priorities and their acceptance checks.
 accent: blue
-updated: 2026-12-20
+updated: 2026-12-21
 ---
 # Office work that carries over to tomorrow
 
 A colleague opens a request, another revises the supporting document, and the requester reviews the result the next day. Each person sees the same reference and revision. The run report shows which actions succeeded and which artifacts survived.
 
 **Current scope · ten implementation priorities.** The four waves below are in progress. The wider roadmap follows the release checks. Its proposals have no assigned delivery dates. Desktop work and service integration can proceed in parallel. Live admission is a separate milestone for each task.
+
+## Implementation update · 21 December
+
+| Work | Current evidence | Remaining check |
+| --- | --- | --- |
+| Office skills and search | Eight task proposals cover forwarding, CC, reply all, mail search, Excel totals, sorting, filtering and Explorer search. | Exercise each on a desktop. Mail search currently needs an unread message. |
+| Shared work | Four browser proposals cover creating and updating records, reading PDFs and printing. Local tests exercise assignment, conflict handling, review, closure and version history. | Provision the range, verify certificate sign-in and repeat the handoff on two desktops. |
+| Printing | The service renders PDFs and records accepted job identifiers. Tests simulate the spooler. | Confirm acceptance on the range's virtual queue. |
+| Forensics | Daybook reads dated summaries from the analysis command. Local tests cover missing evidence and reject repeated day logs. | Collect real exports and a verified human baseline for comparison. |
+
+The twelve proposals remain outside routine scheduling. The portal stores text revisions. Native Office file versioning remains on the wider roadmap.
 
 ## Wave 1 · Everyday Office skills
 

@@ -10,6 +10,7 @@ forms:
   mail:
     recipients: value
     to: {role: edit, name: "^To$"}
+    cc: {role: edit, name: "^Cc$"}
     empty: [{role: edit, name: "^Cc$"}]
     never_filled: [{role: edit, name: "^Bcc$"}]
     avoid: [{role: edit, name: "^Info Bar$"}]

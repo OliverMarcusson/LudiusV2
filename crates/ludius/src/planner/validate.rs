@@ -57,13 +57,27 @@ pub fn validate(items: &[PlanItem], c: &Context) -> Result<Vec<(usize, String)>>
         };
         next(&|| recipient(it, &c.colleagues, &c.people));
         next(&|| meeting_day(it, &c.day));
-        next(&|| (cap == "mail.reply").then(|| reply_thread(it, &c.mail_threads, &c.inbox)).flatten());
+        next(&|| matches!(cap, "mail.reply" | "mail.reply_all").then(|| reply_thread(it, &c.mail_threads, &c.inbox)).flatten());
+        next(&|| (cap == "mail.forward").then(|| forward(it, &c.colleagues, &c.inbox)).flatten());
+        next(&|| {
+            let reader = |x: &PlanItem| matches!(c.templates.get(&x.template).map(|t| t.cap()), Some("mail.read" | "mail.search"));
+            (cap == "mail.search")
+                .then(|| {
+                    search_query(it).or_else(|| {
+                        items[..i]
+                            .iter()
+                            .any(|x| reader(x) && x.value("subject") == it.value("subject"))
+                            .then(|| "that mail is already opened by an earlier read or search in the plan".into())
+                    })
+                })
+                .flatten()
+        });
         next(&|| (cap == "calendar.respond").then(|| invite(it, &c.invites)).flatten());
         next(&|| {
             let name = it.params.get("file_name").map(|n| n.to_lowercase()).unwrap_or_default();
             (cap == "mail.save" && !ATTACHABLE.iter().any(|x| name.ends_with(x))).then(|| format!("file_name: the attachment's exact name, a {} file", ATTACHABLE.join(", ")))
         });
-        next(&|| ["mail.read", "mail.save", "mail.file"].contains(&cap).then(|| read_mail(it, &c.colleagues, &c.inbox, &items[..i])).flatten());
+        next(&|| ["mail.read", "mail.save", "mail.file", "mail.search"].contains(&cap).then(|| read_mail(it, &c.colleagues, &c.inbox, &items[..i])).flatten());
         next(&|| matches!(cap, "mail.delete" | "mail.archive").then(|| clean_targets(it, &c.colleagues, &c.inbox)).flatten());
         next(&|| {
             // a filed, deleted, or archived mail has left the Inbox, where the mail templates open it
@@ -165,6 +179,27 @@ fn read_mail(it: &PlanItem, colleagues: &BTreeSet<String>, inbox: &BTreeSet<(Str
         .then(|| format!("the mail {:?} is already read earlier in the plan", key.1))
 }
 
+/// A forward passes a listed Inbox mail from a colleague on to another colleague (not back to its sender).
+fn forward(it: &PlanItem, colleagues: &BTreeSet<String>, inbox: &BTreeSet<(String, String)>) -> Option<String> {
+    if let Some(why) = sender(it, colleagues) {
+        return Some(why);
+    }
+    let from = account(it.value("sender").map(String::as_str).unwrap_or(""));
+    if !inbox.contains(&(from.clone(), it.value("subject").cloned().unwrap_or_default())) {
+        return Some("a forward passes on a mail listed under Inbox on the mail server: its sender and exact subject".into());
+    }
+    (account(it.value("to").map(String::as_str).unwrap_or("")) == from).then(|| "forward to another colleague, not back to the mail's sender".into())
+}
+
+/// The search words: 1-6 plain words, each taken from the mail's subject, so the search box finds that mail.
+fn search_query(it: &PlanItem) -> Option<String> {
+    let query = it.value("query").map(|q| q.trim().to_string()).unwrap_or_default();
+    let subject: BTreeSet<String> = it.value("subject").map(|s| s.split_whitespace().map(crate::mail::letters).collect()).unwrap_or_default();
+    let words: Vec<String> = query.split_whitespace().map(crate::mail::letters).collect();
+    let ok = query.is_ascii() && query.len() <= 80 && (1..=6).contains(&words.len()) && words.iter().all(|w| !w.is_empty() && subject.contains(w));
+    (!ok).then(|| "query: 1-6 words copied from the mail's subject, as typed into Outlook's search box".into())
+}
+
 fn clean_targets(it: &PlanItem, colleagues: &BTreeSet<String>, inbox: &BTreeSet<(String, String)>) -> Option<String> {
     let raw = it.value("targets").map(String::as_str).unwrap_or("");
     let parsed = match crate::reply::parse_mail_targets(raw) {
@@ -241,4 +276,34 @@ pub(crate) fn matched(a: &[char], b: &[char]) -> usize {
         }
     }
     total
+}
+
+#[cfg(test)]
+mod mail_tests {
+    use super::*;
+
+    fn item(params: &[(&str, &str)]) -> PlanItem {
+        PlanItem { params: params.iter().map(|(k, v)| ((*k).into(), (*v).into())).collect(), ..Default::default() }
+    }
+
+    #[test]
+    fn search_words_come_from_the_subject() {
+        let subject = "Points for tomorrow's ERP cost policy review";
+        assert!(search_query(&item(&[("subject", subject), ("query", "ERP cost policy")])).is_none());
+        assert!(search_query(&item(&[("subject", subject), ("query", super::super::make::search_query(subject).as_str())])).is_none());
+        for bad in ["", "budget", "ERP cost policy review points for tomorrow's"] {
+            assert!(search_query(&item(&[("subject", subject), ("query", bad)])).is_some(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_forward_passes_a_listed_mail_to_someone_else() {
+        let d = crate::mail::domain();
+        let colleagues: BTreeSet<String> = ["mv".into(), "sd".into()].into();
+        let inbox: BTreeSet<(String, String)> = [("mv".into(), "Q4".into())].into();
+        let (mv, sd) = (format!("mv@{d}"), format!("sd@{d}"));
+        assert!(forward(&item(&[("sender", &mv), ("subject", "Q4"), ("to", &sd)]), &colleagues, &inbox).is_none());
+        assert!(forward(&item(&[("sender", &mv), ("subject", "Q4"), ("to", &mv)]), &colleagues, &inbox).is_some());
+        assert!(forward(&item(&[("sender", &mv), ("subject", "Q5"), ("to", &sd)]), &colleagues, &inbox).is_some());
+    }
 }

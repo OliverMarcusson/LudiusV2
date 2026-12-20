@@ -439,3 +439,26 @@ def test_cli_ingest_and_coverage(tmp_path: Path) -> None:
     )
     data = json.loads(out_json.read_text(encoding="utf-8"))
     assert data["coverage"]["personas"]["aberg"]["types"] == {"shellbags": 1}
+
+
+def test_daybook_run_binding(tmp_path):
+    day = "2026-10-27"
+    days = tmp_path / "days"
+    days.mkdir()
+    log = days / f"{day}-alice.jsonl"
+    log.write_text("".join(
+        json.dumps(dict(event=event, date=day, persona="alice", host_ms=1793088000000 + i * 1000))
+        + "\n" for i, event in enumerate(["day_start", "day_end"])
+    ))
+    timeline = tmp_path / "after.csv"
+    timeline.write_text(L2T_HEADER + _l2t_row(user="alice") + "\n")
+    args = ["daybook", "--runs", str(tmp_path), "--date", day, "--timeline", str(timeline)]
+    assert cli_main(args) == 0
+    summary = json.loads((tmp_path / "forensics" / day / "summary.json").read_text())
+    row = summary["personas"]["alice"]
+    assert row["start"] == 1793088000000
+    assert row["survival"] is None and row["human"] is None
+    assert row["missing"] and row["lostCoverage"] is None
+    log.write_text(log.read_text() * 2)
+    with pytest.raises(ValueError, match="complete matching day"):
+        cli_main(args)

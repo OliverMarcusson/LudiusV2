@@ -21,7 +21,7 @@ use crate::calls::CapReached;
 use crate::decisions::Decider;
 use crate::hostagent::HostAgent;
 use crate::policy::Policy;
-use crate::reply::{Composer, prepare_answer, prepare_archive, prepare_delete, prepare_file, prepare_read};
+use crate::reply::{Composer, prepare_answer, prepare_archive, prepare_delete, prepare_file, prepare_forward, prepare_read, prepare_search};
 use crate::requests;
 use crate::tasks::{Done, Persona, Subgoal, Task, file_baseline, mail_baseline, pixels_window};
 
@@ -423,11 +423,13 @@ impl<'a> Runner<'a> {
         let narrative = self.composer.as_ref().map(|c| c.narrative.clone()).unwrap_or_else(narrative);
         let mut why: Option<String> = None;
         let prepared = match task.template.cap() {
-            "mail.reply" => Some(match &self.composer {
+            "mail.reply" | "mail.reply_all" => Some(match &self.composer {
                 Some(c) => c.prepare(task, &self.persona, self.decider, &self.policy)?,
                 None => (Some("no reply composer (LLM) configured".into()), Map::new()),
             }),
             "mail.read" => Some(prepare_read(task, &self.policy, &narrative)),
+            "mail.search" => Some(prepare_search(task, &self.policy, &narrative)),
+            "mail.forward" => Some(prepare_forward(task, &self.policy, &narrative)),
             "mail.file" => Some(prepare_file(task, &self.policy, &narrative)),
             "mail.delete" => Some(prepare_delete(task, &self.policy, &narrative)),
             "mail.archive" => Some(prepare_archive(task, &self.policy, &narrative)),
@@ -450,6 +452,9 @@ impl<'a> Runner<'a> {
         }
         if why.is_none() {
             why = file_baseline(task, &self.policy)?;
+        }
+        if why.is_none() && task.template.cap().starts_with("desk.") {
+            why = crate::tasks::desk::baseline(task, &self.policy, &narrative);
         }
         if let Some(why) = why {
             self.log.write(json!({"event": "blocked", "host_ms": now_ms(), "task": t, "reason": why}))?;
@@ -480,6 +485,7 @@ impl<'a> Runner<'a> {
                 && !task.outside_unknown
                 && steps::guarded_key(task, &sg).is_none()
                 && name != "close_edge"
+                && !sg.done.as_ref().is_some_and(|d| d.desk)
                 && !(task.template.cap() == "calendar.invite" && sg.replace)
                 && (result.2 == "step budget" || result.2.starts_with(STUCK))
                 && self.assist.is_some()

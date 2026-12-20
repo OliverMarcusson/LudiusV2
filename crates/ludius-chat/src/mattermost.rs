@@ -89,6 +89,11 @@ fn quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', r"'\''"))
 }
 
+/// Read only the requested work desk record and its latest matching receipt.
+pub fn desk_read(query: &str) -> Option<Vec<u8>> {
+    ssh("python3 /usr/local/lib/desk.py read", query, 15)
+}
+
 /// Run `remote` on the chat host; stdout when it exits 0 within `secs`.
 fn ssh(remote: &str, stdin: &str, secs: u64) -> Option<Vec<u8>> {
     let host = std::env::var("LUDIUS_CHAT_HOST").ok().filter(|h| !h.is_empty())?;

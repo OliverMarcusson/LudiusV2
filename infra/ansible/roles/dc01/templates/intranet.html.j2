@@ -33,6 +33,7 @@
     <input name="q" id="q" aria-label="Search the intranet" placeholder="Search policies, procedures, notes">
     <button type="submit">Search</button>
   </form>
+  {% if workdesk_enabled | default(false) %}<a href="https://{{ chat_host }}/desk/">Work desk</a>{% endif %}
 </header>
 <main>
   <nav id="nav" aria-label="Sections"></nav>
