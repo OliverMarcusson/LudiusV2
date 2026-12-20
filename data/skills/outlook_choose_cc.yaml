@@ -1,0 +1,7 @@
+skill: outlook_choose_cc
+params: [cc_name]
+subgoal:
+  goal: "In Select Names, select the single exact match for {cc_name}, click the Cc button to add that person to Cc and confirm with OK. Do not type a recipient. Stop if ambiguous."
+  steps: 10
+  avoid: [{name: "^(Send|Bcc|Cancel)$"}]
+  done: {element: {role: edit, name: "^Cc$", value: '^{cc_name};?\s*$'}, foreground: {process: outlook.exe, class_name: rctrl_renwnd32}}

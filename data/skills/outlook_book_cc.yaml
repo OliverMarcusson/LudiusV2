@@ -1,0 +1,6 @@
+skill: outlook_book_cc
+params: [cc_name]
+subgoal:
+  goal: "Click the Cc button beside the recipient field to open Outlook's address book for {cc_name}"
+  avoid: [{role: edit}, {name: "^Send$"}]
+  done: {foreground: {process: outlook.exe, title: "^Select (Names|Attendees)"}}

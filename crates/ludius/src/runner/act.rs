@@ -143,7 +143,24 @@ impl Runner<'_> {
 
     pub(super) fn act(&mut self, o: &Opt, task: &Task, sg: Option<&Subgoal>) -> Result<Option<String>> {
         let acts = ["click", "double_click", "type", "key"].contains(&o.kind.as_str());
-        if sg.is_some_and(|s| s.confirm.is_some() && acts && !s.keys.contains(&o.keys)) {
+        // A work desk commit is a single, named control. Recheck it and the
+        // form in the same foreground before allowing the irreversible click.
+        if let Some(s) = sg
+            && let Some(confirm) = &s.confirm
+            && let Some(target) = s.done.as_ref().filter(|d| d.desk).and_then(|d| d.clicked_on.as_ref())
+        {
+            let Some(e) = o.element.as_ref().filter(|_| o.kind == "click") else {
+                return Ok(Some("work desk requires the named control".into()));
+            };
+            let fresh = self.agent.observe(true, 300, 5000)?;
+            if !crate::tasks::element_matches(e, target, task)?
+                || !foreground(&fresh).zip(foreground(&self.snap)).is_some_and(|(a,b)| window_id(a) == window_id(b))
+                || !fresh.elements.iter().any(|x| x.key == e.key && x.name == e.name && x.role == e.role && x.bounds == e.bounds && x.enabled)
+                || !self.decider_says_done(task, "confirm", confirm, &fresh)?.0
+            {
+                return Ok(Some("work desk control or form not confirmed".into()));
+            }
+        } else if sg.is_some_and(|s| s.confirm.is_some() && acts && !s.keys.contains(&o.keys)) {
             return Ok(Some("only this step's confirmed keys may act here (a Paste button would skip the confirm question)".into()));
         }
         match (o.kind.as_str(), &o.element) {

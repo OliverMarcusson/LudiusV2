@@ -60,6 +60,44 @@ fn colleague(address: &str, owner: &str, people: &People, policy: &Policy) -> Op
     policy.reserved(address).then(|| format!("{address:?} is a scenario-reserved mailbox"))
 }
 
+/// Outlook can display just a resolved name. Only accept that evidence when
+/// it identifies one roster account, including during direct single-task runs.
+pub(crate) fn directory_problem(task: &Task, path: &Path, policy: &Policy) -> Option<String> {
+    let people = match people(path) {
+        Ok(p) => p,
+        Err(why) => return Some(why),
+    };
+    for key in ["to", "cc"] {
+        if !task.values.contains_key(&format!("directory_{key}")) {
+            continue;
+        }
+        let address = get(task, key);
+        if let Some(why) = colleague(&address, &task.owner, &people, policy) {
+            return Some(why);
+        }
+        let name = get(task, &format!("{key}_name"));
+        if !unique_name(&people, &split(&address).0, &name) {
+            return Some(format!("ambiguous or mismatched directory name for {key}"));
+        }
+    }
+    None
+}
+
+fn unique_name(people: &People, user: &str, name: &str) -> bool {
+    let folded = name.trim().to_lowercase();
+    !folded.is_empty() && people.get(user).is_some_and(|n| n == name)
+        && people.values().filter(|n| n.trim().to_lowercase() == folded).count() == 1
+}
+
+#[test]
+fn directory_requires_one_matching_account() {
+    let mut people = People::from([("a".into(), "Anna Berg".into())]);
+    assert!(unique_name(&people, "a", "Anna Berg"));
+    assert!(!unique_name(&people, "b", "Anna Berg"));
+    people.insert("b".into(), "ANNA BERG".into());
+    assert!(!unique_name(&people, "a", "Anna Berg"));
+}
+
 pub fn pick(owner: &str, to: &str, subject: &str, now_ms: i64, people: &People, policy: &Policy) -> Result<Message, String> {
     if let Some(why) = colleague(to, owner, people, policy) {
         return Err(why);

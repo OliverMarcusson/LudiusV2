@@ -47,7 +47,7 @@ subgoals:
     goal: "Click Submit record once"
     steps: 1
     confirm: "On Work desk, does the new {kind} show {reference}, {subject}, assignee {assignee} and details {details}, with the related document empty and is the target exactly Submit record?"
-    done: {desk: true}
+    done: {desk: true, clicked_on: {role: button, name: '^Submit record$'}}
   close_edge:
     goal: "Close Microsoft Edge"
     keys: [Alt+F4]

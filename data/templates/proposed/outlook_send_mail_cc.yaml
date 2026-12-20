@@ -1,4 +1,4 @@
-# Proposed: unverified on the VM. Admitted only after a live run (move to data/templates/ via admission).
+# Live example in docs/work-desk.md. Pending restored-checkpoint admission.
 task: outlook_send_mail_cc
 app: outlook
 capability: mail.send
@@ -6,8 +6,8 @@ params: [to, to_name, cc, cc_name, subject, body]
 about: "Write a new mail to one colleague with a second colleague on Cc in Outlook and send it. to: the colleague's address <user>@${MAIL_DOMAIN}; cc: another colleague's address, kept informed; subject: one line; body: the mail text (ASCII, a few short lines)."
 example: {to: "mvellinga@${MAIL_DOMAIN}", to_name: Marcus Vellinga, cc: "sdekker@${MAIL_DOMAIN}", cc_name: Sofia Dekker, subject: lund accruals q4 status, body: "hi marcus\nlund accruals for q4 are booked, sofia for your info\n- anna"}
 variants:
-  - [open_outlook, new_message_ribbon, fill_to, fill_cc, fill_subject, write_body, send_button]
-  - [open_outlook, new_message_shortcut, fill_to, fill_cc, fill_subject, write_body, send_button]
+  - [open_outlook, new_message_ribbon, book_to, search_to, fill_to, book_cc, search_cc, fill_cc, fill_subject, write_body, send_button]
+  - [open_outlook, new_message_shortcut, book_to, search_to, fill_to, book_cc, search_cc, fill_cc, fill_subject, write_body, send_button]
 weights: [1, 0.1]
 budget_steps: 45
 budget_minutes: 9
@@ -18,14 +18,12 @@ subgoals:
   new_message_ribbon:
     goal: "Start a new mail by clicking the New Email button on the Home tab"
     done: {window: {process: outlook.exe, title: "^Untitled - Message"}}
-  fill_to:
-    goal: "Type {to} into the To field of the new mail"
-    text: to
-    done: {ask: "In the new Outlook mail, does the To field contain {to} (or {to_name}) as the only To recipient?"}
-  fill_cc:
-    goal: "Type {cc} into the Cc field of the new mail (not the To field)"
-    text: cc
-    done: {ask: "In the new Outlook mail, does the Cc field contain {cc} (or {cc_name}) as the only Cc recipient, with {to_name} still the only To recipient?"}
+  book_to: {use: outlook_book_to}
+  search_to: {use: outlook_search_to}
+  fill_to: {use: outlook_choose_to}
+  book_cc: {use: outlook_book_cc}
+  search_cc: {use: outlook_search_cc}
+  fill_cc: {use: outlook_choose_cc}
   fill_subject:
     goal: "Type the subject into the Subject field: {subject}"
     text: subject

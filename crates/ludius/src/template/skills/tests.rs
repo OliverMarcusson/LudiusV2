@@ -88,7 +88,8 @@ fn migrated_templates_equal_their_written_out_form() {
             written = written.replace(&line, block);
         }
         let composed = load(name);
-        let expected = Template::from_yaml(&written).unwrap();
+        // Compose any additional directory skills after inlining the legacy blocks under test.
+        let expected = Template::from_yaml(&compose_file(&path, &written).unwrap()).unwrap();
         // variants, weights, budgets, policy lists (incl. the send contract's) and done checks all match
         assert_eq!(composed, expected, "{name}");
     }

@@ -14,12 +14,12 @@ A colleague opens a request, another revises the supporting document, and the re
 
 | Work | Current evidence | Remaining check |
 | --- | --- | --- |
-| Office skills and search | Eight task proposals cover forwarding, CC, reply all, mail search, Excel totals, sorting, filtering and Explorer search. | Exercise each on a desktop. Mail search currently needs an unread message. |
-| Shared work | Four browser proposals cover creating and updating records, reading PDFs and printing. Local tests exercise assignment, conflict handling, review, closure and version history. | Provision the range, verify certificate sign-in and repeat the handoff on two desktops. |
-| Printing | The service renders PDFs and records accepted job identifiers. Tests simulate the spooler. | Confirm acceptance on the range's virtual queue. |
+| Office skills and search | Forwarding, CC, reply all, mail search, Excel totals, sorting, filtering and Explorer search each passed on a desktop. Outlook now looks up new recipients by name in the Global Address List. Replies keep Outlook’s recipients. | Repeat across variants from restored checkpoints. Mail search currently needs an unread message. |
+| Shared work | Two personas submitted, answered and closed a document and a ticket in Edge. Server history confirmed all three revisions of each record. | Repeat the handoffs across simulated days. |
+| Printing | The desk recorded a PDF read and a print receipt for the same document revision. CUPS confirmed the virtual print job completed. | Repeat from a clean checkpoint. |
 | Forensics | Daybook reads dated summaries from the analysis command. Local tests cover missing evidence and reject repeated day logs. | Collect real exports and a verified human baseline for comparison. |
 
-The twelve proposals remain outside routine scheduling. The portal stores text revisions. Native Office file versioning remains on the wider roadmap.
+All twelve proposals passed at least once. Across 33 development runs, including fixture setup and existing mail tasks, 23 completed, nine were abandoned and one had an unknown outcome. The twelve proposals remain outside routine scheduling until they pass the reliability checks. The portal stores text revisions. Native Office file versioning remains on the wider roadmap.
 
 ## Wave 1 · Everyday Office skills
 

@@ -488,7 +488,7 @@ pub fn sends(cap: &str) -> Option<&'static str> {
     }
 }
 pub fn irreversible(cap: &str) -> bool {
-    sends(cap).is_some() || matches!(cap, "calendar.respond" | "chat.post" | "chat.dm" | "chat.file")
+    sends(cap).is_some() || matches!(cap, "desk.create" | "desk.update" | "desk.print" | "calendar.respond" | "chat.post" | "chat.dm" | "chat.file")
 }
 pub fn refers_to_existing(cap: &str) -> &'static [&'static str] {
     match cap {

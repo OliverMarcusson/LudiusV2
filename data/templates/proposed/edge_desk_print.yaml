@@ -23,7 +23,7 @@ subgoals:
     goal: "Click Print {reference} v{version} to Office PDF once"
     steps: 1
     confirm: "On Work desk, is the selected document {reference} and the intended control for Version {version} and is the target exactly Print {reference} v{version} to Office PDF?"
-    done: {desk: true}
+    done: {desk: true, clicked_on: {role: button, name: '^Print {reference} v{version} to Office PDF$'}}
   close_edge:
     goal: "Close Microsoft Edge"
     keys: [Alt+F4]

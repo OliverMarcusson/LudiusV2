@@ -1,4 +1,4 @@
-# Proposed: unverified on the VM. Admitted only after a live run (move to data/templates/ via admission).
+# Live example in docs/work-desk.md. Pending restored-checkpoint admission.
 task: outlook_forward_mail
 app: outlook
 capability: mail.forward
@@ -7,7 +7,7 @@ defaults: {sender_name: ""}
 about: "Forward a colleague's mail from the Outlook Inbox to another colleague with a short note. sender: the address of the colleague who sent it (<user>@${MAIL_DOMAIN}); subject: that mail's exact subject, as listed in the inbox; to: the other colleague's address; body: the note above the forwarded mail (ASCII, one to three short lines)."
 example: {sender: "mvellinga@${MAIL_DOMAIN}", subject: "Points for tomorrow's ERP cost policy review", to: "sdekker@${MAIL_DOMAIN}", to_name: Sofia Dekker, body: "hi sofia\nfyi, see marcus's points below\n- anna"}
 variants:
-  - [open_outlook, open_message, forward_button, fill_to, write_note, send_button, close_message_click]
+  - [open_outlook, open_message, forward_button, book_to, search_to, fill_to, write_note, send_button, close_message_click]
 weights: [1]
 budget_steps: 45
 budget_minutes: 9
@@ -21,11 +21,9 @@ subgoals:
   forward_button:
     goal: "Click the Forward button on the Message tab to forward the open mail"
     done: {window: {process: outlook.exe, title: '^FW: {subject}\s*-\s*Message'}, element: {role: button, name: '^Send$'}}
-  fill_to:
-    goal: "Type {to} into the empty To field of the forward"
-    text: to
-    in_window: {process: outlook.exe, title: '^FW: {subject}\s*-\s*Message'}
-    done: {ask: "In the Outlook forward of \"{subject}\", does the To field contain {to} (or {to_name}) as the only To recipient, with Cc empty?"}
+  book_to: {use: outlook_book_to}
+  search_to: {use: outlook_search_to}
+  fill_to: {use: outlook_choose_to}
   write_note:
     goal: "Type the note at the top of the message body, above the forwarded mail"
     text: body

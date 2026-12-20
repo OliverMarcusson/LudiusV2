@@ -441,6 +441,7 @@ impl Runner<'_> {
             // An inline post leaves the window open. Never repeat it while
             // waiting for the server to confirm delivery.
             committed = refused.is_none() && ((chosen.kind == "key" && commit == Some(chosen.keys.as_str()))
+                || (sg.done.as_ref().is_some_and(|d| d.desk) && chosen.kind == "click")
                 || (outside && changed && commits(&chosen, sg) && closed(front, &snap)));
             if chosen.kind == "type" {
                 asked = None; // typed text may not show in the element tree, so the same fingerprint can be a new answer

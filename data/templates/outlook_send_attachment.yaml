@@ -6,8 +6,8 @@ params: [to, to_name, subject, body, file_name]
 about: "Mail one of the persona's own files (a Documents file under Own recent files; .docx, .xlsx, .pptx, .txt or .pdf) to one colleague as an attachment in Outlook. to: the colleague's address <user>@${MAIL_DOMAIN}; subject: one line; body: the mail text (ASCII, a few short lines); file_name: the file's name exactly, with its extension, without folder."
 example: {to: "mvellinga@${MAIL_DOMAIN}", to_name: Marcus Vellinga, subject: q4 accruals sheet, body: "hi marcus\nthe accruals sheet is attached\n- anna", file_name: q4 accruals.xlsx}
 variants:
-  - [open_explorer_taskbar, go_documents, show_extensions, select_file, copy_keys, close_explorer, open_outlook, new_message_ribbon, fill_to, fill_subject, write_body, paste_file, send_shortcut]
-  - [open_explorer_keys, go_documents, show_extensions, select_file, copy_keys, close_explorer, open_outlook, new_message_shortcut, fill_to, fill_subject, write_body, paste_file, send_shortcut]
+  - [open_explorer_taskbar, go_documents, show_extensions, select_file, copy_keys, close_explorer, open_outlook, new_message_ribbon, book_to, search_to, fill_to, fill_subject, write_body, paste_file, send_shortcut]
+  - [open_explorer_keys, go_documents, show_extensions, select_file, copy_keys, close_explorer, open_outlook, new_message_shortcut, book_to, search_to, fill_to, fill_subject, write_body, paste_file, send_shortcut]
 weights: [1, 0.1]
 budget_steps: 70
 budget_minutes: 14
@@ -54,10 +54,9 @@ subgoals:
   new_message_ribbon:
     goal: "Start a new mail with the New Email button on the Home tab"
     done: {window: {process: outlook.exe, title: "^Untitled - Message"}}
-  fill_to:
-    goal: "Type {to} into the To field of the new mail"
-    text: to
-    done: {typed: true}
+  book_to: {use: outlook_book_to}
+  search_to: {use: outlook_search_to}
+  fill_to: {use: outlook_choose_to}
   fill_subject:
     goal: "Type the subject into the Subject field: {subject}"
     text: subject

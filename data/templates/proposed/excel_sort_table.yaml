@@ -34,13 +34,13 @@ subgoals:
     steps: 8
     in_window: &excel {process: excel.exe, title: '^{file_name}(\.xlsx)? - Excel$'}
     avoid: [{name: '^(File Tab|Save As|Add Sheet|New sheet)$'}]
-    done: {element: {name: '^Name Box$', value: '^{sort_cell}$'}}
+    done: {element: {role: data item, name: '^{sort_cell}$', focused: true}}
   sort_column:
     goal: "Sort the whole table by the column {column}, {order}: on the Data tab click Sort A to Z (ascending) or Sort Z to A (descending); for numbers they sort smallest or largest first"
     steps: 10
     in_window: *excel
-    avoid: [{role: edit}, {role: data item}, {name: '^(File Tab|Save As|Add Sheet|New sheet|Filter|Clear|Reapply)$'}, {name: '(?i)^custom sort'}]
-    done: {ask: "In Excel, are the table's rows now sorted by the column {column} in {order} order, with the header row still at the top and no dialog open?"}
+    avoid: [{role: edit}, {role: data item}, {name: '^(File Tab|Save|Save As|Undo|Redo|Add Sheet|New sheet|Filter|Clear|Reapply)$'}, {name: '(?i)^custom sort'}]
+    done: {clicked_on: {role: button, name: '^Sort (A to Z|Z to A|Smallest to Largest|Largest to Smallest)$'}}
   save_keys:
     goal: "Save the workbook with Ctrl+S"
     keys: [Ctrl+S]

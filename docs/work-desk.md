@@ -2,6 +2,21 @@
 
 The [roadmap](office-plan.md) separates the first ten priorities from later ideas. The twelve new task templates live in `data/templates/proposed/`. Routine planning and canaries do not read this folder. To test a proposal use the existing single-task runner with an explicit instance. A task that passes local tests still needs live admission before moving to the catalog.
 
+## Hyper-V validation on 21 December 2026
+
+The Fjordwick run used a compressed clock, capped decisions and disabled escalation and assistance. The local evidence directory under the roster’s runs is `office-validation-20261221`. Match each run ID in `results.csv` with its YAML input and JSONL log. The server snapshot is in `desk-evidence.json`. Keep the raw files inside the lab.
+
+| Workflow | Successful run IDs | Evidence |
+| --- | --- | --- |
+| Outlook | book1, forward1, replyall1, search1 | Mailbox checks for CC, forwarding, reply all and search |
+| Explorer and Excel | find1, sort4, filter1, total4 | Target file and workbook checks |
+| Work desk | ticket1, doc3, review2, close1, resolve1, ticketclose1 | DOC-621 and IT-612 each progressed from Submitted through Responded to Closed. DOC-622 was a separate creation check and remains Submitted. |
+| PDF and print | pdf1, print1 | DOC-621 revision 2 has both receipts. CUPS completed OfficePDF-1. |
+
+Across 33 attempts including setup and regression checks, 23 completed, nine were abandoned and one CC outcome was unknown. The abandoned runs included three sorts, three totals, two creates and one review. One create (doc2) persisted despite abandonment. Check server history before retrying. The runner now polls after a confirmed submission click. The successful total followed a desktop restart. These runs establish feasibility for all twelve proposals. Restored-checkpoint reliability checks remain outstanding.
+
+Existing mail, attachment, invitation and reply tasks also passed (plain1, attach1, invite1 and reply1). New recipients use the Global Address List. The runner searches with the typeable name prefix and checks the full roster name. Replies retain Outlook’s recipients. Internal addresses remain necessary for policy and mailbox verification.
+
 ## Range services
 
 The built Debian chat role and the combined Hyper-V server install the Python work desk, ReportLab and a CUPS virtual printer. The company intranet links to the desk on the chat host under `/desk/`. nginx verifies the desktop's client certificate and supplies the account. The application listens only on loopback. It uses the chat roster and a separate SQLite database at `/var/lib/workdesk/history.db`. Include that state in the server checkpoint. Use one company per desk. Do not mix rosters in the database or use it for scenario material. The desk is a shared library, with read access for all users on that service.

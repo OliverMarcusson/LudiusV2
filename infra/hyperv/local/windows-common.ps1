@@ -172,6 +172,17 @@ function Get-LocalServerTarget {
     if ($vm.Id.ToString() -ne (Get-Content "$server/vm-id")) { throw 'Unexpected server VM' }
     $ip = ($vm | Get-VMNetworkAdapter | Where-Object SwitchName -eq 'Default Switch').IPAddresses | Where-Object { $_ -match '^\d+\.' } | Select-Object -First 1
     if (-not $ip) { throw 'No management address on the server (is it running?)' }
+    # DHCP can move a VM without changing its host key. Bind the new address
+    # only after SSH has authenticated it against the original lab pin.
+    $pins = "$server/known_hosts"
+    $entries = @(Get-Content -LiteralPath $pins | Where-Object { $_ -match '^\d+\.\d+\.\d+\.\d+ ssh-ed25519 ' })
+    if (!$entries.Count) { throw 'No pinned server key. Check lab provisioning.' }
+    if (!($entries | Where-Object { $_.StartsWith("$ip ") })) {
+        $original, $key = $entries[0].Split(' ', 2)
+        ssh -o "HostKeyAlias=$original" -o "UserKnownHostsFile=$pins" -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=8 -i "$server/id_ed25519" "ludius@$ip" true
+        if ($LASTEXITCODE) { throw 'Management address changed and SSH could not verify the original server key.' }
+        Add-Content -LiteralPath $pins -Encoding ascii -Value "$ip $key"
+    }
     [pscustomobject]@{
         Target  = "ludius@$ip"
         Options = @('-i', "$server/id_ed25519", '-o', "UserKnownHostsFile=$server/known_hosts", '-o', 'StrictHostKeyChecking=yes', '-o', 'BatchMode=yes')

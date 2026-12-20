@@ -440,6 +440,9 @@ impl<'a> Runner<'a> {
             self.log.write(self.content(task, rec, &w))?;
             why = w;
         }
+        if why.is_none() && task.template.sends_mail() && task.values.contains_key("directory_to") {
+            why = crate::reply::directory_problem(task, &narrative, &self.policy);
+        }
         if (task.template.sends_mail() || task.template.cap() == "calendar.respond") && why.is_none() {
             task.mail_before = mail_baseline(task)?;
             if task.mail_before.is_none() {

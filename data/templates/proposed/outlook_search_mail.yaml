@@ -1,4 +1,4 @@
-# Proposed: unverified on the VM. Admitted only after a live run (move to data/templates/ via admission).
+# Live example in docs/work-desk.md. Pending restored-checkpoint admission.
 task: outlook_search_mail
 app: outlook
 capability: mail.search

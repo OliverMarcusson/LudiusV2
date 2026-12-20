@@ -1,0 +1,7 @@
+skill: outlook_choose_to
+params: [to_name]
+subgoal:
+  goal: "In Select Names, select the single exact match for {to_name}, click the To button to add that person to To and confirm with OK. Do not type a recipient. Stop if ambiguous."
+  steps: 10
+  avoid: [{name: "^(Send|Bcc|Cancel)$"}]
+  done: {element: {role: edit, name: "^To$", value: '^{to_name};?\s*$'}, foreground: {process: outlook.exe, class_name: rctrl_renwnd32}}

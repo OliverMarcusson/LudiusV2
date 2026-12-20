@@ -1,0 +1,6 @@
+skill: outlook_book_to
+params: [to_name]
+subgoal:
+  goal: "Click the To button beside the recipient field to open Outlook's address book for {to_name}"
+  avoid: [{role: edit}, {name: "^Send$"}]
+  done: {foreground: {process: outlook.exe, title: "^Select (Names|Attendees)"}}

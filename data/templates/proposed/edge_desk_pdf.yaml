@@ -23,7 +23,7 @@ subgoals:
     goal: "Click Read PDF {reference} v{version} once"
     steps: 1
     confirm: "On Work desk, is the selected document {reference} and the intended control for Version {version} and is the target exactly Read PDF {reference} v{version}?"
-    done: {desk: true}
+    done: {desk: true, clicked_on: {role: hyperlink, name: '^Read PDF {reference} v{version}$'}}
   read_pdf:
     goal: "Read the PDF in Edge"
     done: {ask: "Is the PDF viewer showing the rendered first page with {reference} and v{version} legible?"}

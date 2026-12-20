@@ -34,7 +34,7 @@ subgoals:
     steps: 8
     in_window: &excel {process: excel.exe, title: '^{file_name}(\.xlsx)? - Excel$'}
     avoid: &menus [{name: '^(File Tab|Save As|Add Sheet|New sheet)$'}]
-    done: {element: {name: '^Name Box$', value: '^{label_cell}$'}}
+    done: {element: {role: data item, name: '^{label_cell}$', focused: true}}
   write_label:
     goal: "Type the label {label} into the selected cell and press Enter"
     text: label_enter
@@ -50,7 +50,7 @@ subgoals:
     steps: 8
     in_window: *excel
     avoid: *menus
-    done: {element: {name: '^Name Box$', value: '^{total_cell}$'}}
+    done: {element: {role: data item, name: '^{total_cell}$', focused: true}}
   write_formula:
     goal: "Type the formula {formula} into the selected cell and press Enter"
     text: formula_enter

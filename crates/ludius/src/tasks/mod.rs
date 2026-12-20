@@ -124,6 +124,18 @@ impl Task {
             ensure!(!have["search_query"].contains("://"), "use intranet search terms, not a URL");
             have.insert("intranet_search".into(), have["search_query"].split_whitespace().collect::<Vec<_>>().join(" "));
         }
+        // Search Outlook's directory by the typeable part of the display
+        // name. Keep the full Unicode name and the address for verification.
+        for (field, key) in [("to_name", "directory_to"), ("cc_name", "directory_cc")] {
+            if template.subgoals.values().any(|sg| sg.text.as_deref() == Some(key)) {
+                let name = have.get(field).context("missing directory name")?;
+                ensure!(!name.contains(['@', ';', '<', '>', '\n', '\r']), "invalid directory name");
+                let prefix = name.chars().take_while(|c| c.is_ascii_alphabetic() || " -'.".contains(*c)).collect::<String>();
+                let query = prefix.trim();
+                ensure!(query.len() >= 2, "directory name has no typeable prefix");
+                have.insert(key.into(), query.to_owned());
+            }
+        }
         if template.cap().starts_with("desk.") { desk::validate(template.cap(), &mut have)?; }
         let n = template.variants.len();
         ensure!(n > 0, "{t}: no variants");
@@ -246,6 +258,28 @@ mod tests {
 
     fn data_dir() -> std::path::PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data")
+    }
+
+    #[test]
+    fn outlook_searches_names_and_preserves_reply_recipients() -> Result<()> {
+        let catalog = data_dir().join("templates");
+        for name in ["outlook_send_mail", "outlook_send_invite", "outlook_send_attachment", "word_revise_and_mail",
+            "proposed/outlook_forward_mail", "proposed/outlook_send_mail_cc"] {
+            let t = load_template(&catalog.join(format!("{name}.yaml")))?;
+            let mut params = t.example.clone();
+            params.insert("to_name".into(), "Mikael Bergström".into());
+            let inst = TaskInstance {template: t.task.clone(), params, ..Default::default()};
+            let task = Task::new(t, inst, &mut rand::rng())?;
+            assert_eq!(task.values["directory_to"], "Mikael Bergstr");
+            assert_eq!(task.values["to_name"], "Mikael Bergström");
+            assert!(task.subgoal_names.windows(3).any(|s| s == ["book_to","search_to","fill_to"]));
+            assert_eq!(task.text(&task.subgoal("search_to")?).as_deref(), Some("Mikael Bergstr"));
+        }
+        for name in ["outlook_reply_mail", "proposed/outlook_reply_all_mail"] {
+            let t = load_template(&catalog.join(format!("{name}.yaml")))?;
+            assert!(!t.subgoals.contains_key("fill_to"));
+        }
+        Ok(())
     }
 
     #[test]

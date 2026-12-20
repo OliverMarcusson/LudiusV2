@@ -2,7 +2,8 @@
 $ErrorActionPreference = 'Stop'
 $build = (Resolve-Path "$PSScriptRoot/../build/local").Path
 $server = "$build/server"
-$env:LUDIUS_CHAT_HOST = (Get-VMNetworkAdapter -VMName ludius-local-srv01 | Where-Object SwitchName -eq 'Default Switch').IPAddresses | Where-Object { $_ -match '^\d+\.' } | Select-Object -First 1
+. "$PSScriptRoot/windows-common.ps1"
+$env:LUDIUS_CHAT_HOST = (Get-LocalServerTarget).Target.Split('@')[1]
 if (!$env:LUDIUS_CHAT_HOST) { throw 'No local management address' }
 $env:LUDIUS_CHAT_KEY = "$server/id_ed25519"
 $env:LUDIUS_CHAT_KNOWN_HOSTS = "$server/known_hosts"
@@ -17,7 +18,6 @@ $env:LUDIUS_EWS_ADDR = '127.0.0.1'
 $env:LUDIUS_EWS_CA = "$server/range-ca.crt"
 $env:LUDIUS_PERSONA_PASSWORD_SUFFIX_FILE = "$server/suffix"
 $env:LUDIUS_ROUTINE = '1'
-. "$PSScriptRoot/windows-common.ps1"
 $root = (Resolve-Path "$PSScriptRoot/../../..").Path
 $env:LUDIUS_DATA = "$root/data"
 # The company whose personas hold the logins (roster.ps1), else the base one: its personas, world and runs.

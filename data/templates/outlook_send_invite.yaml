@@ -6,8 +6,8 @@ about: "Invite one colleague to a meeting in Outlook and send the invite. to: th
 defaults: {body: ""}
 example: {to: "mvellinga@${MAIL_DOMAIN}", to_name: Marcus Vellinga, subject: lund accruals q4 review, location: small meeting room, date: "2026-11-05", start: "10:30", end: "11:15", body: "walk through the lund accruals before the close\n- anna"}
 variants:
-  - [open_outlook, new_meeting_ribbon, fill_to, fill_subject, fill_location, fill_date, fill_start, fill_end, write_body, send_button]
-  - [open_outlook, new_meeting_shortcut, fill_to, fill_subject, fill_location, fill_date, fill_start, fill_end, write_body, send_button]
+  - [open_outlook, new_meeting_ribbon, book_to, search_to, fill_to, fill_subject, fill_location, fill_date, fill_start, fill_end, write_body, send_button]
+  - [open_outlook, new_meeting_shortcut, book_to, search_to, fill_to, fill_subject, fill_location, fill_date, fill_start, fill_end, write_body, send_button]
 weights: [0, 1]
 budget_steps: 40
 budget_minutes: 8
@@ -23,11 +23,9 @@ subgoals:
     keys: [Ctrl+Shift+Q]
     avoid: [{name: "^(New Meeting|New Items|Calendar)$"}]
     done: {window: {process: outlook.exe, title: "^Untitled - Meeting"}}
-  fill_to:
-    goal: "Type {to} into the Required field of the new meeting"
-    text: to
-    replace: true
-    done: {element: {role: edit, name: "^Required$", value: '^({to}|{to_name}|{to_name} <{to}>);?\s*$'}}
+  book_to: {use: outlook_book_required}
+  search_to: {use: outlook_search_to}
+  fill_to: {use: outlook_choose_required}
   fill_subject:
     goal: "Type the meeting title into the Title field: {subject}"
     text: subject

@@ -119,6 +119,10 @@ impl Template {
             ensure!(CAPABILITIES.contains(&c.as_str()), "{t}: unknown capability {c:?}");
         }
         ensure!(self.cap().starts_with("desk.") == self.dones().any(|d| d.desk), "{t}: desk tasks require their own external check");
+        if self.sends_mail() {
+            ensure!(!self.subgoals.values().any(|s| matches!(s.text.as_deref(), Some("to" | "cc" | "also_to"))),
+                "{t}: use Outlook's address book or preserve reply recipients");
+        }
         ensure!(self.plan_weight > 0.0 && self.plan_weight <= 1.0, "{t}: plan_weight in (0, 1]");
         if let Some(px) = &self.pixels {
             ensure!(!px.anchors.is_empty() && px.done.values().all(|c| !c.present.is_empty()), "{t}: pixels need anchors and present");

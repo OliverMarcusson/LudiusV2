@@ -34,7 +34,7 @@ subgoals:
     steps: 8
     in_window: &excel {process: excel.exe, title: '^{file_name}(\.xlsx)? - Excel$'}
     avoid: [{name: '^(File Tab|Save As|Add Sheet|New sheet)$'}]
-    done: {element: {name: '^Name Box$', value: '^{filter_cell}$'}}
+    done: {element: {role: data item, name: '^{filter_cell}$', focused: true}}
   filter_on:
     goal: "Turn on the table's filter buttons with Ctrl+Shift+L (Data > Filter)"
     keys: [Ctrl+Shift+L]

@@ -21,6 +21,6 @@ forms:
     never_filled: [{name: "^Resources$"}]
     avoid:
       - {role: edit, name: "^Info Bar$"}
-      - {role: button, name: "^(Required|Optional|Location|Rooms|Room Finder|Address Book|Add Attendees|Scheduling Assistant)$"}
+      - {role: button, name: "^(Optional|Location|Rooms|Room Finder|Address Book|Add Attendees|Scheduling Assistant)$"}
       - {name: "^Scheduling Assistant$"}
       - {role: data item}

@@ -1,0 +1,9 @@
+skill: outlook_search_to
+params: [to_name]
+subgoal:
+  goal: "Search the Global Address List for {to_name} by typing the name into the Search box"
+  text: directory_to
+  replace: true
+  field: "^Search"
+  in_window: {process: outlook.exe, title: "^Select (Names|Attendees)"}
+  done: {typed: true}

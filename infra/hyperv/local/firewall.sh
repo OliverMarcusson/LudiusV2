@@ -1,8 +1,17 @@
 #!/bin/bash
 # Keep the management NIC isolated from range services, even during package installation.
 set -euo pipefail
-host=${SSH_CONNECTION%% *}
-[[ $host =~ ^[0-9.]+$ && $host == "$(ip route show default dev eth0 | awk 'NR==1 {print $3}')" ]]
+gateway=$(ip -4 route show default dev eth0 | awk 'NR==1 {print $3}')
+[[ $gateway =~ ^(10\.|172\.(1[6-9]|2[0-9]|3[01])\.|192\.168\.)[0-9.]+$ ]]
+if [[ ${1:-} == refresh ]]; then
+    # Default Switch subnets can change when Windows restarts. Only ever
+    # rebind the sealed management rule, never reopen package access at boot.
+    host=$gateway
+    set -- sealed
+else
+    host=${SSH_CONNECTION%% *}
+    [[ $host == "$gateway" ]]
+fi
 case ${1:-} in
   build) allow="oifname eth0 udp dport 53 accept
     oifname eth0 tcp dport {53,80,443} accept" ;;
@@ -45,3 +54,21 @@ EOF
 nft -f /etc/nftables.conf.new
 mv /etc/nftables.conf.new /etc/nftables.conf
 systemctl enable nftables
+if [[ $1 == sealed && $0 != /usr/local/sbin/ludius-firewall ]]; then
+    install -m 0755 "$0" /usr/local/sbin/ludius-firewall
+    cat >/etc/systemd/system/ludius-management.service <<'UNIT'
+[Unit]
+Description=Bind sealed Hyper-V SSH rules to the current Default Switch gateway
+Wants=network-online.target
+After=network-online.target nftables.service
+[Service]
+Type=oneshot
+ExecStart=/bin/bash /usr/local/sbin/ludius-firewall refresh
+Restart=on-failure
+RestartSec=10
+[Install]
+WantedBy=multi-user.target
+UNIT
+    systemctl daemon-reload
+    systemctl enable ludius-management.service
+fi

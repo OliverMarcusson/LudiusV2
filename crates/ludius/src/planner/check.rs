@@ -122,8 +122,8 @@ pub fn item_problem(it: &PlanItem, templates: &BTreeMap<String, Template>, polic
     }
     for (key, value) in &values {
         let typed = if key == "rows" { value.replace('\t', " ") } else { value.clone() };
-        // Outlook types an address and chat searches by account. Keep Unicode names for verification.
-        let display_only = key == "to_name" && !t.subgoals.values().any(|sg| sg.text.as_deref() == Some("to_name"));
+        // Directory and chat searches use derived queries. Keep Unicode names for verification.
+        let display_only = matches!(key.as_str(), "to_name" | "cc_name") && !t.subgoals.values().any(|sg| sg.text.as_deref() == Some(key.as_str()));
         if !display_only && !fullmatch(r"[\x20-\x7e\n]*", &typed) {
             return Ok(Some(format!("{key}: non-ASCII text cannot be typed")));
         }

@@ -28,8 +28,8 @@ subgoals:
   commit:
     goal: "Click {action} once"
     steps: 1
-    confirm: "On Work desk, is {reference} at latest Version {version}, with Details set to {details} and revision request unchecked and is the target exactly {action}?"
-    done: {desk: true}
+    confirm: "On Work desk, does the page for {reference} show Version {version}, the exact text \"{details}\" in Details, and the {action} button below it?"
+    done: {desk: true, clicked_on: {role: button, name: '^{action}$'}}
   close_edge:
     goal: "Close Microsoft Edge"
     keys: [Alt+F4]

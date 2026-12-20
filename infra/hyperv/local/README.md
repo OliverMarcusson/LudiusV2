@@ -22,6 +22,10 @@ Dot-source the controller in each new shell. It selects the local runs directory
 
 The desktops use only the private switch. Windows connectivity detection queries the intranet so Outlook can connect. Its Internet indicator reflects that local probe. The server at 10.77.0.11 has forwarding disabled and a second adapter for host SSH. Keep the sealed firewall in place during desktop use. Never attach a desktop to the Default Switch.
 
+Windows can change the Default Switch subnet. On server boot, `ludius-management.service` refreshes the sealed SSH rule using the private management gateway. If DHCP moves the server, the controller verifies its original pinned SSH key before recording the new address. If verification fails, check the VM identity and provisioning records. Keep host key checking enabled.
+
+For [office validation](../../../docs/work-desk.md), set `LUDIUS_DESK=1` after provisioning the desk. Supply the active roster’s display names and internal addresses. Outlook searches the Global Address List by name and retains existing reply recipients. Ambiguous names stop a new send.
+
 ## Build a new lab
 
 Use a Hyper-V host with full Git history, .NET 10 SDK, Rust, OpenSSH and uv. Supply Windows 10 Pro media at `~/Downloads/win10.iso`, the official Debian 13 generic cloud archive at `infra/hyperv/build/srv/debian-13-genericcloud-amd64.tar.xz` and the matching saved `runs/world/narrative.yaml` (ignored by Git). Protect `infra/hyperv/build/local` as it contains credentials, installation media, certificates and run evidence.

@@ -5,8 +5,8 @@ params: [to, to_name, subject, body]
 about: "Write a new mail to one colleague in Outlook and send it. to: the colleague's address <user>@${MAIL_DOMAIN}; subject: one line; body: the mail text (ASCII, a few short lines)."
 example: {to: "mvellinga@${MAIL_DOMAIN}", to_name: Marcus Vellinga, subject: lund accruals q4 status, body: "hi marcus\nlund accruals for q4 are booked\n- anna"}
 variants:
-  - [open_outlook, new_message_ribbon, fill_to, fill_subject, write_body, send_button]
-  - [open_outlook, new_message_shortcut, fill_to, fill_subject, write_body, send_button]
+  - [open_outlook, new_message_ribbon, book_to, search_to, fill_to, fill_subject, write_body, send_button]
+  - [open_outlook, new_message_shortcut, book_to, search_to, fill_to, fill_subject, write_body, send_button]
 weights: [1, 0.1]
 budget_steps: 40
 budget_minutes: 8
@@ -17,10 +17,9 @@ subgoals:
   new_message_ribbon:
     goal: "Start a new mail by clicking the New Email button on the Home tab"
     done: {window: {process: outlook.exe, title: "^Untitled - Message"}}
-  fill_to:
-    goal: "Type {to} into the To field of the new mail"
-    text: to
-    done: {ask: "In the new Outlook mail, does the To field contain {to} (or {to_name}) as the only To recipient?"}
+  book_to: {use: outlook_book_to}
+  search_to: {use: outlook_search_to}
+  fill_to: {use: outlook_choose_to}
   fill_subject:
     goal: "Type the subject into the Subject field: {subject}"
     text: subject

@@ -6,8 +6,8 @@ about: "Reply in Outlook to a colleague's mail in the Inbox. to: the address of 
 defaults: {subject: ""}
 example: {to: "mvellinga@${MAIL_DOMAIN}", to_name: Marcus Vellinga, subject: ""}
 variants:
-  - [open_outlook, open_message, reply_button, fill_to, write_reply, send_button, close_message_click]
-  - [open_outlook, open_message, reply_shortcut, fill_to, write_reply, send_button, close_message]
+  - [open_outlook, open_message, reply_button, write_reply, send_button, close_message_click]
+  - [open_outlook, open_message, reply_shortcut, write_reply, send_button, close_message]
 weights: [1, 0.1]
 budget_steps: 40
 budget_minutes: 8
@@ -24,14 +24,6 @@ subgoals:
   reply_button:
     goal: "Click the Reply button on the Message tab to reply to the open mail"
     done: {window: {process: outlook.exe, title: '^RE: {subject}\s*-\s*Message'}, element: {role: button, name: '^Send$'}}
-  fill_to:
-    goal: "Replace the reply's To recipient with {to}, even if the original mail shows an older display name"
-    text: to
-    field: '^To$'
-    replace: true
-    in_window: {process: outlook.exe, title: '^RE: {subject}\s*-\s*Message'}
-    steps: 8
-    done: {typed: true}
   write_reply:
     goal: "Type the reply at the top of the message body, above the quoted mail"
     text: body
