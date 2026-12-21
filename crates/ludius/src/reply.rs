@@ -42,7 +42,14 @@ pub type Prepared = (Option<String>, Map<String, Value>);
 pub struct Draft {
     pub body: String,
 }
-impl Check for Draft {}
+impl Check for Draft {
+    fn check(&self) -> Result<()> {
+        let text = compact_reply(&self.body);
+        anyhow::ensure!(!text.is_empty(), "write a nonempty reply in body");
+        anyhow::ensure!(text.is_ascii(), "use ASCII punctuation and plain ASCII text in body");
+        Ok(())
+    }
+}
 
 fn split(address: &str) -> (String, String) {
     let a = address.trim().to_lowercase();
@@ -530,7 +537,7 @@ impl Composer {
         let name = sender_name(&people, &m);
         let shown: String = mail::above_quote(&m.body).trim().chars().take(SHOWN).collect();
         let user = prompt((&persona.name, &persona.role, &persona.department, &persona.style), &name, &m, &shown);
-        let draft = |prompt: &str| self.llm.json::<Draft>(SYSTEM, prompt, 0.8, 1).map(|d| compact_reply(&d.body));
+        let draft = |prompt: &str| self.llm.json::<Draft>(SYSTEM, prompt, 0.8, 2).map(|d| compact_reply(&d.body));
         let result = draft(&user).and_then(|text| {
             if claims_attachment(&text) {
                 draft(&format!("{user}\nRewrite as a text-only reply. No file can be sent here. If needed, offer to send it separately."))
@@ -639,6 +646,9 @@ mod tests {
 
     #[test]
     fn reply_problems() {
+        assert!(Draft { body: "  ".into() }.check().is_err());
+        assert!(Draft { body: "I\u{2019}ll check the totals.".into() }.check().is_err());
+        assert!(Draft { body: "I will check the totals.".into() }.check().is_ok());
         let people: People = [("ceo".to_string(), "Anna Berg".to_string())].into_iter().collect();
         let mut policy = Policy::default();
         assert_eq!(problem("Hi\n\nThanks", &people, &policy).as_deref(), Some("not one paragraph of 1-4 lines"));

@@ -1,4 +1,3 @@
-# Proposed: not admitted. Runs only by name (`ludius run --task`) until live validation admits it.
 task: excel_sort_table
 app: excel
 capability: file.edit

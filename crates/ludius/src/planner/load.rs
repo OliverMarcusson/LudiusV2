@@ -67,10 +67,33 @@ pub fn load_plan(path: &Path, history: bool) -> Result<DayPlan> {
             bail!("{}: {why}", at(it));
         }
     }
-    let edges: Vec<_> = plan.items.iter().map(|it| super::check::producer(it, &plan.items, &templates)
-        .map(|(x, _)| (x.at.clone(), x.template.clone()))).collect();
+    let edges: Vec<_> = plan.items.iter().map(|it| {
+        let prerequisite = super::check::producer(it, &plan.items, &templates).map(|(x, _)| x)
+            .or_else(|| desk_review(it, &plan.items, &templates));
+        prerequisite.map(|x| (x.at.clone(), x.template.clone()))
+    }).collect();
     for (item, edge) in plan.items.iter_mut().zip(edges) {
         item.requires = edge;
     }
     Ok(plan)
+}
+
+/// When the plan includes a review, only a verified read of this revision
+/// qualifies. A print receipt is independent of the review decision.
+pub(super) fn desk_review<'a>(
+    item: &super::PlanItem,
+    items: &'a [super::PlanItem],
+    templates: &BTreeMap<String, crate::tasks::Template>,
+) -> Option<&'a super::PlanItem> {
+    if templates.get(&item.template)?.cap() != "desk.update" || item.value("action")? != "Respond" {
+        return None;
+    }
+    let reference = item.value("reference")?;
+    let version = item.value("version")?;
+    items.iter().find(|earlier| {
+        earlier.at < item.at
+            && templates.get(&earlier.template).is_some_and(|t| t.cap() == "desk.pdf")
+            && earlier.value("reference") == Some(reference)
+            && earlier.value("version") == Some(version)
+    })
 }

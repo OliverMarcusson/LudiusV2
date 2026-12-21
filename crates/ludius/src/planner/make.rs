@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{Result, bail};
-use chrono::NaiveDate;
+use chrono::{Datelike, NaiveDate};
 use indexmap::IndexMap;
 use rand::distr::weighted::WeightedIndex;
 use rand::rngs::StdRng;
@@ -67,6 +67,10 @@ pub struct Day<'a> {
     pub existing: Vec<String>,
     pub mail_threads: BTreeMap<String, (String, String)>,
     pub inbox: BTreeSet<(String, String)>,
+    /// Messages with other recipients verified against the roster.
+    pub group_mail: BTreeSet<(String, String)>,
+    /// None means unavailable, including failed reads.
+    pub desk: Option<Vec<serde_json::Value>>,
     /// Unambiguous inbox mail with no reply in successfully read Sent Items.
     pub replyable: BTreeSet<(String, String)>,
     pub owned: BTreeMap<String, String>,
@@ -351,8 +355,9 @@ impl Slots<'_> {
                     it.params.extend([("sender".into(), format!("{u}@{domain}")), ("subject".into(), subject), ("query".into(), query)]);
                 }
             }
-            "mail.reply" => {
-                if let Some((u, subject)) = self.replies.pop() {
+            "mail.reply" | "mail.reply_all" => {
+                if let Some(i) = self.replies.iter().rposition(|key| cap == "mail.reply" || self.d.group_mail.contains(key)) {
+                    let (u, subject) = self.replies.remove(i);
                     it = self.to(it, Some(&u));
                     it.params.insert("subject".into(), subject);
                 }
@@ -420,8 +425,9 @@ impl Slots<'_> {
             && (!matches!(cap, "mail.read" | "mail.file" | "mail.save" | "mail.reply" | "mail.forward" | "mail.search") || !self.mails.is_empty())
             && (!matches!(cap, "mail.read" | "mail.search") || !self.fresh.is_empty())
             && (cap != "mail.forward" || self.colleagues.len() > 1)
-            // a reply to all needs the original's other recipients, which the plan's inbox listing does not carry
-            && cap != "mail.reply_all"
+            && (cap != "mail.reply_all" || self.replies.iter().any(|key| self.d.group_mail.contains(key)))
+            && !cap.starts_with("desk.")
+            && (!t.params.iter().any(|p| p == "cc") || self.colleagues.len() >= 2)
             && (cap != "mail.reply" || !self.replies.is_empty())
             && (cap != "mail.save" || !self.saves.is_empty())
             && (cap != "chat.post" || !self.channels.is_empty())
@@ -437,7 +443,71 @@ fn shuffled<T: Clone>(v: &[T], rng: &mut StdRng) -> Vec<T> {
     v
 }
 
-/// What happens when, to whom, about which mail or file: everything but the written content (planner.day_slots).
+// Only server-observed revisions can advance. Unfinished work remains assigned
+// on the server and is reconsidered on the next planning day.
+fn desk_slots(d: &Day, templates: &BTreeMap<String, Template>) -> Vec<PlanItem> {
+    if d.desk.is_none() { return Vec::new(); }
+    let name = |cap: &str| templates.iter().find(|(_, t)| t.cap() == cap && t.plan_weight > 0.0).map(|(k, _)| k.clone());
+    let mut items = Vec::new();
+    let mut seen = BTreeSet::new();
+    if let Some(template) = name("desk.update") {
+        for r in d.desk.iter().flatten().rev() {
+            let Some((reference, version, action)) = transition(r, &d.persona.user) else { continue };
+            if !seen.insert(reference.clone()) { continue; }
+            if r["kind"] == "Document" {
+                let cap = if action == "Respond" { "desk.pdf" } else { "desk.print" };
+                if (cap != "desk.print" || r["needs_print"] == true) && let Some(task) = name(cap) {
+                    items.push(PlanItem {
+                        template: task, objective: reference.clone(),
+                        context: format!("Review the current revision of {reference} before {action}"),
+                        params: [("reference".into(), reference.clone()), ("version".into(), version.clone())].into(),
+                        ..Default::default()
+                    });
+                }
+            }
+            items.push(PlanItem {
+                template: template.clone(),
+                context: format!("{action} for {reference} using the latest work desk details"),
+                objective: reference.clone(),
+                params: [("reference".into(), reference), ("version".into(), version), ("action".into(), action.into())].into(),
+                ..Default::default()
+            });
+            if seen.len() == 2 { break; }
+        }
+    }
+    let accounts = &d.narrative.accounts;
+    let weekday = d.date.weekday().num_days_from_monday() as usize;
+    let offset = d.date.num_days_from_ce() as usize;
+    // Rotate the requester. Leave Thursday and Friday for responses and closure.
+    if weekday < 3 && accounts.len() > 1 && accounts[offset % accounts.len()] == d.persona.user
+        && let (Some(template), Some(_)) = (name("desk.create"), name("desk.update"))
+    {
+        let target = &accounts[(offset + 1) % accounts.len()];
+        let (prefix, kind) = if weekday == 1 { ("DOC", "Document") } else { ("IT", "Ticket") };
+        let reference = format!("{prefix}-{}", d.date.format("%Y%m%d"));
+        if let Some(person) = d.narrative.people.iter().find(|p| &p.user == target && p.user != d.persona.user) {
+            items.push(PlanItem {
+                template, objective: reference.clone(),
+                context: format!("Ask {} to review a {kind} for an active project", person.name),
+                params: [("reference".into(), reference), ("kind".into(), kind.into()),
+                    ("to".into(), format!("{target}@{}", crate::mail::domain())), ("to_name".into(), person.name.clone())].into(),
+                ..Default::default()
+            });
+        }
+    }
+    items
+}
+
+fn transition(r: &serde_json::Value, actor: &str) -> Option<(String, String, &'static str)> {
+    if r["assignee"] != actor { return None; }
+    let action = match r["state"].as_str()? {
+        "Submitted" => "Respond",
+        "Responded" => "Close record",
+        _ => return None,
+    };
+    Some((r["ref"].as_str()?.into(), r["version"].as_u64()?.to_string(), action))
+}
+
 pub(crate) fn day_slots(d: &Day, templates: &BTreeMap<String, Template>, channels: Vec<String>, weights: &BTreeMap<String, f64>, settle: &BTreeMap<String, String>, lookalikes: &[String]) -> Result<Vec<PlanItem>> {
     let mut rng = seeded(&format!("{}:{}", d.persona.user, d.day()));
     let mails: Vec<(String, String)> = d.inbox.iter().cloned().collect();
@@ -487,7 +557,7 @@ pub(crate) fn day_slots(d: &Day, templates: &BTreeMap<String, Template>, channel
         recycled_files: BTreeSet::new(),
     };
     let social = social()?;
-    let mut first = Vec::new();
+    let mut first = desk_slots(d, templates);
     if !s.fresh.is_empty()
         && let Some(read) = s.of("mail.read").first()
     {
@@ -652,16 +722,8 @@ pub fn plan_day_with_progress(
 ) -> Result<(DayPlan, Vec<String>)> {
     let (p, n) = (d.persona, d.narrative);
     let mut templates = role_templates(templates, p);
-    let desk = if templates.values().any(|t| t.cap().starts_with("desk.")) {
-        crate::tasks::desk::inbox(&p.user, &d.policy).unwrap_or_default()
-    } else {
-        Vec::new()
-    };
-    templates.retain(|_, t| match t.cap() {
-        "desk.update" => desk.iter().any(|r| r["assigned"] == true && r["state"] != "Closed"),
-        "desk.pdf" | "desk.print" => desk.iter().any(|r| r["kind"] == "Document"),
-        _ => true,
-    });
+    let desk = d.desk.as_deref().unwrap_or_default();
+    templates.retain(|_, t| d.desk.is_some() || !t.cap().starts_with("desk."));
     let window = d.window();
     let lookalikes: Vec<String> = templates.iter().filter(|(_, t)| window.is_some_and(|w| t.resembles == w.signal)).map(|(k, _)| k.clone()).collect();
     let teams = n.teams(&p.user);

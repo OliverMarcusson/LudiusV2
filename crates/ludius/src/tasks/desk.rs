@@ -176,6 +176,15 @@ pub fn inbox(actor: &str, policy: &crate::policy::Policy) -> Option<Vec<Json>> {
     });
     for r in &mut records {
         r["assigned"] = Json::Bool(r["assignee"] == actor);
+        // A print can succeed even when closure fails. Do not schedule another
+        // copy on the next day unless the reviewer has a new revision.
+        if r["assigned"] == true && r["kind"] == "Document" && r["state"] == "Responded" {
+            let query = serde_json::json!([r["ref"], r["version"], actor, "print"]);
+            let receipt = chat::desk_read(&query.to_string())
+                .and_then(|bytes| serde_json::from_slice::<Json>(&bytes).ok());
+            r["needs_print"] = Json::Bool(receipt.is_some_and(|v| v["receipt"] == 0
+                && v["record"]["ref"] == r["ref"] && v["record"]["version"] == r["version"]));
+        }
     }
     Some(records)
 }
@@ -189,10 +198,9 @@ pub fn inbox(_: &str, _: &crate::policy::Policy) -> Option<Vec<Json>> {
 mod tests {
     use super::*;
     #[test]
-    fn proposal_examples_load() {
-        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/templates/proposed");
+    fn desk_examples_load() {
         for name in ["create", "update", "print", "pdf"] {
-            let t = load_template(&dir.join(format!("edge_desk_{name}.yaml"))).unwrap();
+            let t = load_template(&office_fixture(&format!("edge_desk_{name}"))).unwrap();
             let mut params = t.example.clone();
             if name == "create" {
                 params.insert("to".into(), format!("dkoster@{}", mail::domain()));

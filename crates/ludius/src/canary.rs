@@ -20,6 +20,9 @@ pub fn pick(templates: &BTreeMap<String, Template>, admission: &serde_yaml::Valu
     let mut out: BTreeMap<String, (Template, usize)> = BTreeMap::new();
     for (name, t) in templates {
         let rec = &admission[name.as_str()];
+        // Admission fixtures can require specific files, recipients or shared records.
+        // Never replay those examples as unattended probes.
+        if rec["canary"] == false { continue; }
         let first = rec["admitted_variants"].as_sequence().and_then(|v| v.first()).and_then(serde_yaml::Value::as_u64);
         if let (Some(true), Some(v)) = (rec["admitted"].as_bool(), first)
             && !out.contains_key(&t.app)
@@ -145,6 +148,8 @@ mod tests {
         let picked = pick(&templates, &serde_yaml::from_str(&std::fs::read_to_string(&record).unwrap()).unwrap());
         assert_eq!((picked["notepad"].0.task.as_str(), picked["notepad"].1), ("notepad_write_note", 1));
         assert!(picked.values().filter(|(t, _)| t.task.ends_with("_open_probe")).all(|(t, _)| t.writes.is_empty() && t.variants[0].len() == 2));
+        let excluded = pick(&templates, &serde_yaml::from_str("notepad_write_note: {admitted: true, admitted_variants: [1], canary: false}").unwrap());
+        assert!(excluded.values().all(|(t, _)| t.task != "notepad_write_note"));
         let explorer = open_probe(&templates["explorer_new_folder"]).unwrap();
         assert_eq!(explorer.subgoals.values().last().unwrap().done.as_ref().unwrap().window.as_ref().unwrap().class_name.as_deref(), Some("CabinetWClass"));
         assert!(picked.values().all(|(t, _)| t.budget_steps <= 12 && t.budget_minutes <= 1.5));

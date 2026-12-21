@@ -257,6 +257,12 @@ pub fn generate_day(llm: &LlmClient, world: &World, persona: &Persona, src: &Sou
         existing: existing.clone(),
         mail_threads: threads.clone(),
         inbox: inbox.clone(),
+        group_mail: mails.iter()
+            .filter(|m| reply::reply_all_recipients(m, user, &people, &src.policy).is_ok())
+            .map(|m| (account(&m.sender), m.subject.clone())).collect(),
+        desk: if role.values().any(|t| t.cap().starts_with("desk.")) {
+            crate::tasks::desk::inbox(user, &src.policy)
+        } else { None },
         replyable,
         owned: owned.clone(),
         invites: invites.clone(),
@@ -426,7 +432,7 @@ pub fn ensure_days(generate: Generate, world: &World, personas: &[Persona], src:
     let mut out = BTreeMap::new();
     for chunk in personas.chunks(PARALLEL) {
         std::thread::scope(|s| {
-            let runs: Vec<_> = chunk.iter().map(|p| (p.user.clone(), s.spawn(|| crate::calls::for_persona(&p.user, || ensure_day(generate, world, p, src, date, &shared))))).collect();
+            let runs: Vec<_> = chunk.iter().map(|p| (p.user.clone(), s.spawn(|| crate::calls::on_day(date, || crate::calls::for_persona(&p.user, || ensure_day(generate, world, p, src, date, &shared)))))).collect();
             for (u, h) in runs {
                 out.insert(u, h.join().unwrap_or_else(|_| Err(anyhow::anyhow!("planner thread panicked"))));
             }

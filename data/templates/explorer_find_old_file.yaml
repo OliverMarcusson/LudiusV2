@@ -1,4 +1,3 @@
-# Proposed: not admitted. Runs only by name (`ludius run --task`) until live validation admits it.
 task: explorer_find_old_file
 app: explorer
 capability: file.find

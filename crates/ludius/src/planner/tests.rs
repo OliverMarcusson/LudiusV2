@@ -194,6 +194,8 @@ fn day_slots_are_seeded_and_spaced() {
         existing: vec![],
         mail_threads: Default::default(),
         inbox: Default::default(),
+        group_mail: Default::default(),
+        desk: None,
         replyable: Default::default(),
         owned: Default::default(),
         invites: Default::default(),
@@ -224,9 +226,61 @@ fn day_slots_are_seeded_and_spaced() {
     d.inbox.insert(key.clone());
     let no_reply = make::day_slots(&d, &replies, vec![], &Default::default(), &Default::default(), &[]).unwrap();
     assert!(no_reply.iter().all(|it| it.template == BREAK));
-    d.replyable.insert(key);
+    d.replyable.insert(key.clone());
     let one_reply = make::day_slots(&d, &replies, vec![], &Default::default(), &Default::default(), &[]).unwrap();
     assert_eq!(one_reply.iter().filter(|it| it.template != BREAK).count(), usize::from(cfg!(feature = "mail")));
+
+    let load = |name| crate::tasks::load_template(&crate::tasks::office_fixture(name)).unwrap();
+    let group = BTreeMap::from([("outlook_reply_all_mail".into(), load("outlook_reply_all_mail"))]);
+    let work = |d: &Day, ts| make::day_slots(d, ts, vec![], &Default::default(), &Default::default(), &[]).unwrap()
+        .into_iter().filter(|it| it.template != BREAK).collect::<Vec<_>>();
+    assert!(work(&d, &group).is_empty());
+    d.group_mail.insert(key);
+    assert_eq!(work(&d, &group)[0].params["subject"], "Lead times");
+
+    let desk = ["edge_desk_pdf", "edge_desk_update", "edge_desk_print", "edge_desk_create"]
+        .into_iter().map(|name| (name.into(), load(name))).collect();
+    assert!(work(&d, &desk).is_empty());
+    let mut record = serde_json::json!({"kind":"Document","ref":"DOC-501","assignee":persona.user,"version":1,"state":"Submitted"});
+    d.desk = Some(vec![record.clone(), record.clone()]);
+    let review = work(&d, &desk);
+    assert_eq!(review.len(), 2);
+    assert_eq!(review[0].template, "edge_desk_pdf");
+    assert_eq!(review[1].params["action"], "Respond");
+    assert_eq!(review[1].params["version"], "1");
+    assert_eq!(super::load::desk_review(&review[1], &review, &desk), Some(&review[0]));
+    let mut stale = review.clone();
+    stale[0].params.insert("version".into(), "2".into());
+    assert!(super::load::desk_review(&review[1], &stale, &desk).is_none());
+    record["state"] = "Responded".into();
+    record["version"] = 2.into();
+    record["assignee"] = "bek".into();
+    d.desk = Some(vec![record.clone()]);
+    assert!(work(&d, &desk).is_empty());
+    record["assignee"] = persona.user.clone().into();
+    d.desk = Some(vec![record.clone()]);
+    assert_eq!(work(&d, &desk)[0].template, "edge_desk_update");
+    record["needs_print"] = true.into();
+    d.desk = Some(vec![record.clone()]);
+    let close = work(&d, &desk);
+    assert_eq!(close[0].template, "edge_desk_print");
+    assert_eq!(close[1].params["action"], "Close record");
+    assert_eq!(close[1].params["version"], "2");
+    record["state"] = "Closed".into();
+    d.desk = Some(vec![record]);
+    assert!(work(&d, &desk).is_empty());
+
+    let mut team = narrative.clone();
+    team.accounts.push("bek".into());
+    d.narrative = &team;
+    d.date = chrono::NaiveDate::from_ymd_opt(2027, 1, 18).unwrap();
+    let mut requests = Vec::new();
+    for _ in 0..5 {
+        requests.extend(work(&d, &desk));
+        d.date = d.date.succ_opt().unwrap();
+    }
+    assert!(!requests.is_empty());
+    assert!(requests.iter().all(|it| it.template == "edge_desk_create" && it.params["to_name"] == "Bo Ek"));
 }
 
 #[test]
@@ -347,6 +401,8 @@ fn slots_prefill_downloads_and_avoid_recycle_conflicts() {
         existing: vec![],
         mail_threads: Default::default(),
         inbox: Default::default(),
+        group_mail: Default::default(),
+        desk: None,
         replyable: Default::default(),
         owned: BTreeMap::from([(r"documents\old_note.txt".into(), "2026-10-20".into())]),
         invites: Default::default(),
@@ -389,15 +445,12 @@ fn slots_prefill_downloads_and_avoid_recycle_conflicts() {
 /// The Excel total/sort/filter and Explorer lookup proposals load with the shared checks, stay out of the
 /// planner catalog until admitted, and plan-load validation rejects bad parameters.
 #[test]
-fn sheet_and_find_proposals_validate_but_stay_unadmitted() {
+fn sheet_and_find_validate() {
     setup();
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/templates/proposed");
     let names = ["excel_add_total", "excel_sort_table", "excel_filter_table", "explorer_find_old_file"];
-    let catalog = templates().unwrap();
     let mut ts = BTreeMap::new();
     for n in names {
-        assert!(!catalog.contains_key(n), "{n} is a proposal, not in the catalog");
-        let t = crate::tasks::load_template(&dir.join(format!("{n}.yaml"))).unwrap();
+        let t = crate::tasks::load_template(&crate::tasks::office_fixture(n)).unwrap();
         let inst = crate::tasks::TaskInstance { template: n.into(), params: t.example.clone(), ..Default::default() };
         crate::tasks::Task::new(t.clone(), inst, &mut <rand::rngs::StdRng as rand::SeedableRng>::seed_from_u64(0)).unwrap();
         ts.insert(n.to_string(), t);

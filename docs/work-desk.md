@@ -1,6 +1,6 @@
 # Office proposals and work desk
 
-The [roadmap](office-plan.md) separates the first ten priorities from later ideas. The twelve new task templates live in `data/templates/proposed/`. Routine planning and canaries do not read this folder. To test a proposal use the existing single-task runner with an explicit instance. A task that passes local tests still needs live admission before moving to the catalog.
+The [roadmap](office-plan.md) separates the first ten priorities from later ideas. The twelve office task templates passed live admission on 2026-12-21 (all 17 variants, at least 2/3 runs each) and are in the catalog. Their admission records set `canary: false`, because their fixtures need seeded files, mail and desk records. New proposals go to `data/templates/proposed/`, which routine planning and canaries do not read, until live admission moves them to the catalog.
 
 ## Hyper-V validation on 21 December 2026
 

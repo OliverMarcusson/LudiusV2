@@ -253,6 +253,16 @@ impl Task {
 mod mail_tests;
 
 #[cfg(test)]
+pub(crate) fn office_fixture(name: &str) -> std::path::PathBuf {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/templates");
+    let file = format!("{name}.yaml");
+    let catalog = dir.join(&file);
+    let proposal = dir.join("proposed").join(file);
+    assert_ne!(catalog.exists(), proposal.exists(), "{name} needs exactly one source");
+    if catalog.exists() { catalog } else { proposal }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -262,10 +272,9 @@ mod tests {
 
     #[test]
     fn outlook_searches_names_and_preserves_reply_recipients() -> Result<()> {
-        let catalog = data_dir().join("templates");
         for name in ["outlook_send_mail", "outlook_send_invite", "outlook_send_attachment", "word_revise_and_mail",
-            "proposed/outlook_forward_mail", "proposed/outlook_send_mail_cc"] {
-            let t = load_template(&catalog.join(format!("{name}.yaml")))?;
+            "outlook_forward_mail", "outlook_send_mail_cc"] {
+            let t = load_template(&office_fixture(name))?;
             let mut params = t.example.clone();
             params.insert("to_name".into(), "Mikael Bergström".into());
             let inst = TaskInstance {template: t.task.clone(), params, ..Default::default()};
@@ -275,8 +284,8 @@ mod tests {
             assert!(task.subgoal_names.windows(3).any(|s| s == ["book_to","search_to","fill_to"]));
             assert_eq!(task.text(&task.subgoal("search_to")?).as_deref(), Some("Mikael Bergstr"));
         }
-        for name in ["outlook_reply_mail", "proposed/outlook_reply_all_mail"] {
-            let t = load_template(&catalog.join(format!("{name}.yaml")))?;
+        for name in ["outlook_reply_mail", "outlook_reply_all_mail"] {
+            let t = load_template(&office_fixture(name))?;
             assert!(!t.subgoals.contains_key("fill_to"));
         }
         Ok(())

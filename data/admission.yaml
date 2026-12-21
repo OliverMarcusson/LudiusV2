@@ -56,3 +56,121 @@ wordpad_formatted_note:
     1: 2/2
     2: 2/2
     3: 2/2
+edge_desk_create:
+  admitted: true
+  admitted_variants:
+  - 0
+  # Admission fixtures need seeded files, mail and desk records; never replay as canaries.
+  canary: false
+  date: '2026-12-21'
+  variants:
+    0: 3/3
+edge_desk_pdf:
+  admitted: true
+  admitted_variants:
+  - 0
+  # Admission fixtures need seeded files, mail and desk records; never replay as canaries.
+  canary: false
+  date: '2026-12-21'
+  variants:
+    0: 3/3
+edge_desk_print:
+  admitted: true
+  admitted_variants:
+  - 0
+  # Admission fixtures need seeded files, mail and desk records; never replay as canaries.
+  canary: false
+  date: '2026-12-21'
+  variants:
+    0: 3/3
+edge_desk_update:
+  admitted: true
+  admitted_variants:
+  - 0
+  # Admission fixtures need seeded files, mail and desk records; never replay as canaries.
+  canary: false
+  date: '2026-12-21'
+  variants:
+    0: 3/3
+excel_add_total:
+  admitted: true
+  admitted_variants:
+  - 0
+  - 1
+  # Admission fixtures need seeded files, mail and desk records; never replay as canaries.
+  canary: false
+  date: '2026-12-21'
+  variants:
+    0: 3/3
+    1: 3/3
+excel_filter_table:
+  admitted: true
+  admitted_variants:
+  - 0
+  - 1
+  # Admission fixtures need seeded files, mail and desk records; never replay as canaries.
+  canary: false
+  date: '2026-12-21'
+  variants:
+    0: 3/3
+    1: 3/3
+excel_sort_table:
+  admitted: true
+  admitted_variants:
+  - 0
+  - 1
+  # Admission fixtures need seeded files, mail and desk records; never replay as canaries.
+  canary: false
+  date: '2026-12-21'
+  variants:
+    0: 3/3
+    1: 3/3
+explorer_find_old_file:
+  admitted: true
+  admitted_variants:
+  - 0
+  - 1
+  # Admission fixtures need seeded files, mail and desk records; never replay as canaries.
+  canary: false
+  date: '2026-12-21'
+  variants:
+    0: 3/3
+    1: 3/3
+outlook_forward_mail:
+  admitted: true
+  admitted_variants:
+  - 0
+  # Admission fixtures need seeded files, mail and desk records; never replay as canaries.
+  canary: false
+  date: '2026-12-21'
+  variants:
+    0: 3/3
+outlook_reply_all_mail:
+  admitted: true
+  admitted_variants:
+  - 0
+  # Admission fixtures need seeded files, mail and desk records; never replay as canaries.
+  canary: false
+  date: '2026-12-21'
+  variants:
+    0: 3/3
+outlook_search_mail:
+  admitted: true
+  admitted_variants:
+  - 0
+  # Admission fixtures need seeded files, mail and desk records; never replay as canaries.
+  canary: false
+  date: '2026-12-21'
+  variants:
+    0: 2/3
+outlook_send_mail_cc:
+  admitted: true
+  admitted_variants:
+  - 0
+  - 1
+  # Admission fixtures need seeded files, mail and desk records; never replay as canaries.
+  canary: false
+  date: '2026-12-21'
+  variants:
+    0: 3/3
+    1: 3/3
