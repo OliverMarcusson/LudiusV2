@@ -130,3 +130,31 @@ fn activity_rejects_bad_personas_and_retries_a_busy_planner() {
 fn bail_never() -> Result<Generated> {
     panic!("the lock is held elsewhere")
 }
+
+#[test]
+fn a_resumed_item_is_not_rejected_for_repeating_its_own_earlier_plan() {
+    let (_w, src) = setup("resumed-own");
+    let it = PlanItem {
+        template: "notepad_write_note".into(),
+        at: "09:30".into(),
+        request: "<open@x>".into(),
+        params: [("file_name".to_string(), "lund accruals q4".to_string()), ("body".to_string(), "lund totals for the november close\n12 400 booked so far".to_string())].into_iter().collect(),
+        context: "The manager asked for the totals.".into(),
+        ..Default::default()
+    };
+    let mut c = Context {
+        templates: src.templates.clone(),
+        history: planner::content_values(&it, &src.templates),
+        existing: planner::targets(&it, &src.templates).into_iter().map(|(_, v)| v).collect(),
+        day: "2026-10-30".into(),
+        ..Default::default()
+    };
+    let items = [it.clone()];
+    let clean = Context { templates: src.templates.clone(), day: c.day.clone(), ..Default::default() };
+    assert_eq!(rejected(&items, 0, &clean).unwrap(), None, "the item itself is valid");
+    assert!(rejected(&items, 0, &c).unwrap().is_some(), "the earlier plan counts against new work");
+    c.existing.push("other.txt".into());
+    forget_own(&mut c, &it);
+    assert_eq!(rejected(&items, 0, &c).unwrap(), None);
+    assert_eq!(c.existing, ["other.txt"], "other work keeps its names");
+}

@@ -15,3 +15,7 @@ interruption, the reviewer sees document revision 1, the author closes revision 
 of the desk record after revising the draft, and the manager consumes exactly the
 file revision that was sent. A retry of the send is skipped and does not create a
 second delivery.
+
+The Day 3 plan is fixed, so this experiment does not exercise the nightly planner. How the planner
+resumes a suspended request is covered by the tests in `crates/ludius/src/requests/resume/tests.rs`.
+Neither replaces a live multi-day run.

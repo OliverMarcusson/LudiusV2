@@ -229,6 +229,10 @@ fn suspended_open_commitment_replans_later_with_same_identity_and_parameters() {
     };
     crate::planner::dump(&w.plan_path("aberg", "2026-10-29"), &crate::planner::DayPlan { persona: "aberg".into(), date: "2026-10-29".into(), items: vec![prior.clone()] }, true).unwrap();
 
+    let log = w.day_log("aberg", "2026-10-29");
+    std::fs::create_dir_all(log.parent().unwrap()).unwrap();
+    std::fs::write(log, "{\"event\":\"day_start\"}\n{\"event\":\"day_end\"}\n").unwrap();
+
     let at = sent_day.and_hms_opt(0, 0, 0).unwrap().and_utc().timestamp_millis();
     let mail = |msgid: &str, subject: &str| Message {
         sender: addr("mvellinga"), delivery_ms: at, body: BODY.into(), cls: "IPM.Note".into(),

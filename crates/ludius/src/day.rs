@@ -248,11 +248,11 @@ impl<'r> DayRunner<'r> {
         if t.irreversible() && started_slots(&self.log.path)?.contains(&(item.at.clone(), item.template.clone())) {
             self.log.write(json!({"event": "item_skipped", "host_ms": now_ms(), "logical": Self::logical(day, &item.at), "template": item.template, "reason": "already attempted, effects never repeated"}))?;
             self.ended(day, item, "skipped")?;
-            if !item.request.is_empty() && self.memory.is_some() {
-                let outcome = self.reconcile_started(day, item, &t);
-                if let Err(e) = self.track(day, item, Some(&outcome)) {
-                    self.log.write(json!({"event": "memory_error", "host_ms": now_ms(), "request": item.request, "error": e.to_string()}))?;
-                }
+            if !item.request.is_empty()
+                && let Some(outcome) = self.reconcile_started(item, &t)
+                && let Err(e) = self.track(day, item, Some(&outcome))
+            {
+                self.log.write(json!({"event": "memory_error", "host_ms": now_ms(), "request": item.request, "error": e.to_string()}))?;
             }
             return Ok(());
         }
@@ -314,11 +314,8 @@ impl<'r> DayRunner<'r> {
                 let Some(proof) = o.request_evidence.as_deref().filter(|s| !s.is_empty()) else { return Ok(()) };
                 Event::Fulfilled { request, at, evidence: format!("{}: {proof}", item.template) }
             }
-            // A failed request check is temporary: keep the commitment open and resumable.
-            Some(o) if o.status == "failed" => Event::Suspended { request, at, until: None, reason: describe(o) },
-            // An unreadable outcome is neither success nor failure: suspend without closing or claiming an outcome.
-            Some(o) if o.status == "unknown" => Event::Suspended { request, at, until: None, reason: describe(o) },
-            // Runner "abandoned" covers recoverable UI, budget, session and escalation failures too.
+            // Failed, unknown and abandoned (UI, budget, session, escalation) all leave the commitment open. Planning
+            // checks external state before another attempt (requests/resume.rs).
             // Only explicit planning rejection or user closure records Event::Abandoned directly.
             Some(o) => Event::Suspended { request, at, until: None, reason: describe(o) },
         };
@@ -327,34 +324,17 @@ impl<'r> DayRunner<'r> {
 
     /// A restart found an irreversible item already started. Never repeat it; prove the external effect
     /// when possible, otherwise suspend without claiming an outcome.
-    fn reconcile_started(&self, _day: NaiveDate, item: &PlanItem, t: &Template) -> Outcome {
-        let why = "already attempted, effects never repeated";
-        let user = self.memory.as_ref().map(|(_, u)| u.as_str()).unwrap_or_default();
-        let since = crate::planner::day_records(&self.log.path).ok().and_then(|records| {
-            records.iter().find(|r| {
-                r.get("event").and_then(|v| v.as_str()) == Some("item_start")
-                    && r.get("at").and_then(|v| v.as_str()) == Some(item.at.as_str())
-                    && r.get("template").and_then(|v| v.as_str()) == Some(item.template.as_str())
-            }).and_then(|r| r.get("host_ms")).and_then(|v| v.as_i64())
-        }).unwrap_or(0);
-        let mut task = match Task::new(t.clone(), item.instance(), &mut rand::rngs::StdRng::seed_from_u64(0)) {
-            Ok(task) => task,
-            Err(e) => return Outcome { status: "unknown".into(), steps: 0, reason: format!("{why}; external check unavailable: {e:#}"), subgoals_done: vec![], request_evidence: None },
+    fn reconcile_started(&self, item: &PlanItem, t: &Template) -> Option<Outcome> {
+        let (root, user) = self.memory.as_ref()?;
+        let (proof, why) = crate::requests::proven(&self.log.path, root, user, "", item, t, &crate::guestfile::read);
+        let reason = format!("already attempted, effects never repeated; {why}");
+        let status = match proof {
+            Some(true) => "done",
+            Some(false) => "failed",
+            None => "unknown",
         };
-        task.owner = user.to_string();
-        let proof = if since > 0 { crate::tasks::effect_after(&mut task, since) } else { None };
-        match proof {
-            Some(true) => {
-                let (ok, check) = crate::requests::fulfilled(&task, &crate::requests::root());
-                if ok {
-                    Outcome { status: "done".into(), steps: 0, reason: format!("{why}; external state: {check}"), subgoals_done: vec![], request_evidence: Some(format!("{why}; external state: {check}")) }
-                } else {
-                    Outcome { status: "failed".into(), steps: 0, reason: format!("{why}; request check failed: {check}"), subgoals_done: vec![], request_evidence: None }
-                }
-            }
-            Some(false) => Outcome { status: "failed".into(), steps: 0, reason: format!("{why}; external check found no effect"), subgoals_done: vec![], request_evidence: None },
-            None => Outcome { status: "unknown".into(), steps: 0, reason: format!("{why}; external outcome unreadable"), subgoals_done: vec![], request_evidence: None },
-        }
+        let request_evidence = (proof == Some(true)).then(|| reason.clone());
+        Some(Outcome { status: status.into(), steps: 0, reason, subgoals_done: vec![], request_evidence })
     }
 
     fn reaction(&mut self, desk: &mut dyn Desk, day: NaiveDate, item: &PlanItem) -> Result<String> {

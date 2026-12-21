@@ -8,7 +8,8 @@ use chrono::{Duration, NaiveDate};
 use serde_json::{Value, json};
 
 use super::plan::{DECISION_MIN, DERIVED, Item, MAPPED_MAX, READ_LEAD, SHOWN, addr, hhmm, iso, minutes, requestable};
-use super::{days, find, mismatch, remember, seen};
+use super::resume::{Next, proven, resume};
+use super::{WRITTEN, days, find, mismatch, remember, seen};
 use crate::decisions::{Decision, Options};
 use crate::mail::{self, Message};
 use crate::planner::{Person, PlanItem, World, load_plan};
@@ -57,7 +58,7 @@ fn explicit_request_timing() {
 use crate::reply::{RECENT_DAYS, py_repr};
 use crate::tasks::{Persona, Template};
 
-fn plans_for(world: &World, user: &str) -> Vec<std::path::PathBuf> {
+pub(super) fn plans_for(world: &World, user: &str) -> Vec<std::path::PathBuf> {
     let suffix = format!("-{user}.yaml");
     let mut plans: Vec<_> = std::fs::read_dir(world.root.join("plans")).map(|rd| rd.filter_map(|e| e.ok().map(|e| e.path())).collect()).unwrap_or_default();
     plans.retain(|p: &std::path::PathBuf| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.ends_with(&suffix)));
@@ -66,7 +67,7 @@ fn plans_for(world: &World, user: &str) -> Vec<std::path::PathBuf> {
 }
 
 /// The main item a prior day planned for request `msgid` (not its file delivery companion).
-fn prior_item(world: &World, user: &str, msgid: &str, templates: &BTreeMap<String, Template>) -> Result<Option<PlanItem>> {
+pub(super) fn prior_item(world: &World, user: &str, msgid: &str, templates: &BTreeMap<String, Template>) -> Result<Option<PlanItem>> {
     let ask = find(msgid, &world.root)?;
     for p in plans_for(world, user).into_iter().rev() {
         let Ok(plan) = load_plan(&p, true) else { continue };
@@ -84,7 +85,7 @@ fn prior_item(world: &World, user: &str, msgid: &str, templates: &BTreeMap<Strin
 
 /// The boss's sent requests in `user`'s Inbox not yet mapped or answered, in attention order, at most MAPPED_MAX.
 pub fn pending(world: &World, user: &str, boss: &Person, inbox: Option<&[Message]>, policy: &Policy, date: NaiveDate) -> Result<Vec<Message>> {
-    let seen_keys: BTreeSet<String> = seen(&world.root, user)?.into_keys().collect();
+    let answered = seen(&world.root, user)?;
     let mut planned: BTreeSet<String> = BTreeSet::new();
     for p in plans_for(world, user) {
         // an unreadable plan is skipped, as Python: its requests are mapped again, and planned() rejects repeats
@@ -105,9 +106,11 @@ pub fn pending(world: &World, user: &str, boss: &Person, inbox: Option<&[Message
         let Some((task, sent_day)) = sent.get(&m.msgid) else { continue };
         let sent_day: NaiveDate = sent_day.parse()?;
         let status = prior.get(&m.msgid).map(|c| c.status);
+        // A written file still has to reach the manager: only then is the request answered.
+        let answered = answered.get(&m.msgid).is_some_and(|why| status != Some(Status::Suspended) || why != WRITTEN);
         // A still-open suspended commitment does not expire with the ordinary mail window.
         let fresh = sent_day <= date && (status == Some(Status::Suspended) || sent_day >= since);
-        if m.sender != from || m.cls != "IPM.Note" || m.subject.trim().is_empty() || seen_keys.contains(&m.msgid)
+        if m.sender != from || m.cls != "IPM.Note" || m.subject.trim().is_empty() || answered
             || !fresh || policy.mail_reserved(&m.sender, &m.subject, &m.body) {
             continue;
         }
@@ -143,9 +146,25 @@ pub fn candidates(llm: &mut dyn FnMut(&str) -> Result<Item>, decide: &mut dyn Fn
     let (mut items, mut notes) = (vec![], vec![]);
     for m in mails {
         // Resuming an open commitment keeps its earlier mapped identity and parameters.
-        if let Some(it) = prior_item(world, &persona.user, &m.msgid, templates)? {
-            items.push(it);
-            continue;
+        let read = |user: &str, rel: &str| crate::guestfile::read_on(&crate::rangerun::vm_of(user), user, rel);
+        let prove = |log: &Path, it: &PlanItem, t: &Template| proven(log, &world.root, &persona.user, &persona.tz, it, t, &read);
+        match resume(world, &persona.user, &m.msgid, date, boss, mails, templates, &prove)? {
+            None => {}
+            Some(Next::Plan(it)) => {
+                items.push(*it);
+                continue;
+            }
+            Some(Next::Done(why)) => {
+                persona::record(&world.root, &persona.user, Event::Fulfilled {
+                    request: m.msgid.clone(), at: format!("{date}T00:00"), evidence: why.replace(['\r', '\n'], " "),
+                })?;
+                notes.push(format!("request {}: already done, {why}", py_repr(&m.subject)));
+                continue;
+            }
+            Some(Next::Wait(why)) => {
+                notes.push(format!("request {}: stays suspended, {why}", py_repr(&m.subject)));
+                continue;
+            }
         }
         let shown: String = mail::above_quote(&m.body).trim().chars().take(SHOWN).collect();
         let state = json!({"goal": "Your manager sent you this mail. Which one task does it ask you to do?", "you": format!("{}, {}", persona.name, persona.role), "mail": {"from": boss.name, "subject": m.subject, "body": shown}});

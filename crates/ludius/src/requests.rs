@@ -11,8 +11,10 @@ use crate::{guestfile, mail};
 
 mod map;
 mod plan;
+mod resume;
 pub use map::*;
 pub use plan::*;
+pub(crate) use resume::proven;
 
 pub const WRITTEN: &str = "written and checked";
 

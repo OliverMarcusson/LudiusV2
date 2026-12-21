@@ -253,6 +253,28 @@ pub fn started_slots(log: &Path) -> Result<BTreeSet<(String, String)>> {
     slots(log, |r| r.get("event").and_then(Value::as_str) == Some("item_start"))
 }
 
+/// When the task of a day-log slot began.
+#[derive(Debug, PartialEq)]
+pub enum Attempt {
+    /// It never did: nothing was typed or sent.
+    None,
+    /// It did, but the log has no guest time for it.
+    Unknown,
+    /// Guest clock, as the outcome checks use it.
+    At(i64),
+}
+
+pub fn attempt(log: &Path, at: &str, template: &str) -> Result<Attempt> {
+    if !log.exists() {
+        return Ok(Attempt::None);
+    }
+    let records = day_records(log)?;
+    let is = |r: &serde_json::Map<String, Value>, k: &str, v: &str| r.get(k).and_then(Value::as_str) == Some(v);
+    let began = records.iter().skip_while(|r| !(is(r, "event", "item_start") && is(r, "at", at) && is(r, "template", template)))
+        .find(|r| is(r, "event", "task_start") && is(r, "task", template));
+    Ok(began.map_or(Attempt::None, |r| r.get("started_ms").and_then(Value::as_i64).filter(|ms| *ms > 0).map_or(Attempt::Unknown, Attempt::At)))
+}
+
 /// The persona's own files (casefolded profile path -> last day touched) from done items before `before`.
 pub fn owned_files(root: &Path, user: &str, before: &str) -> Result<BTreeMap<String, String>> {
     let (templates, world) = (templates()?, World::new(root));

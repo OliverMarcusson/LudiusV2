@@ -419,7 +419,7 @@ impl<'a> Runner<'a> {
         let guest = self.observe(5000)?.guest_time_ms;
         task.started_ms = if guest != 0 { guest } else { now_ms() };
         let t = task.template.task.clone();
-        self.log.write(json!({"event": "task_start", "host_ms": now_ms(), "persona": self.persona.user, "vm": self.agent.vm(), "task": t, "variant": task.variant, "subgoals": task.subgoal_names}))?;
+        self.log.write(json!({"event": "task_start", "host_ms": now_ms(), "persona": self.persona.user, "vm": self.agent.vm(), "task": t, "variant": task.variant, "subgoals": task.subgoal_names, "started_ms": task.started_ms}))?;
         let narrative = self.composer.as_ref().map(|c| c.narrative.clone()).unwrap_or_else(narrative);
         let mut why: Option<String> = None;
         let prepared = match task.template.cap() {

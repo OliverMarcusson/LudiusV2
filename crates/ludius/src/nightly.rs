@@ -111,6 +111,14 @@ fn rejected(items: &[PlanItem], i: usize, c: &Context) -> Result<Option<String>>
     Ok(planner::validate(items, c)?.into_iter().find(|(k, _)| *k == i).map(|(_, why)| why))
 }
 
+/// A resumed item is an earlier plan's again: its text passed the near-duplicate check then, and its own file names
+/// are not taken by other work.
+fn forget_own(c: &mut Context, it: &PlanItem) {
+    c.history.clear();
+    let names: Vec<String> = planner::targets(it, &c.templates).into_iter().map(|(_, v)| v).collect();
+    c.existing.retain(|x| !names.contains(x));
+}
+
 fn verified_owned(world: &World, user: &str, day: &str, policy: &Policy) -> Result<BTreeMap<String, String>> {
     let mut owned = owned_files(&world.root, user, day)?;
     // The observer checks every parent before reporting a missing leaf. A stale
@@ -302,7 +310,9 @@ pub fn generate_day(llm: &LlmClient, world: &World, persona: &Persona, src: &Sou
         shares: if full { member(&n.shares, user) } else { vec![] },
         invites: if full { invites.clone() } else { BTreeSet::new() },
     };
+    let journal = crate::persona::load(&world.root, user)?;
     for mut it in mapped {
+        let resumed = journal.get(&it.request).is_some_and(|c| c.status == crate::persona::Status::Suspended);
         let dups = requests::duplicates(&plan.items, &it, &world.root)?;
         let rest: Vec<PlanItem> = plan.items.iter().filter(|x| !dups.contains(x)).cloned().collect();
         while rest.iter().any(|x| x.at == it.at) {
@@ -311,11 +321,20 @@ pub fn generate_day(llm: &LlmClient, world: &World, persona: &Persona, src: &Sou
         }
         planner::fill_recipient_names(std::slice::from_mut(&mut it), &people);
         let all = [rest.clone(), vec![it.clone()]].concat();
-        let why = match rejected(&all, rest.len(), &ctx(colleagues.clone(), world.history(user)?, true))? {
+        let mut c = ctx(colleagues.clone(), world.history(user)?, true);
+        if resumed {
+            forget_own(&mut c, &it);
+        }
+        let why = match rejected(&all, rest.len(), &c)? {
             Some(w) => Some(w),
             None => requests::planned(&it, &src.templates, &world.root),
         };
         if let Some(why) = why {
+            if resumed {
+                // It was accepted before, so today's obstacle is temporary: try again another night.
+                rejects.push(format!("request {} at {}: stays suspended, {why}", it.template, it.at));
+                continue;
+            }
             crate::persona::record(&world.root, user, crate::persona::Event::Abandoned {
                 request: it.request.clone(), at: format!("{date}T00:00"), reason: format!("rejected: {why}").replace(['\r', '\n'], " "),
             })?;

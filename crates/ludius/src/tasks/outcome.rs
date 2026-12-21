@@ -235,53 +235,66 @@ pub(crate) fn sent_check(done: Option<&Done>) -> Option<(String, String, String,
     d.response.as_ref().map(|r| (r.mailbox.clone(), "inbox".into(), r.subject.clone(), "sent"))
 }
 
-/// After a restart, prove an irreversible task's effect from external state alone: every commit
-/// check must read the effect after `since_ms` against an empty baseline. Unreadable or
-/// baseline-dependent checks are unknown (`None`), never success.
-pub(crate) fn effect_after(task: &mut Task, since_ms: i64) -> Option<bool> {
+/// Prove an irreversible task's effect after the fact, from external state alone and without its baselines.
+/// Some(false) needs positive evidence that nothing was sent; anything unreadable or unclear is unknown.
+pub(crate) fn effect_after(task: &mut Task, since_ms: i64, read: &dyn Fn(&str, &str) -> Option<guestfile::GuestFile>) -> Option<bool> {
     if since_ms <= 0 {
         return None;
     }
     task.started_ms = since_ms;
     task.mail_before = Some(mail::Seen::new());
-    let (mut any, mut unknown, mut failed) = (false, false, false);
-    macro_rules! check {
-        ($e:expr) => {{
-            any = true;
-            match $e {
-                Ok(Some(true)) => {}
-                Ok(Some(false)) => failed = true,
-                _ => unknown = true,
-            }
-        }};
+    let dones: Vec<Done> = task.template.dones().cloned().collect();
+    for path in dones.iter().filter_map(|d| d.mail.as_ref().and_then(|c| c.attachment.as_ref()).or(d.chat_file.as_ref().map(|c| &c.path))) {
+        let rel = task.fmt(path).ok()?;
+        if let Some(f) = read(&task.owner, &rel).filter(|f| f.exists) {
+            task.sources_before.insert(rel, f.data);
+        }
     }
-    for d in task.template.subgoals.values().filter_map(|s| s.done.as_ref()) {
+    let mut verdicts = vec![];
+    for d in &dones {
+        let sent = |ok: Result<Option<bool>>| if matches!(ok, Ok(Some(true))) { Some(true) } else { unsent(d, task) };
         if let Some(c) = &d.mail {
-            check!(mail_ok(c, task));
+            verdicts.push(sent(mail_ok(c, task)));
         }
         if let Some(c) = &d.invite {
-            check!(invite_ok(c, task));
+            verdicts.push(sent(invite_ok(c, task)));
         }
         if let Some(c) = &d.response {
-            check!(response_ok(c, task));
+            verdicts.push(sent(response_ok(c, task)));
         }
         if let Some(c) = &d.chat_file {
-            check!(chat_file_ok(c, task));
+            // The file may have changed since: a mismatch does not prove it was not shared.
+            verdicts.push(chat_file_ok(c, task).ok().flatten().filter(|ok| *ok));
         }
         if let Some(c) = &d.chat_post {
-            check!(chat_post_ok(c, task));
+            verdicts.push(chat_post_ok(c, task).ok().flatten());
         }
         if d.desk {
-            check!(super::desk::verify(task));
+            verdicts.push(super::desk::verify(task).ok().flatten());
         }
     }
-    if !any || unknown {
-        None
-    } else if failed {
-        Some(false)
-    } else {
-        Some(true)
+    if verdicts.is_empty() || verdicts.contains(&None) { None } else { Some(!verdicts.contains(&Some(false))) }
+}
+
+/// Some(false) when neither the sender's folder nor any recipient's holds a mail like this one since the task began.
+/// A similar mail that failed the full check (other text, changed attachment) is unknown.
+fn unsent(d: &Done, task: &Task) -> Option<bool> {
+    let (_, folder, subject, own) = sent_check(Some(d))?;
+    let subject = match &d.mail {
+        Some(c) => mail_subject(c, task),
+        None => task.fmt(&subject),
+    }.ok()?;
+    let recent = |m: &mail::Message| m.submit_ms.max(m.created_ms) >= task.started_ms;
+    if task.owner.is_empty() || mail::matching(&task.owner, own, &subject, false)?.iter().any(recent) {
+        return None;
     }
+    let me = format!("{}@{}", task.owner, mail::domain());
+    for address in sent_recipients(Some(d), task).ok()? {
+        if mail::matching(&split_addr(address.trim()).0, &folder, &subject, false)?.iter().any(|m| m.sender == me && recent(m)) {
+            return None;
+        }
+    }
+    Some(false)
 }
 
 /// Every address a subgoal's sent check mails (To, more To, Cc; or the invitee or organizer).
