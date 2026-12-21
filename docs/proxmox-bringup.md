@@ -1,9 +1,7 @@
-# Proxmox bring-up checklist (day 1 of the rental)
+# Proxmox bring-up checklist
 
 What can only be verified on the box. Everything else (QMP command shapes, Proxmox API calls, key maps, guest
 channel framing, the observer's file read) is covered offline by `cargo test -p ludius-host-agent`. Tick each item with the evidence (command output) next to it.
-
-Running a multi-day warp on the live range (sync, snapshot, launch, watch, roll back): [range-operations.md](range-operations.md).
 
 ## 1. Host
 
@@ -16,9 +14,9 @@ Running a multi-day warp on the live range (sync, snapshot, launch, watch, roll 
       clone sources); clones are created into it. Check: `ludius vm state` on a VM outside the pool is refused
       (PERMISSION_DENIED) and nothing in `/var/log/pve/tasks` names it.
 - [ ] `ss -ltnp` shows only the gRPC and monitor ports; `/run/ludius-agent` is created 0700 (screendump scratch).
-- [ ] Monitor at `https://monitor.ludius.se`: Tailscale on the box, `tailscale serve` to 127.0.0.1:7452 (or `:7453` behind the local Host-fixing Caddy), homelab Caddy
+- [ ] Monitor at its public address: Tailscale on the box, `tailscale serve` to 127.0.0.1:7452 (or `:7453` behind the local Host-fixing Caddy), homelab Caddy
       with Claustra login. Follow `infra/console/README.md` (bring-up, homelab steps, verification, teardown). Console
-      environment: `CONSOLE_ALLOWED_ORIGINS=https://monitor.ludius.se` and `CONSOLE_ROOT`. Check: `infra/console/check.sh`
+      environment: `CONSOLE_ALLOWED_ORIGINS=<that address>` and `CONSOLE_ROOT`. Check: `infra/console/check.sh`
       passes, and the monitor streams after the Claustra login.
 
 ## 2. VM config (template)
@@ -87,5 +85,5 @@ Running a multi-day warp on the live range (sync, snapshot, launch, watch, roll 
 
 ## Proxmox notes
 
-- Single-day `ludius day --clock time-jump` is rejected (`--clock: realtime or compressed`). Multi-day simulated clock jumps run through `ludius range warp` (with `ludius-clock-sweep.timer` keeping guest clocks aligned); see [range-operations.md](range-operations.md).
+- Single-day `ludius day --clock time-jump` is rejected (`--clock: realtime or compressed`). Multi-day simulated clock jumps run through `ludius range warp` (with `ludius-clock-sweep.timer` keeping guest clocks aligned).
 - Guest files never fall back to PowerShell Direct on Proxmox: an old observer (`UNIMPLEMENTED`) reads as unknown.

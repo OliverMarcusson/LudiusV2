@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Pre-flight + snapshot (docs/range-operations.md §2-3) and rollback + cleanup (§6), run on the box from anywhere:
+# Pre-flight + snapshot and rollback + cleanup, run on the Proxmox host from anywhere:
 #   infra/box/range-ops.sh preflight | rollback
 # Every step appends {at, event, step, status, detail} to runs/ops.jsonl; the console's Status page shows the last run.
 # runs/ops.jsonl sits outside what pre-flight moves aside, so the log survives its own clearing step.

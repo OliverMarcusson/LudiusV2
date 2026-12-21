@@ -1,6 +1,6 @@
 # infra
 
-- `hyperv/`: archived local Hyper-V test range scripts (`new-vm.ps1`, `provision*.ps1`, `new-srv.ps1`, `set-clock.ps1`); kept for reference, dropped in favor of Proxmox.
+- `hyperv/`: the Hyper-V range in use is [`hyperv/local/`](hyperv/local/README.md). The older scripts beside it (`new-vm.ps1`, `provision*.ps1`, `new-srv.ps1`, `set-clock.ps1`) are kept for reference.
 - `packer/`: the golden Windows 10 image. On Proxmox in two stages: `base` (`proxmox-iso`: install and updates, `ansible/base.yml`) makes the template `ludius-win10-base` (8999); `golden` (`proxmox-clone` of the base: `ansible/golden.yml` and sysprep) makes `ludius-win10-golden` (9000). Hyper-V (`hyperv-iso`) runs both playbooks in one stage.
 - `ansible/`: the roles (spec section 7) and the playbooks: `proxmox-host.yml` (bare Debian 13 to Proxmox VE 9), `base.yml` and `golden.yml` (applied by Packer, stage 1 and 2), `range-up.yml` (srv01 and the persona clones).
 - `compose/`: Temporal and Postgres.

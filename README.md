@@ -22,7 +22,7 @@ Built on Proxmox. An LLM planner (via OpenRouter, default `deepseek/deepseek-v4.
 
 ## Setup
 
-The range runs on a Proxmox box: [docs/proxmox-bringup.md](docs/proxmox-bringup.md), [docs/range-operations.md](docs/range-operations.md), and [infra/README.md](infra/README.md). Add `OPENROUTER_API_KEY=...` (or `OPENROUTER_KEY_FILE`) to `.env`. For a Windows host with one server and three desktops, see the [local Hyper-V lab](infra/hyperv/local/README.md).
+The range runs on the [local Hyper-V lab](infra/hyperv/local/README.md): a Windows host with one server and three desktops. To build one on Proxmox instead, see [infra/README.md](infra/README.md) and [docs/proxmox-bringup.md](docs/proxmox-bringup.md). Add `OPENROUTER_API_KEY=...` (or `OPENROUTER_KEY_FILE`) to `.env`.
 
 ## Run
 
