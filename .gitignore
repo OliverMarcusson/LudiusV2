@@ -16,3 +16,6 @@ infra/ansible/collections/
 infra/ansible/build/
 infra/ansible/group_vars/all/vault.yml
 target/
+
+# local hook tooling databases
+.dsh/
