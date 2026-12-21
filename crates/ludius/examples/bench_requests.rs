@@ -1,0 +1,48 @@
+//! Replays a world's recorded manager requests through the persona's mapping, with the live Decider and planner LLM.
+//! Usage: `bench_requests WORLD_COPY` (a scratch copy of a runs directory: mapping writes to its journals).
+//! Needs OPENROUTER_API_KEY and the range's LUDIUS_DATA, LUDIUS_PERSONAS, LUDIUS_MAIL_* and add-on variables.
+use anyhow::{Context, Result, ensure};
+use ludius::decisions::DecisionsClient;
+use ludius::llm::LlmClient;
+use ludius::mail::Message;
+use ludius::planner::{World, fill_recipient_names, role_templates, templates};
+use ludius::requests::{self, Item, MAP_SYSTEM};
+
+fn main() -> Result<()> {
+    let root = std::path::PathBuf::from(std::env::args().nth(1).context("usage: bench_requests WORLD_COPY")?);
+    ensure!(!root.join("plans").exists(), "{}: use a scratch copy without plans/", root.display());
+    let key = std::env::var("OPENROUTER_API_KEY")?;
+    let model = std::env::var("LUDIUS_PLANNER_MODEL").ok();
+    let (llm, decider) = (LlmClient::new(&key, model.as_deref())?, DecisionsClient::new(&key, None, None)?);
+    let world = World::new(&root);
+    let n = world.narrative()?;
+    let (people, all) = (n.people_names(), templates()?);
+    let personas = ludius::nightly::worker::personas()?;
+    let (mut ok, mut total) = (0, 0);
+    for day in requests::days(&root)? {
+        for r in day.requests.iter().filter(|r| r.status.as_deref() == Some("sent")) {
+            let Some(persona) = personas.iter().find(|p| p.user == r.to) else { continue };
+            let boss = requests::manager_of(&n, &r.to).map_err(anyhow::Error::msg)?;
+            let role = role_templates(&all, persona);
+            let mail = Message { sender: format!("{}@{}", r.manager, ludius::mail::domain()), subject: r.subject.clone(), body: r.body.clone(), msgid: r.msgid.clone(), cls: "IPM.Note".into(), ..Default::default() };
+            let (mut items, notes) = requests::candidates(&mut |u| llm.json::<Item>(MAP_SYSTEM, u, 0.7, 1), &mut |s, o| decider.decide(s, o, false, None), &world, persona, &boss, &[mail], &role, day.date.parse()?, &people)?;
+            total += 1;
+            let raw = items.first().and_then(|i| i.params.get("to").cloned()).unwrap_or_default();
+            fill_recipient_names(&mut items, &people);
+            let verdict = match items.first() {
+                None => notes.join("; "),
+                Some(it) => match requests::planned(it, &all, &root) {
+                    Some(why) => why,
+                    None if it.params.get("to_name").is_some_and(String::is_empty) => "unknown recipient".into(),
+                    None => {
+                        ok += 1;
+                        "ok".into()
+                    }
+                },
+            };
+            println!("{} {} asked {} -> {} to={raw:?}: {verdict}", day.date, r.to, r.task, items.first().map_or("-", |i| i.template.as_str()));
+        }
+    }
+    println!("{ok}/{total} mapped");
+    Ok(())
+}

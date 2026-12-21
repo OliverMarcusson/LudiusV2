@@ -178,9 +178,13 @@ pub fn role_templates(templates: &BTreeMap<String, Template>, persona: &Persona)
         .collect()
 }
 
+/// Sets `to_name` from the company story. A `to` copied from a list as "Name <address>" becomes the address.
 pub fn fill_recipient_names(items: &mut [PlanItem], people: &BTreeMap<String, String>) {
     for it in items {
-        if let Some(to) = it.params.get("to") {
+        if let Some(to) = it.params.get_mut("to") {
+            if let Some((_, address)) = to.trim().strip_suffix('>').and_then(|t| t.rsplit_once('<')) {
+                *to = address.trim().to_string();
+            }
             let user = to.trim().to_lowercase().split('@').next().unwrap_or("").to_string();
             it.content.shift_remove("to_name");
             it.params.insert("to_name".into(), people.get(&user).cloned().unwrap_or_default());

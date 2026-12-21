@@ -18,7 +18,8 @@ use crate::tasks::{Persona, Template, file_reserved};
 pub const REQUESTABLE: [&str; 4] = ["file.write", "mail.send", "mail.reply", "calendar.invite"];
 pub const WEEKLY: i64 = 3;
 pub const MAPPED_MAX: usize = 2;
-pub const DECISION_MIN: f64 = 0.6;
+/// More likely than all other tasks together. A wrong pick is caught by `planned`, which checks the sent request.
+pub const DECISION_MIN: f64 = 0.5;
 pub const READ_LEAD: i64 = 5;
 pub(super) const SHOWN: usize = 2000;
 pub(super) const DERIVED: [&str; 1] = ["to_name"];
@@ -39,10 +40,24 @@ pub struct Ask {
     pub task: String,
     pub subject: String,
     pub body: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "phrases")]
     pub include: Vec<String>,
     #[serde(default)]
     pub colleague: String,
+}
+
+/// A list, or the same phrases in one comma-separated string: one such slip used to void every report's request.
+fn phrases<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Vec<String>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Phrases {
+        List(Vec<String>),
+        Text(String),
+    }
+    Ok(match Phrases::deserialize(d)? {
+        Phrases::List(v) => v,
+        Phrases::Text(s) => s.split(',').map(str::trim).filter(|x| !x.is_empty()).map(String::from).collect(),
+    })
 }
 
 #[derive(Debug, Deserialize)]
@@ -97,8 +112,11 @@ pub fn manager_of(n: &Narrative, user: &str) -> std::result::Result<Person, Stri
     }
 }
 
+/// Tasks a request mail can ask for. It names a recipient and what to cover, so a send that also needs one of the
+/// persona's own files or a Cc cannot be filled from it.
 pub fn requestable(templates: &BTreeMap<String, Template>) -> BTreeMap<String, Template> {
-    templates.iter().filter(|(_, t)| REQUESTABLE.contains(&t.cap())).map(|(k, t)| (k.clone(), t.clone())).collect()
+    let plain = |t: &Template| t.cap() != "mail.send" || t.params.iter().all(|p| ["to", "to_name", "subject", "body"].contains(&p.as_str()));
+    templates.iter().filter(|(_, t)| REQUESTABLE.contains(&t.cap()) && plain(t)).map(|(k, t)| (k.clone(), t.clone())).collect()
 }
 
 fn full(rx: &str, s: &str) -> bool {

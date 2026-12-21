@@ -12,7 +12,7 @@ use super::resume::{Next, proven, resume};
 use super::{WRITTEN, days, find, mismatch, remember, seen};
 use crate::decisions::{Decision, Options};
 use crate::mail::{self, Message};
-use crate::planner::{Person, PlanItem, World, load_plan};
+use crate::planner::{Person, PlanItem, World, fill_recipient_names, load_plan};
 use crate::policy::Policy;
 use crate::persona::{self, Event, Priority, Status};
 
@@ -142,7 +142,7 @@ pub fn pending(world: &World, user: &str, boss: &Person, inbox: Option<&[Message
 #[allow(clippy::too_many_arguments)]
 pub fn candidates(llm: &mut dyn FnMut(&str) -> Result<Item>, decide: &mut dyn FnMut(&Value, &Options) -> Result<Decision>, world: &World, persona: &Persona, boss: &Person, mails: &[Message], templates: &BTreeMap<String, Template>, date: NaiveDate, people: &BTreeMap<String, String>) -> Result<(Vec<PlanItem>, Vec<String>)> {
     let kinds = requestable(templates);
-    let book: Vec<String> = people.iter().filter(|(u, _)| **u != persona.user).map(|(u, name)| format!("{name} <{}>", addr(u))).collect();
+    let book: Vec<String> = people.iter().filter(|(u, _)| **u != persona.user).map(|(u, name)| format!("{} ({name})", addr(u))).collect();
     let (mut items, mut notes) = (vec![], vec![]);
     for m in mails {
         // Resuming an open commitment keeps its earlier mapped identity and parameters.
@@ -188,6 +188,16 @@ pub fn candidates(llm: &mut dyn FnMut(&str) -> Result<Item>, decide: &mut dyn Fn
             notes.push(format!("request {}: Decisions maps it to {} ({p:.2}), not planned", py_repr(&m.subject), d.choice));
             continue;
         };
+        // The mail reads as another task than the manager meant. No draft of it can pass, tonight or later.
+        if let Some(ask) = find(&m.msgid, &world.root)?.filter(|a| a.task != t.task) {
+            let why = format!("asked for {}, reads as {}", ask.task, t.task);
+            persona::record(&world.root, &persona.user, Event::Abandoned {
+                request: m.msgid.clone(), at: format!("{date}T00:00"), reason: why.clone(),
+            })?;
+            remember(&world.root, &persona.user, &m.msgid, &why)?;
+            notes.push(format!("request {}: {why}, not planned", py_repr(&m.subject)));
+            continue;
+        }
         let params: Vec<&str> = t.params.iter().map(String::as_str).filter(|x| !DERIVED.contains(x)).collect();
         let reply = if t.cap() == "mail.reply" { format!(" For this reply: to is {} and subject is exactly {}.", m.sender, py_repr(&m.subject)) } else { String::new() };
         let user = format!(
@@ -214,11 +224,18 @@ pub fn candidates(llm: &mut dyn FnMut(&str) -> Result<Item>, decide: &mut dyn Fn
             book.join(", "),
             params.join(", "),
         );
-        let item = llm(&user).and_then(|x| {
+        let mut fill = |prompt: &str| -> Result<PlanItem> {
+            let x = llm(prompt)?;
             let mut it = PlanItem { template: t.task.clone(), at: x.at, params: x.params, context: x.context, request: m.msgid.clone(), ..Default::default() };
             it.normalize()?;
+            fill_recipient_names(std::slice::from_mut(&mut it), people);
+            if let Some(why) = planned(&it, templates, &world.root) {
+                anyhow::bail!(why);
+            }
             Ok(it)
-        });
+        };
+        // One correction, as the manager's drafts get. A request that still fails stays open for the next night.
+        let item = fill(&user).or_else(|e| fill(&format!("{user}\n\nYour previous answer was rejected: {e:#}. Return the corrected JSON object.")));
         match item {
             Ok(it) => items.push(it),
             Err(e) => notes.push(format!("request {}: parameters: {e:#}", py_repr(&m.subject))),

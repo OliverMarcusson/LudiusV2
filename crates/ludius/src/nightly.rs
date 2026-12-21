@@ -330,16 +330,9 @@ pub fn generate_day(llm: &LlmClient, world: &World, persona: &Persona, src: &Sou
             None => requests::planned(&it, &src.templates, &world.root),
         };
         if let Some(why) = why {
-            if resumed {
-                // It was accepted before, so today's obstacle is temporary: try again another night.
-                rejects.push(format!("request {} at {}: stays suspended, {why}", it.template, it.at));
-                continue;
-            }
-            crate::persona::record(&world.root, user, crate::persona::Event::Abandoned {
-                request: it.request.clone(), at: format!("{date}T00:00"), reason: format!("rejected: {why}").replace(['\r', '\n'], " "),
-            })?;
-            requests::remember(&world.root, user, &it.request, &format!("rejected: {why}"))?;
-            rejects.push(format!("request {} at {}: {why}", it.template, it.at));
+            // This draft does not fit this day, which says nothing about the request: it stays open and is mapped
+            // again another night, until its mail leaves the recent window (requests/map.rs, pending).
+            rejects.push(format!("request {} at {}: stays open, {why}", it.template, it.at));
             continue;
         }
         plan.items = all;

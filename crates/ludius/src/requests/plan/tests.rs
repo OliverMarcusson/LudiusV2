@@ -273,3 +273,65 @@ fn suspended_open_commitment_replans_later_with_same_identity_and_parameters() {
     persona::record(&w.root, "aberg", Event::Fulfilled { request: "<open@x>".into(), at: "2026-10-30T09:30".into(), evidence: "file checked".into() }).unwrap();
     assert!(pending(&w, "aberg", &boss, Some(&[m_open]), &Policy::default(), next).unwrap().is_empty());
 }
+
+#[test]
+fn a_request_offers_only_tasks_its_mail_can_fill() {
+    let (_w, ts) = setup("requestable");
+    let sends: Vec<String> = requestable(&ts).into_iter().filter(|(_, t)| t.cap() == "mail.send").map(|(k, _)| k).collect();
+    assert_eq!(sends, ["outlook_send_mail"], "no own file, no Cc");
+    assert!(requestable(&ts).contains_key("word_short_document"));
+}
+
+#[test]
+fn include_may_be_one_comma_separated_string() {
+    let mut a = ask();
+    a["include"] = json!("delivery list, service review filing");
+    let a: Ask = serde_json::from_value(a).unwrap();
+    assert_eq!(a.include, ["delivery list", "service review filing"]);
+}
+
+#[test]
+fn a_mapped_mail_gets_its_address_and_name_and_one_correction() {
+    let (w, ts) = setup("map-mail");
+    let n = story();
+    let boss = n.people[0].clone();
+    let r = Request {
+        to: "aberg".into(), task: "outlook_send_mail".into(), subject: "lund totals".into(), body: "Hi Anna, can you send Priya the lund totals today?".into(),
+        file_name: String::new(), include: vec!["totals".into()], colleague: "pnanda".into(), manager: boss.user.clone(), msgid: "<mail@x>".into(), status: Some("sent".into()),
+    };
+    dump(&dir(&w.root).join("2026-10-29-mvellinga.yaml"), &Day { manager: boss.user.clone(), date: iso(thu()), requests: vec![r.clone()], rejects: vec![] }, true).unwrap();
+    let m = Message { sender: addr("mvellinga"), body: r.body.clone(), subject: r.subject.clone(), msgid: r.msgid.clone(), ..Default::default() };
+    let mut decide = |_: &Value, _: &Options| -> Result<Decision> {
+        Ok(Decision { choice: "outlook_send_mail".into(), probabilities: [("outlook_send_mail".to_string(), 0.55)].into(), ..Default::default() })
+    };
+    let mut go = |bodies: [&str; 2]| {
+        let mut prompts: Vec<String> = vec![];
+        let mut llm = |p: &str| -> Result<Item> {
+            let body = bodies[prompts.len()];
+            prompts.push(p.into());
+            Ok(serde_json::from_value(json!({"at": "09:30", "params": {"to": format!("Priya Nanda <{}>", addr("pnanda")), "subject": "lund", "body": body}, "context": "c"}))?)
+        };
+        let got = candidates(&mut llm, &mut decide, &w, &personas()[0], &boss, std::slice::from_ref(&m), &ts, thu(), &n.people_names()).unwrap();
+        (got, prompts)
+    };
+    let ((items, notes), prompts) = go(["the lund figures", "the lund totals"]);
+    assert!(notes.is_empty(), "{notes:?}");
+    assert_eq!((items[0].params["to"].as_str(), items[0].params["to_name"].as_str(), items[0].params["body"].as_str()), (addr("pnanda").as_str(), "Priya Nanda", "the lund totals"));
+    assert!(prompts.len() == 2 && prompts[1].contains("content lacks"), "{prompts:?}");
+    // Two bad drafts plan nothing, but do not close the request.
+    let ((items, notes), _) = go(["the lund figures", "still no figures"]);
+    assert!(items.is_empty() && notes[0].contains("content lacks"), "{notes:?}");
+    assert!(seen(&w.root, "aberg").unwrap().is_empty());
+
+    // A mail that reads as another task can never pass: it closes without a model call.
+    crate::persona::record(&w.root, "aberg", crate::persona::Event::Observed {
+        request: r.msgid.clone(), manager: boss.user.clone(), subject: r.subject.clone(), task: r.task.clone(), at: "2026-10-29T08:00".into(), due: None, priority: Default::default(),
+    }).unwrap();
+    let mut other = |_: &Value, _: &Options| -> Result<Decision> {
+        Ok(Decision { choice: "notepad_write_note".into(), probabilities: [("notepad_write_note".to_string(), 0.9)].into(), ..Default::default() })
+    };
+    let mut never = |_: &str| -> Result<Item> { panic!("no draft can pass") };
+    let (items, notes) = candidates(&mut never, &mut other, &w, &personas()[0], &boss, std::slice::from_ref(&m), &ts, thu(), &n.people_names()).unwrap();
+    assert!(items.is_empty() && notes[0].contains("reads as notepad_write_note"), "{notes:?}");
+    assert!(seen(&w.root, "aberg").unwrap().contains_key("<mail@x>"));
+}
