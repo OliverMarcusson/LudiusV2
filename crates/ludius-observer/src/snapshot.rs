@@ -44,6 +44,34 @@ struct Raw {
     content: Option<R>,
 }
 
+// Keep window eligibility intact. Within each window tier, preserve document
+// order except for editors and the controls repeated after every chat post.
+fn ranked_actions(raws: &[Raw], overlay: bool) -> Vec<usize> {
+    let mut buckets: [Vec<usize>; 7] = Default::default();
+    for (i, raw) in raws.iter().enumerate().filter(|(_, r)| r.actionable) {
+        let e = &raw.e;
+        if e.focused {
+            buckets[0].push(i);
+            continue;
+        }
+        let base = match (overlay, raw.kind) {
+            (true, Kind::Popup | Kind::Owned) | (false, Kind::Foreground | Kind::Owned) => 1,
+            (false, Kind::Shell) => 4,
+            _ => continue,
+        };
+        let rank = if e.role == "edit" && !e.read_only {
+            0
+        } else if e.role == "button" && matches!(e.name.to_ascii_lowercase().as_str(),
+            "add reaction" | "add a reaction" | "reply" | "reply in thread" | "more actions") {
+            2
+        } else {
+            1
+        };
+        buckets[base + rank].push(i);
+    }
+    buckets.into_iter().flatten().collect()
+}
+
 type El = IUIAutomationElement;
 
 // --- cached property reads ----------------------------------------------------------------------
@@ -320,19 +348,10 @@ impl Snapshotter {
         snap.indeterminate_progress = raws.iter().any(|r| r.busy);
         snap.context = raws.iter().filter(|r| !r.context.is_empty()).take(60).map(|r| r.context.clone()).collect();
 
-        let actionable: Vec<usize> = (0..raws.len()).filter(|&k| raws[k].actionable).collect();
-        let mut ordered: Vec<usize> = actionable.iter().copied().filter(|&k| raws[k].e.focused).collect();
         let overlay = snap.windows.iter().any(|w| w.modal || w.kind() == Kind::Popup);
-        let of = |kinds: &[Kind]| actionable.iter().copied().filter(|&k| kinds.contains(&raws[k].kind)).collect::<Vec<_>>();
-        if overlay {
-            ordered.extend(of(&[Kind::Popup, Kind::Owned]));
-        } else {
-            ordered.extend(of(&[Kind::Foreground, Kind::Owned]));
-            ordered.extend(of(&[Kind::Shell]));
-        }
-        let mut seen = HashSet::new();
-        ordered.retain(|k| seen.insert(*k));
-        snap.dropped_elements = actionable.len().saturating_sub(ordered.len().min(CAP)) as u32;
+        let ordered = ranked_actions(&raws, overlay);
+        let actionable = raws.iter().filter(|r| r.actionable).count();
+        snap.dropped_elements = actionable.saturating_sub(ordered.len().min(CAP)) as u32;
         let mut raws: Vec<Option<Raw>> = raws.into_iter().map(Some).collect();
         snap.elements = ordered.into_iter().take(CAP).filter_map(|k| raws[k].take()).map(|r| r.e).collect();
         snap
@@ -1035,6 +1054,21 @@ pub(crate) use tests::compare_win32_vs_uia;
 mod tests {
     use super::*;
     use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx};
+
+    #[test]
+    fn long_chat_keeps_focus_editor_and_ordinary_controls_before_reactions() {
+        let control = |role: &str, name: &str| Raw {
+            e: Element { role: role.into(), name: name.into(), ..Default::default() },
+            kind: Kind::Foreground, actionable: true, context: String::new(), busy: false, content: None,
+        };
+        let mut page: Vec<_> = (0..CAP + 40).map(|_| control("button", "Add reaction")).collect();
+        page[3].e.focused = true;
+        page.push(control("button", "Send"));
+        page.push(control("edit", "Message"));
+        let order = ranked_actions(&page, false);
+        assert_eq!(&order[..4], &[3, CAP + 41, CAP + 40, 0]);
+        assert_eq!(ranked_actions(&page, true), vec![3]);
+    }
 
     #[test]
     fn unqueryable_pid_counts_as_elevated_for_honesty() {
