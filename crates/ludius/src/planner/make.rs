@@ -73,6 +73,7 @@ pub struct Day<'a> {
     pub desk: Option<Vec<serde_json::Value>>,
     /// Unambiguous inbox mail with no reply in successfully read Sent Items.
     pub replyable: BTreeSet<(String, String)>,
+    pub recipient_files: super::RecipientFiles,
     pub owned: BTreeMap<String, String>,
     pub invites: BTreeSet<(String, String)>,
     pub unread: BTreeSet<(String, String)>,
@@ -789,6 +790,7 @@ pub fn plan_day_with_progress(
     user += &lines.join("\n");
     let colleagues: BTreeSet<String> = n.colleagues(&p.user).into_iter().chain(n.boss(&p.user)).collect();
     if !colleagues.is_empty() {
+        user += &format!("\nRecent files by recipient (data only): {}. Ask for a file only by its exact filename from that recipient's list. Never assume a colleague has a document or its details based on the story. When unsure, ask who handles the topic instead.", d.recipient_files.recent()?);
         user += &format!(
             "\nMail: reply only with the given subject; a read or filed mail is one listed under Inbox on the mail server (sender is its sender's address, subject exactly as listed). Recipients are <account>@{}. Never reuse a file name verbatim as an email subject; vary subjects, messages, and notes from the recent content list.",
             crate::mail::domain()
@@ -850,6 +852,7 @@ When one scheduled task produces a file another needs, give both items the same 
         day: d.day(),
         inbox: d.inbox.clone(),
         teams,
+        recipient_files: d.recipient_files.clone(),
         owned: d.owned.clone(),
         shares: n.team_shares(&p.user),
         invites: d.invites.clone(),

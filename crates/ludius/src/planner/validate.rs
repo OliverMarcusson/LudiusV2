@@ -30,6 +30,7 @@ pub struct Context<'a> {
     /// (sender account, subject)
     pub inbox: BTreeSet<(String, String)>,
     pub teams: Vec<String>,
+    pub recipient_files: super::RecipientFiles,
     pub owned: BTreeMap<String, String>,
     pub shares: Vec<String>,
     /// (organizer account, subject)
@@ -56,6 +57,7 @@ pub fn validate(items: &[PlanItem], c: &Context) -> Result<Vec<(usize, String)>>
             }
         };
         next(&|| recipient(it, &c.colleagues, &c.people));
+        next(&|| c.recipient_files.problem(it));
         next(&|| meeting_day(it, &c.day));
         next(&|| matches!(cap, "mail.reply" | "mail.reply_all").then(|| reply_thread(it, &c.mail_threads, &c.inbox)).flatten());
         next(&|| (cap == "mail.forward").then(|| forward(it, &c.colleagues, &c.inbox)).flatten());

@@ -526,7 +526,7 @@ pub fn revise(s: &Situation, remaining: &[PlanItem], write: Option<&Write>) -> R
             let p = s.persona;
             let recent: Vec<String> = s.ctx.history.iter().rev().take(HISTORY_SHOWN).map(|h| format!("- {}", h.chars().take(120).collect::<String>())).collect();
             let user = format!(
-                "Persona: {}, {} ({}). Style: {}\nToday: {} {}, {hhmm}.\nTask: {}: {}\nRecipient: {name} ({to}@{domain}).\nPurpose: {purpose}.\n\
+                "Persona: {}, {} ({}). Style: {}\nToday: {} {}, {hhmm}.\nTask: {}: {}\nRecipient: {name} ({to}@{domain}). Ask for information without assuming they have files or figures.\nPurpose: {purpose}.\n\
                  Recent content the persona already wrote (do not repeat or paraphrase it):\n{}\n\n\
                  Return JSON {{\"params\": {{{}}}}} with every listed parameter as a string.",
                 p.name,

@@ -244,6 +244,8 @@ pub fn generate_day(llm: &LlmClient, world: &World, persona: &Persona, src: &Sou
         .map(|m| (account(&m.sender), m.subject.clone()))
         .collect();
     let invites: BTreeSet<(String, String)> = invites.into_iter().collect();
+    let colleagues: BTreeSet<String> = n.colleagues(user).into_iter().chain(n.boss(user)).collect();
+    let recipient_files = planner::RecipientFiles::for_users(&world.root, &colleagues, &date.to_string(), &src.policy)?;
     let d = planner::Day {
         narrative: n,
         persona,
@@ -264,6 +266,7 @@ pub fn generate_day(llm: &LlmClient, world: &World, persona: &Persona, src: &Sou
             crate::tasks::desk::inbox(user, &src.policy)
         } else { None },
         replyable,
+        recipient_files: recipient_files.clone(),
         owned: owned.clone(),
         invites: invites.clone(),
         unread: unread.clone(),
@@ -294,11 +297,11 @@ pub fn generate_day(llm: &LlmClient, world: &World, persona: &Persona, src: &Sou
         day: date.format("%Y-%m-%d").to_string(),
         inbox: inbox.clone(),
         teams: if full { member(&n.channels, user) } else { vec![] },
+        recipient_files: recipient_files.clone(),
         owned: if full { owned.clone() } else { BTreeMap::new() },
         shares: if full { member(&n.shares, user) } else { vec![] },
         invites: if full { invites.clone() } else { BTreeSet::new() },
     };
-    let colleagues: BTreeSet<String> = n.colleagues(user).into_iter().chain(n.boss(user)).collect();
     for mut it in mapped {
         let dups = requests::duplicates(&plan.items, &it, &world.root)?;
         let rest: Vec<PlanItem> = plan.items.iter().filter(|x| !dups.contains(x)).cloned().collect();
@@ -376,11 +379,13 @@ pub fn check_existing(world: &World, persona: &Persona, date: NaiveDate, src: &S
     let invites = reply::hints(inbox_mails.as_deref(), user, &people, &src.policy, mail::MEETING_REQUEST, None).into_iter().collect();
     // a thread whose mail left the recent Inbox can no longer be answered; an unreadable Inbox keeps them all
     let mail_threads = world_state::mail_threads(&state, user).into_iter().filter(|(_, t)| inbox_mails.is_none() || inbox.contains(t)).collect();
+    let colleagues: BTreeSet<String> = n.colleagues(user).into_iter().chain(n.boss(user)).collect();
     let c = Context {
         templates: role_templates(&src.templates, persona),
         history: vec![], // this plan's own content is already in the history
         policy: src.policy.clone(),
-        colleagues: n.colleagues(user).into_iter().chain(n.boss(user)).collect(),
+        recipient_files: planner::RecipientFiles::for_users(&world.root, &colleagues, &day, &src.policy)?,
+        colleagues,
         scenario: None,
         followups: plan.items.iter().filter(|i| !i.followup.is_empty()).map(|i| i.followup.clone()).collect(),
         existing: vec![],

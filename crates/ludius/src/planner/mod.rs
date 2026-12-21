@@ -11,6 +11,8 @@ use serde::{Deserialize, Deserializer, Serialize};
 use crate::tasks::{Template, TaskInstance, load_template};
 
 mod check;
+mod recipient_files;
+pub use recipient_files::RecipientFiles;
 mod load;
 pub(crate) mod make;
 pub(crate) mod validate;

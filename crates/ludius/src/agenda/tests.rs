@@ -261,13 +261,16 @@ fn self_initiated_work_falls_back_to_mail_and_is_validated() {
 fn idle_persona_asks_closest_colleague_only_when_social() {
     let f = fix(&ALL);
     let calls = Cell::new(0);
-    let w = writer(&[("message", "could you send me the october freight sheet by noon")], &calls);
+    let w = writer(&[("message", "who handles october freight bookings?")], &calls);
     let plan = vec![note("09:00", ""), note("15:00", "")];
     let (items, _, _) = revise(&situation(&f, "09:00", None), &plan, Some(&w)).unwrap();
     assert_eq!(items, plan, "not social: no question");
     let mut s = situation(&f, "09:00", None);
     s.social = true;
     let (items, _, _) = revise(&s, &plan, Some(&w)).unwrap();
+    let missing = writer(&[("message", "could you send me the october freight sheet by noon")], &calls);
+    let (rejected, _, _) = revise(&s, &plan, Some(&missing)).unwrap();
+    assert_eq!(rejected, plan, "the story alone cannot establish that Bob has a sheet");
     let new = items.iter().find(|i| i.template == "chat_direct_message").unwrap();
     assert_eq!(new.value("to").unwrap(), "bob@ludius.test", "strongest tie that is not the manager");
     s.used.initiated = 1;

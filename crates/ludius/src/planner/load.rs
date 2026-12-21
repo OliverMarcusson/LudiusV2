@@ -61,10 +61,17 @@ pub fn load_plan(path: &Path, history: bool) -> Result<DayPlan> {
     }
     let people = world.as_ref().map(Narrative::people_names).unwrap_or_default();
     let mates: BTreeSet<String> = world.as_ref().map(|w| w.colleagues(&plan.persona).into_iter().chain(w.boss(&plan.persona)).collect()).unwrap_or_default();
+    let mut files = super::RecipientFiles::default();
     let others: BTreeSet<String> = people.keys().filter(|u| **u != plan.persona).cloned().collect();
     for it in &plan.items {
         if let Some(why) = recipient(it, &mates, &people).or_else(|| sender(it, &others)) {
             bail!("{}: {why}", at(it));
+        }
+        if let Some(user) = super::recipient_files::request_to(it) {
+            files.load(root, &user, &plan.date, &policy)?;
+            if let Some(why) = files.problem(it) {
+                bail!("{}: {why}", at(it));
+            }
         }
     }
     let edges: Vec<_> = plan.items.iter().map(|it| {

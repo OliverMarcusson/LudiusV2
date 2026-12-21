@@ -142,6 +142,57 @@ fn item_checks() {
 
 
 #[test]
+fn requests_use_the_primary_recipients_completed_files() {
+    let root = setup();
+    let world = World::new(&root);
+    let prior = DayPlan { persona: "bek".into(), date: "2026-10-20".into(), ..plan(vec![
+        item("notepad_write_note", "09:00", &[("file_name", "Rates"), ("body", "x")]),
+        item("notepad_write_note", "10:00", &[("file_name", "Missing"), ("body", "x")]),
+    ]) };
+    dump(&world.plan_path("bek", &prior.date), &prior, false).unwrap();
+    let log = world.day_log("bek", &prior.date);
+    std::fs::create_dir_all(log.parent().unwrap()).unwrap();
+    std::fs::write(&log, concat!(
+        "{\"event\":\"item_end\",\"at\":\"09:00\",\"template\":\"notepad_write_note\",\"status\":\"done\"}\n",
+        "{\"event\":\"item_end\",\"at\":\"10:00\",\"template\":\"notepad_write_note\",\"status\":\"abandoned\"}\n",
+    )).unwrap();
+    let files = RecipientFiles::for_users(&root, &["bek".into()].into(), "2026-10-28", &Default::default()).unwrap();
+    assert_eq!(files.recent().unwrap(), r#"{"bek":["rates.txt"]}"#);
+    let problem = |to: &str, text: &str| files.problem(&item("chat_direct_message", "09:00", &[("to", to), ("message", text)]));
+    assert!(problem("bek", "Could you send me Rates.txt?").is_none());
+    assert!(problem("other", "Could you send me Rates.txt?").is_some());
+    assert!(problem("bek", "Please share rates.txt and missing.txt.").is_some());
+    assert!(problem("bek", "Please share old-rates.txt.").is_some());
+    assert!(problem("bek", "I read rates.txt. Could you send me the purchase order list?").is_some());
+    assert!(problem("bek", "Sofia, could you send me the open purchase order list?").is_some());
+    assert!(problem("bek", "I will send you my report tomorrow.").is_none());
+    assert!(problem("bek", "Who handles the purchase order list?").is_none());
+
+    #[cfg(feature = "mail")]
+    {
+        let story = serde_json::json!({"company":"Acme","city":"Town","summary":"s","projects":[],"events":[],
+            "accounts":["aberg","bek"],"people":[{"name":"Bo Ek","user":"bek","role":"Clerk","department":"Finance"}]});
+        dump(&root.join("world/narrative.yaml"), &story, false).unwrap();
+        let path = world.plan_path("aberg", "2026-10-28");
+        let mail = |body: &str| item("outlook_send_mail", "09:00", &[("to", "bek@ludius.test"), ("to_name", "Bo Ek"),
+            ("subject", "Invoice review"), ("body", body)]);
+        let ctx = Context { templates: templates().unwrap(), recipient_files: files, people: [("bek".into(), "Bo Ek".into())].into(),
+            colleagues: ["bek".into()].into(), user: "aberg".into(), day: "2026-10-28".into(), ..Default::default() };
+        for body in ["Please share Missing.txt.", "I need the transducer part numbers.\nCan you send them over today?"] {
+            let bad = plan(vec![mail(body)]);
+            assert!(validate(&bad.items, &ctx).unwrap()[0].1.contains("exact recorded filename"));
+            dump(&path, &bad, false).unwrap();
+            assert!(load_plan(&path, false).unwrap_err().to_string().contains("exact recorded filename"));
+            assert!(load_plan(&path, true).is_ok());
+        }
+        let good = plan(vec![mail("Please share Rates.txt.")]);
+        assert!(validate(&good.items, &ctx).unwrap().is_empty());
+        dump(&path, &good, false).unwrap();
+        load_plan(&path, false).unwrap();
+    }
+}
+
+#[test]
 fn near_duplicate_matches_difflib() {
     let ratio = |a: &str, b: &str| {
         let norm = |s: &str| re("[a-z0-9]+").find_iter(&s.to_lowercase()).map(|m| m.as_str()).collect::<Vec<_>>().join(" ").chars().collect::<Vec<_>>();
@@ -197,6 +248,7 @@ fn day_slots_are_seeded_and_spaced() {
         group_mail: Default::default(),
         desk: None,
         replyable: Default::default(),
+        recipient_files: Default::default(),
         owned: Default::default(),
         invites: Default::default(),
         unread: Default::default(),
@@ -404,6 +456,7 @@ fn slots_prefill_downloads_and_avoid_recycle_conflicts() {
         group_mail: Default::default(),
         desk: None,
         replyable: Default::default(),
+        recipient_files: Default::default(),
         owned: BTreeMap::from([(r"documents\old_note.txt".into(), "2026-10-20".into())]),
         invites: Default::default(),
         unread: Default::default(),
