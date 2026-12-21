@@ -205,6 +205,10 @@ pub fn parse(el: Node) -> Message {
             (prefix, subject) = (format!("{p}: "), rest.to_string());
         }
     }
+    // A new mail typed as "Re: X" keeps that whole in the sender's copy, while the recipient's copy is split.
+    if prefix.is_empty() && cls == "IPM.Note" {
+        (prefix, subject) = crate::split_subject(&subject);
+    }
     Message {
         sender: first("Sender"),
         submit_ms: ms(&text(el, T, "DateTimeSent")),
@@ -404,5 +408,10 @@ mod tests {
         assert_eq!((m.prefix.as_str(), m.subject.as_str()), ("Declined: ", "Q3: plan"));
         let m = parsed(item("IPM.Note", "Q3: plan", ""));
         assert_eq!((m.prefix.as_str(), m.subject.as_str()), ("", "Q3: plan"));
+        // The sent and received copies of a new mail typed as a reply compare equal
+        for (subject, prefix) in [("Re: Part numbers", ""), ("Part numbers", "Re: ")] {
+            let m = parsed(item("IPM.Note", subject, prefix));
+            assert_eq!((m.prefix.as_str(), m.subject.as_str()), ("Re: ", "Part numbers"));
+        }
     }
 }
