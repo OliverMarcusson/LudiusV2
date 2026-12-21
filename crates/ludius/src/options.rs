@@ -320,8 +320,10 @@ pub fn build_options(v: &StepView, task: &Task, sg: &Subgoal, policy: &Policy) -
     }
     let fgw = fg(snap);
     let declared = declared_commits(task, sg);
+    // Esc closes an Outlook draft and its text with it.
+    let drafting = task.template.sends_mail() && sg.text.is_some() && v.allowed.iter().any(|e| e.role == "button" && e.name == "Send");
     for k in BASE_KEYS.iter().map(|k| k.to_string()).chain(sg.keys.iter().cloned()) {
-        if (k == "Win" && !sg.launch) || (k == "Alt+F4" && !alt_f4_safe(fgw)) {
+        if (k == "Esc" && drafting) || (k == "Win" && !sg.launch) || (k == "Alt+F4" && !alt_f4_safe(fgw)) {
             continue;
         }
         if policy.key_allowed(&k, snap, &declared).is_some() || commits_unguarded(&k, focused, task, sg)? {

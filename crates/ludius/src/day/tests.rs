@@ -119,11 +119,12 @@ fn time_jump_day_keeps_order_breaks_and_interrupts() {
     let mut desk = Fake { calls: calls.clone(), ..Default::default() };
     let mut day = time_jump(&log, &calls, false);
     let results = day.run(&mut desk, &p).unwrap();
-    let want = "clock 08:55,normalize,run note 0855,clock 09:00,normalize,run note 0900,run note 0910,clock 10:00,normalize,run note 1000,\
+    // The 09:10 note ends by closing Notepad, so it waits for the 09:00 note to finish.
+    let want = "clock 08:55,normalize,run note 0855,clock 09:00,normalize,run note 0900,normalize,run note 0910,clock 10:00,normalize,run note 1000,\
                 clock 12:00,normalize,lock,sleep 5,clock 12:30,unlock,normalize,run note 1205,clock reset";
     assert_eq!(calls.borrow().join(","), want);
     let got: Vec<(&str, &str)> = results.iter().map(|r| (r.item.at.as_str(), r.status.as_str())).collect();
-    assert_eq!(got, [("08:55", "done"), ("09:10", "done"), ("09:00", "done"), ("10:00", "done"), ("12:00", "done"), ("12:05", "done")]);
+    assert_eq!(got, [("08:55", "done"), ("09:00", "done"), ("09:10", "done"), ("10:00", "done"), ("12:00", "done"), ("12:05", "done")]);
 
     assert_eq!(day.slot(&mut desk, d(), &note("13:00", false), &mut vec![], None).unwrap()[0].item.at, "13:00");
     calls.borrow_mut().clear();
@@ -135,6 +136,24 @@ fn time_jump_day_keeps_order_breaks_and_interrupts() {
     day.slot(&mut desk, d(), &note("09:00", false), &mut vec![same], None).unwrap();
     assert_eq!(calls.borrow().iter().filter(|c| c.starts_with("run")).collect::<Vec<_>>(), ["run note 0900", "run note 0900"]);
     assert_eq!(day.results[day.results.len() - 2..].iter().map(|r| r.item.at.as_str()).collect::<Vec<_>>(), ["09:00", "09:10"]);
+}
+
+#[test]
+fn an_interrupt_that_closes_the_tasks_app_waits_for_the_task() {
+    let (log, calls) = (log("closes"), Calls::default());
+    let mut desk = Fake { calls: calls.clone(), ..Default::default() };
+    let mut day = DayRunner::new(crate::planner::templates().unwrap(), &log, Clock::Compressed, 0);
+    let item = |template: &str, at: &str, interrupt: bool, params: &[(&str, &str)]| PlanItem {
+        template: template.into(), at: at.into(), interrupt, params: params.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(), ..Default::default()
+    };
+    let chat = item("chat_post_message", "11:00", false, &[("channel", "Town Square"), ("message", "soup is good today")]);
+    let lookup = item("edge_web_lookup", "11:05", true, &[("search_query", "expenses")]);
+    day.slot(&mut desk, d(), &chat, &mut vec![lookup.clone()], None).unwrap();
+    assert_eq!(day.results.iter().map(|r| r.item.template.as_str()).collect::<Vec<_>>(), ["chat_post_message", "edge_web_lookup"]);
+    // Another app is not in the way: the lookup still interrupts.
+    day.results.clear();
+    day.slot(&mut desk, d(), &note("12:00", false), &mut vec![lookup], None).unwrap();
+    assert_eq!(day.results[0].item.template, "edge_web_lookup");
 }
 
 #[test]

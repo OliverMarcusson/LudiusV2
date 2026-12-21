@@ -202,9 +202,17 @@ impl Runner<'_> {
             {
                 asked = Some(fingerprint(&snap));
                 let (done, yes) = self.decider_says_done(task, name, q, &snap)?;
-                if done {
+                // More steps in a draft that already holds its text only damage it. The send asks for the text again.
+                let drafted = typed_ok && task.template.sends_mail() && sg.text.as_deref() == Some("body") && yes.is_some_and(|p| p >= TEXT_THERE);
+                if done || drafted {
                     self.log.write(json!({"event": "subgoal_done", "host_ms": now_ms(), "guest_ms": snap.guest_time_ms, "task": t, "subgoal": name, "by": "decider", "steps": step - 1}))?;
                     return Ok((true, step - 1, String::new()));
+                }
+                if step > 2
+                    && let Some(q) = &sg.give_up
+                    && self.decider_says_done(task, &format!("{name}/give_up"), q, &snap)?.0
+                {
+                    return failed(step - 1, "nothing here fits");
                 }
                 // If the typed text is clearly absent (yes < 0.25) or we moved to a different window, allow typing again.
                 if typed_ok && (yes.is_some_and(|p| p < 0.25) || (typed_front.is_some() && typed_front != foreground(&snap).map(|w| w.handle))) {

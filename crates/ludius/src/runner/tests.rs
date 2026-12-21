@@ -159,6 +159,39 @@ fn guarded_submit_rechecks_the_live_draft_before_pressing_enter() -> Result<()> 
 }
 
 #[test]
+fn a_mail_without_its_text_is_not_sent() -> Result<()> {
+    use ludius_proto::v1::Window;
+    struct Sees(f64);
+    impl Decider for Sees {
+        fn decide(&self, q: &Value, _: &Options, _: bool, _: Option<&[u8]>) -> Result<Decision> {
+            assert!(q["question"].as_str().unwrap().contains("lund totals are ready"));
+            Ok(Decision { choice: if self.0 > 0.5 { "yes" } else { "no" }.into(), probabilities: [("yes".to_string(), self.0)].into(), ..Default::default() })
+        }
+    }
+    let t = crate::tasks::load_template(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/templates/outlook_send_mail.yaml"))?;
+    let mut inst = crate::tasks::TaskInstance { template: t.task.clone(), params: t.example.clone(), ..Default::default() };
+    inst.params.insert("body".into(), "lund totals are ready".into());
+    let task = Task::new(t, inst, &mut StdRng::seed_from_u64(0))?;
+    let snap = Snapshot { settled: true, windows: vec![Window { handle: 10, process_name: "OUTLOOK.EXE".into(), kind: Kind::Foreground as i32, ..Default::default() }], ..Default::default() };
+    let button = Element { name: "Send".into(), role: "button".into(), enabled: true, bounds: Some(Rect { width: 40, height: 24, ..Default::default() }), ..Default::default() };
+    let click = Opt { kind: "click".into(), element: Some(button), ..Default::default() };
+    let shortcut = task.subgoal("send_shortcut")?;
+    let press = Opt { kind: "key".into(), keys: shortcut.keys[0].clone(), ..Default::default() };
+    for (yes, sent) in [(0.04, false), (0.65, true)] {
+        let (agent, log, sees) = (Fake::default(), log(), Sees(yes));
+        agent.shot.replace(b"png".to_vec());
+        *agent.snapshot.borrow_mut() = Some(snap.clone());
+        let persona: Persona = serde_yaml::from_str("{name: t, user: t}")?;
+        let mut r = Runner::new(&agent, &sees, persona, &log, Clock::Compressed, Policy::default(), Some(1), None, None);
+        r.snap = snap.clone();
+        assert_eq!(r.act(&click, &task, Some(&task.subgoal("send_button")?))?.is_none(), sent, "click at {yes}");
+        assert_eq!(r.act(&press, &task, Some(&shortcut))?.is_none(), sent, "key at {yes}");
+        assert_eq!((agent.clicks.get(), agent.chords.borrow().len()), if sent { (1, 1) } else { (0, 0) });
+    }
+    Ok(())
+}
+
+#[test]
 fn edge_cleanup_can_restore_its_taskbar_button_from_outlook() -> Result<()> {
     use ludius_proto::v1::Window;
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/templates/chat_read_messages.yaml");

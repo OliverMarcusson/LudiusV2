@@ -99,6 +99,14 @@ fn reply_all_guards_read_the_bound_recipients() {
     assert!(guard_matches(&c, &cc, &t).unwrap());
     c.value = "Lena Berg".into();
     assert!(!guard_matches(&c, &cc, &t).unwrap());
+    // nobody on Cc: only an empty field passes
+    let mut none = t.clone();
+    none.values.insert("cc".into(), String::new());
+    assert!(!guard_matches(&c, &cc, &none).unwrap());
+    c.value = String::new();
+    assert!(guard_matches(&c, &cc, &none).unwrap() && !guard_matches(&c, &cc, &t).unwrap());
+    c.actions.clear();
+    assert!(!guard_matches(&c, &cc, &none).unwrap(), "unreadable is not empty");
     // every recipient is screened against reserved mailboxes, not only the first
     let send = t.template.subgoals["send_button"].clone();
     let mut policy = crate::policy::Policy::default();

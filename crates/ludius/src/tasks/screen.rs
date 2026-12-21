@@ -257,6 +257,10 @@ pub fn guard_matches(e: &Element, c: &ElementCheck, task: &Task) -> Result<bool>
     if let Some(list @ (RECIPIENTS_TO | RECIPIENTS_CC)) = c.value.as_deref() {
         let loose = ElementCheck { value: None, ..c.clone() };
         let planned = planned_recipients(task, list == RECIPIENTS_CC);
+        if list == RECIPIENTS_CC && planned.is_empty() {
+            // A reply to all of a mail without Cc: the field must be readable and stay empty.
+            return Ok(e.actions.iter().any(|a| a == "value") && e.value.trim().is_empty() && element_matches(e, &loose, task)?);
+        }
         return Ok(e.actions.iter().any(|a| a == "value") && recipients_match(&e.value, &planned) && element_matches(e, &loose, task)?);
     }
     let resolved = c.value.as_deref() == Some(RECIPIENT) && task.values.get("to_name").is_some_and(|name| {

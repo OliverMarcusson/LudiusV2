@@ -33,6 +33,8 @@ pub const FRONT_MOVED: &str = "the foreground window changed before the action";
 const MAX_DETOURS: u32 = 2;
 const STUCK_WAITS: u32 = 6;
 pub const DONE_THRESHOLD: f64 = 0.85;
+/// A mail's typed text: present scores 0.5 and up, missing near 0.
+pub(crate) const TEXT_THERE: f64 = 0.5;
 const OFF_TRACK_THRESHOLD: f64 = 0.8;
 const NEAR_TIE: f64 = 0.05;
 const BLOCKED_WAIT: Duration = Duration::from_millis(1500);

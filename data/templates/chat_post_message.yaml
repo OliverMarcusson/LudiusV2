@@ -32,7 +32,7 @@ subgoals:
     keys: [Ctrl+K, Enter]
     done: {ask: "Is the {channel} channel open in the chat, its name shown above the messages?"}
   write_message:
-    goal: "Type the message into the message box at the bottom of the {channel} channel: {message}"
+    goal: "Type the message into the message box at the bottom of the {channel} channel. If that box is not on screen, maximise the window first. Message: {message}"
     text: message
     replace: true
     done: {element: {name: "^Write to {channel}$", focused: true, value: "^{message}$"}}

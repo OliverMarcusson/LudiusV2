@@ -163,6 +163,18 @@ impl Runner<'_> {
         } else if sg.is_some_and(|s| s.confirm.is_some() && acts && !s.keys.contains(&o.keys)) {
             return Ok(Some("only this step's confirmed keys may act here (a Paste button would skip the confirm question)".into()));
         }
+        // An earlier step wrote the text, but a recovery since then may have opened another, empty draft.
+        if let Some(s) = sg
+            && let Some(mail) = s.done.as_ref().and_then(|d| d.mail.as_ref())
+            && (super::steps::commits(o, s) || (o.kind == "key" && s.keys.contains(&o.keys)))
+            && !task.fmt(&mail.body)?.trim().is_empty()
+        {
+            let fresh = self.agent.observe(true, 300, 5000)?;
+            let q = format!("In the mail about to be sent, does the message body contain this text, above any quoted mail: {}?", mail.body);
+            if self.decider_says_done(task, "mail_text", &q, &fresh)?.1.is_none_or(|yes| yes < super::TEXT_THERE) {
+                return Ok(Some("the Decider did not confirm the mail's text".into()));
+            }
+        }
         match (o.kind.as_str(), &o.element) {
             ("click" | "double_click", Some(e)) => {
                 self.move_to(e)?;

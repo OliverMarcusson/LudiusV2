@@ -28,7 +28,7 @@ subgoals:
   open_chat: {use: open_chat}
   open_conversation: {use: open_conversation}
   write_message:
-    goal: "Type the message into the message box at the bottom of the conversation with {to_name}: {message}"
+    goal: "Type the message into the message box at the bottom of the conversation with {to_name}. If that box is not on screen, maximise the window first. Message: {message}"
     text: message
     replace: true
     done: {element: {name: "^Write to {to_name}$", focused: true, value: "^{message}$"}}

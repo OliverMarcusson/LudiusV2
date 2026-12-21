@@ -261,11 +261,14 @@ impl<'r> DayRunner<'r> {
         let mut task = Task::new(t, item.instance(), &mut self.rng)?;
         let mine: BTreeSet<String> = write_paths(&task)?.iter().map(|w| w.to_lowercase()).collect();
         let realtime = self.clock == Clock::Realtime;
+        let task_processes = task.template.processes.clone();
         let mut between = |d: &mut dyn Desk| -> Result<()> {
             let mut due = Vec::new();
             for i in interrupts.iter() {
                 let writes: BTreeSet<String> = if i.template == BREAK {
                     BTreeSet::new()
+                } else if self.templates.get(&i.template).is_some_and(|t| t.closes(&task_processes)) {
+                    continue; // It would close the app this task still needs: it runs after the task.
                 } else {
                     let ti = self.templates.get(&i.template).cloned().ok_or_else(|| anyhow::anyhow!("unknown template {:?}", i.template))?;
                     write_paths(&Task::new(ti, i.instance(), &mut StdRng::seed_from_u64(0))?)?.iter().map(|w| w.to_lowercase()).collect()

@@ -429,6 +429,9 @@ pub struct Subgoal {
     pub breadcrumb: Vec<String>,
     #[serde(default)]
     pub confirm: Option<String>,
+    /// Asked after two steps on each new screen: a yes ends the task, there is nothing here to act on.
+    #[serde(default)]
+    pub give_up: Option<String>,
     #[serde(default)]
     pub unreadable_ok: bool,
     #[serde(default)]

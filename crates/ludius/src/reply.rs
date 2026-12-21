@@ -47,6 +47,8 @@ impl Check for Draft {
         let text = compact_reply(&self.body);
         anyhow::ensure!(!text.is_empty(), "write a nonempty reply in body");
         anyhow::ensure!(text.is_ascii(), "use ASCII punctuation and plain ASCII text in body");
+        // Models overshoot a character limit, so ask for clearly less than it.
+        anyhow::ensure!(text.len() <= TEXT_MAX, "body has {} characters, rewrite it in at most {}", text.len(), TEXT_MAX - 80);
         Ok(())
     }
 }
@@ -537,7 +539,7 @@ impl Composer {
         let name = sender_name(&people, &m);
         let shown: String = mail::above_quote(&m.body).trim().chars().take(SHOWN).collect();
         let user = prompt((&persona.name, &persona.role, &persona.department, &persona.style), &name, &m, &shown);
-        let draft = |prompt: &str| self.llm.json::<Draft>(SYSTEM, prompt, 0.8, 2).map(|d| compact_reply(&d.body));
+        let draft = |prompt: &str| self.llm.json::<Draft>(SYSTEM, prompt, 0.8, 3).map(|d| compact_reply(&d.body));
         let result = draft(&user).and_then(|text| {
             if claims_attachment(&text) {
                 draft(&format!("{user}\nRewrite as a text-only reply. No file can be sent here. If needed, offer to send it separately."))
@@ -616,6 +618,13 @@ pub fn py_repr(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_overlong_draft_is_sent_back_to_be_shortened() {
+        let draft = |n: usize| Draft { body: "a".repeat(n) }.check();
+        assert!(draft(TEXT_MAX).is_ok());
+        assert!(draft(TEXT_MAX + 19).unwrap_err().to_string().contains("319 characters, rewrite it in at most 220"));
+    }
 
     #[test]
     fn reply_all_keeps_the_others_and_screens_each() {

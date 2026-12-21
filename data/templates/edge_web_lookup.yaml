@@ -26,6 +26,7 @@ subgoals:
     goal: "Open one of the search results that matches the search"
     allow_destructive: ["(?i)accept.*|reject.*"]
     steps: 10
+    give_up: "Is this an intranet search results page that lists no result about \"{search_query}\", or an intranet page about something else?"
     done: {ask: "In Edge, is an intranet result page open whose visible content addresses \"{search_query}\", rather than a search results page or an error page?"}
   close_edge:
     goal: "Close Microsoft Edge"

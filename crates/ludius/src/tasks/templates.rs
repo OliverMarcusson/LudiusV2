@@ -96,6 +96,13 @@ impl Template {
         sends(self.cap()).is_some()
     }
 
+    /// Whether a step ends with every window of one of `processes` gone.
+    pub fn closes(&self, processes: &[String]) -> bool {
+        self.dones().filter_map(|d| d.window.as_ref()).any(|w| {
+            w.absent && w.title.is_none() && w.process.as_ref().is_some_and(|p| processes.iter().any(|x| x.eq_ignore_ascii_case(p)))
+        })
+    }
+
     pub fn irreversible(&self) -> bool {
         irreversible(self.cap())
     }
