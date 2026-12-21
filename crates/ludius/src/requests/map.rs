@@ -13,7 +13,7 @@ use crate::decisions::{Decision, Options};
 use crate::mail::{self, Message};
 use crate::planner::{Person, PlanItem, World, load_plan};
 use crate::policy::Policy;
-use crate::persona::{self, Event, Priority};
+use crate::persona::{self, Event, Priority, Status};
 
 /// Only explicit cues above the quoted history. Relative deadlines use the logical send day.
 fn timing(m: &Message, day: NaiveDate) -> (Priority, Option<String>) {
@@ -57,20 +57,43 @@ fn explicit_request_timing() {
 use crate::reply::{RECENT_DAYS, py_repr};
 use crate::tasks::{Persona, Template};
 
-/// The boss's sent requests in `user`'s Inbox not yet mapped or answered, in attention order, at most MAPPED_MAX.
-pub fn pending(world: &World, user: &str, boss: &Person, inbox: Option<&[Message]>, policy: &Policy, date: NaiveDate) -> Result<Vec<Message>> {
-    let mut done: BTreeSet<String> = seen(&world.root, user)?.into_keys().collect();
+fn plans_for(world: &World, user: &str) -> Vec<std::path::PathBuf> {
     let suffix = format!("-{user}.yaml");
     let mut plans: Vec<_> = std::fs::read_dir(world.root.join("plans")).map(|rd| rd.filter_map(|e| e.ok().map(|e| e.path())).collect()).unwrap_or_default();
     plans.retain(|p: &std::path::PathBuf| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.ends_with(&suffix)));
     plans.sort();
-    for p in plans {
+    plans
+}
+
+/// The main item a prior day planned for request `msgid` (not its file delivery companion).
+fn prior_item(world: &World, user: &str, msgid: &str, templates: &BTreeMap<String, Template>) -> Result<Option<PlanItem>> {
+    let ask = find(msgid, &world.root)?;
+    for p in plans_for(world, user).into_iter().rev() {
+        let Ok(plan) = load_plan(&p, true) else { continue };
+        let mine: Vec<PlanItem> = plan.items.into_iter().filter(|it| it.request == msgid).collect();
+        let found = mine.iter().find(|it| match &ask {
+            Some(a) => it.template == a.task,
+            None => templates.get(&it.template).is_none_or(|t| !super::delivery(t)),
+        }).or_else(|| mine.iter().find(|it| templates.get(&it.template).is_none_or(|t| !super::delivery(t))));
+        if let Some(found) = found {
+            return Ok(Some(found.clone()));
+        }
+    }
+    Ok(None)
+}
+
+/// The boss's sent requests in `user`'s Inbox not yet mapped or answered, in attention order, at most MAPPED_MAX.
+pub fn pending(world: &World, user: &str, boss: &Person, inbox: Option<&[Message]>, policy: &Policy, date: NaiveDate) -> Result<Vec<Message>> {
+    let seen_keys: BTreeSet<String> = seen(&world.root, user)?.into_keys().collect();
+    let mut planned: BTreeSet<String> = BTreeSet::new();
+    for p in plans_for(world, user) {
         // an unreadable plan is skipped, as Python: its requests are mapped again, and planned() rejects repeats
         if let Ok(plan) = load_plan(&p, true) {
-            done.extend(plan.items.into_iter().map(|it| it.request).filter(|r| !r.is_empty()));
+            planned.extend(plan.items.into_iter().map(|it| it.request).filter(|r| !r.is_empty()));
         }
     }
     let Some(inbox) = inbox else { return Ok(vec![]) };
+    let prior = persona::load(&world.root, user)?;
     let sent: BTreeMap<_, _> = days(&world.root)?.into_iter().flat_map(|d| d.requests.into_iter().map(move |r| (r, d.date.clone())))
         .filter(|(r, _)| r.to == user && r.manager == boss.user && r.status.as_deref() == Some("sent"))
         .map(|(r, date)| (r.msgid, (r.task, date))).collect();
@@ -81,9 +104,20 @@ pub fn pending(world: &World, user: &str, boss: &Person, inbox: Option<&[Message
     for m in inbox {
         let Some((task, sent_day)) = sent.get(&m.msgid) else { continue };
         let sent_day: NaiveDate = sent_day.parse()?;
-        if m.sender != from || m.cls != "IPM.Note" || m.subject.trim().is_empty() || done.contains(&m.msgid)
-            || !(since..=date).contains(&sent_day) || policy.mail_reserved(&m.sender, &m.subject, &m.body) {
+        let status = prior.get(&m.msgid).map(|c| c.status);
+        // A still-open suspended commitment does not expire with the ordinary mail window.
+        let fresh = sent_day <= date && (status == Some(Status::Suspended) || sent_day >= since);
+        if m.sender != from || m.cls != "IPM.Note" || m.subject.trim().is_empty() || seen_keys.contains(&m.msgid)
+            || !fresh || policy.mail_reserved(&m.sender, &m.subject, &m.body) {
             continue;
+        }
+        // Closed commitments stay closed. A suspended open commitment is eligible again even if an
+        // earlier day planned it; other work already in a plan is not mapped twice.
+        match status {
+            Some(Status::Fulfilled | Status::Abandoned) => continue,
+            Some(Status::Suspended) => {}
+            _ if planned.contains(&m.msgid) => continue,
+            _ => {}
         }
         let Some(delivered) = chrono::DateTime::from_timestamp_millis(m.delivery_ms) else { continue };
         let (priority, due) = timing(m, sent_day);
@@ -97,7 +131,7 @@ pub fn pending(world: &World, user: &str, boss: &Person, inbox: Option<&[Message
     if eligible.is_empty() { return Ok(vec![]) }
     // Memory can rank eligible mail, but can never make a missing or reserved message eligible.
     let state = persona::load(&world.root, user)?;
-    Ok(state.attention(&format!("{date}T00:00"))?.into_iter()
+    Ok(state.plannable(&format!("{date}T00:00"))?.into_iter()
         .filter_map(|c| eligible.get(c.request.as_str()).copied()).take(MAPPED_MAX).cloned().collect())
 }
 
@@ -108,6 +142,11 @@ pub fn candidates(llm: &mut dyn FnMut(&str) -> Result<Item>, decide: &mut dyn Fn
     let book: Vec<String> = people.iter().filter(|(u, _)| **u != persona.user).map(|(u, name)| format!("{name} <{}>", addr(u))).collect();
     let (mut items, mut notes) = (vec![], vec![]);
     for m in mails {
+        // Resuming an open commitment keeps its earlier mapped identity and parameters.
+        if let Some(it) = prior_item(world, &persona.user, &m.msgid, templates)? {
+            items.push(it);
+            continue;
+        }
         let shown: String = mail::above_quote(&m.body).trim().chars().take(SHOWN).collect();
         let state = json!({"goal": "Your manager sent you this mail. Which one task does it ask you to do?", "you": format!("{}, {}", persona.name, persona.role), "mail": {"from": boss.name, "subject": m.subject, "body": shown}});
         let mut options: Options = kinds.iter().map(|(k, t)| (k.clone(), format!("{k}: {}", t.about))).collect();

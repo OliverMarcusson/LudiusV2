@@ -230,7 +230,7 @@ fn failed_attempt_suspends_and_later_work_resumes_to_in_progress_and_fulfills() 
 }
 
 #[test]
-fn explicit_abandonment_is_terminal_and_unreadable_outcome_never_claims_an_outcome() -> Result<()> {
+fn recoverable_runner_failures_suspend_and_explicit_abandonment_is_terminal() -> Result<()> {
     use crate::persona::{self, Event, Status};
     let log = log("abandon-terminal");
     let root = log.path.with_extension(format!("memory-{}", rand::random::<u64>()));
@@ -240,24 +240,47 @@ fn explicit_abandonment_is_terminal_and_unreadable_outcome_never_claims_an_outco
     day.memory = Some((root.clone(), user.into()));
     let state = |id: &str| persona::load(&root, user).unwrap().get(id).unwrap().clone();
 
-    let abandoned_item = PlanItem { template: "outlook_send_mail".into(), at: "09:00".into(), request: "m3".into(), ..Default::default() };
+    let failed_item = PlanItem { template: "outlook_send_mail".into(), at: "09:00".into(), request: "m3".into(), ..Default::default() };
     persona::record(&root, user, Event::Observed {
-        request: "m3".into(), manager: "boss".into(), subject: "Abandoned".into(),
-        task: abandoned_item.template.clone(), at: "2026-11-02T09:00".into(), due: None, priority: Default::default(),
+        request: "m3".into(), manager: "boss".into(), subject: "Failed".into(),
+        task: failed_item.template.clone(), at: "2026-11-02T09:00".into(), due: None, priority: Default::default(),
     })?;
-    day.track(date, &abandoned_item, None)?;
+    day.track(date, &failed_item, None)?;
     let abandoned = Outcome { status: "abandoned".into(), steps: 0, reason: "start: file baseline unreadable".into(), subgoals_done: vec![], request_evidence: None };
-    day.track(date, &abandoned_item, Some(&abandoned))?;
+    day.track(date, &failed_item, Some(&abandoned))?;
     let c = state("m3");
+    assert_eq!(c.status, Status::Suspended);
+    assert!(!c.status.closed());
+    assert!(c.reason.as_deref().unwrap().contains("abandoned"));
+    assert!(c.reason.as_deref().unwrap().contains("file baseline unreadable"));
+    assert!(c.evidence.is_none() && c.closed_at.is_none());
+    // Not terminal: a later attempt can resume and fulfil it.
+    let later = PlanItem { at: "10:00".into(), ..failed_item.clone() };
+    day.track(date.succ_opt().unwrap(), &later, None)?;
+    assert_eq!(state("m3").status, Status::InProgress);
+    assert_eq!(state("m3").attempts, 2);
+    let done = Outcome { status: "done".into(), steps: 2, reason: "request: ok".into(), subgoals_done: vec![], request_evidence: Some("sent mail verified".into()) };
+    day.track(date.succ_opt().unwrap(), &later, Some(&done))?;
+    assert_eq!(state("m3").status, Status::Fulfilled);
+
+    // Explicit planning rejection / user closure records Event::Abandoned and stays terminal.
+    let closed_item = PlanItem { template: "outlook_send_mail".into(), at: "11:00".into(), request: "m5".into(), ..Default::default() };
+    persona::record(&root, user, Event::Observed {
+        request: "m5".into(), manager: "boss".into(), subject: "Closed".into(),
+        task: closed_item.template.clone(), at: "2026-11-02T09:00".into(), due: None, priority: Default::default(),
+    })?;
+    persona::record(&root, user, Event::Abandoned {
+        request: "m5".into(), at: "2026-11-03T08:00".into(), reason: "planning rejected: not a request task".into(),
+    })?;
+    day.track(date, &closed_item, None)?;
+    let c = state("m5");
     assert_eq!(c.status, Status::Abandoned);
     assert!(c.status.closed());
-    assert!(c.reason.as_deref().unwrap().contains("abandoned"));
-    assert_eq!(c.closed_at.as_deref(), Some("2026-11-03T09:00"));
-    // Later work cannot reopen a terminally abandoned commitment.
-    let later = PlanItem { at: "10:00".into(), ..abandoned_item.clone() };
-    day.track(date.succ_opt().unwrap(), &later, None)?;
-    assert_eq!(state("m3").status, Status::Abandoned);
-    assert_eq!(state("m3").attempts, 1);
+    assert_eq!(c.closed_at.as_deref(), Some("2026-11-03T08:00"));
+    let retried = Outcome { status: "failed".into(), steps: 1, reason: "temporary".into(), subgoals_done: vec![], request_evidence: None };
+    day.track(date.succ_opt().unwrap(), &closed_item, Some(&retried))?;
+    assert_eq!(state("m5").status, Status::Abandoned);
+    assert_eq!(state("m5").attempts, 0);
 
     let unknown_item = PlanItem { template: "outlook_send_mail".into(), at: "11:00".into(), request: "m4".into(), ..Default::default() };
     persona::record(&root, user, Event::Observed {
@@ -282,6 +305,44 @@ fn explicit_abandonment_is_terminal_and_unreadable_outcome_never_claims_an_outco
     let c = state("m4");
     assert_eq!(c.status, Status::Fulfilled);
     assert_eq!(c.evidence.as_deref(), Some("outlook_send_mail: sent mail verified"));
+    Ok(())
+}
+
+#[test]
+fn restarted_irreversible_item_does_not_repeat_or_leave_commitment_stuck() -> Result<()> {
+    use crate::persona::{self, Event, Status};
+    let log = log("restart-irreversible");
+    let root = log.path.with_extension(format!("memory-{}", rand::random::<u64>()));
+    let date = NaiveDate::from_ymd_opt(2026, 11, 3).unwrap();
+    let user = "aberg";
+    let request = "m6";
+    let item = PlanItem {
+        template: "edge_desk_print".into(),
+        at: "09:00".into(),
+        request: request.into(),
+        params: [("reference".into(), "DOC-102".into()), ("version".into(), "1".into())].into_iter().collect(),
+        ..Default::default()
+    };
+    persona::record(&root, user, Event::Observed {
+        request: request.into(), manager: "boss".into(), subject: "Status".into(),
+        task: item.template.clone(), at: "2026-11-02T09:00".into(), due: None, priority: Default::default(),
+    })?;
+    let mut day = DayRunner::new(crate::planner::templates()?, &log, Clock::Compressed, 0);
+    day.memory = Some((root.clone(), user.into()));
+    day.track(date, &item, None)?;
+    // Simulate a crash after item_start and before any outcome was recorded.
+    log.write(json!({"event": "item_start", "host_ms": 1_700_000_000_000i64, "logical": "2026-11-03T09:00", "at": item.at, "template": item.template, "context": item.context, "interrupt": false}))?;
+    let (calls, mut desk) = (Calls::default(), Fake::default());
+    desk.calls = calls.clone();
+    day.slot(&mut desk, date, &item, &mut vec![], None)?;
+    assert!(!calls.borrow().iter().any(|c| c.starts_with("run")), "irreversible effect repeated: {:?}", calls.borrow());
+    assert_eq!(day.results.last().unwrap().status, "skipped");
+    let c = persona::load(&root, user)?.get(request).cloned().unwrap();
+    assert_eq!(c.status, Status::Suspended);
+    assert!(!c.status.closed());
+    assert_eq!(c.attempts, 1);
+    assert!(c.reason.as_deref().unwrap().contains("already attempted"));
+    assert!(c.evidence.is_none() && c.closed_at.is_none());
     Ok(())
 }
 

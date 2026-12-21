@@ -127,6 +127,30 @@ fn resume_transitions_suspended_work_to_in_progress() {
 }
 
 #[test]
+fn suspended_without_resume_time_is_plannable_but_closed_work_is_not() {
+    let events = [
+        observed("open", "2026-12-01T08:00", None, Priority::Normal),
+        observed("susp", "2026-12-01T08:00", None, Priority::High),
+        Event::Suspended { request: "susp".into(), at: "2026-12-01T09:00".into(), reason: "failed attempt".into(), until: None },
+        observed("later", "2026-12-01T08:00", None, Priority::Normal),
+        Event::Suspended { request: "later".into(), at: "2026-12-01T09:00".into(), reason: "waiting".into(), until: Some("2026-12-03T09:00".into()) },
+        observed("done", "2026-12-01T08:00", None, Priority::Normal),
+        fulfilled("done", "2026-12-01T09:00"),
+        observed("gone", "2026-12-01T08:00", None, Priority::Normal),
+        Event::Abandoned { request: "gone".into(), at: "2026-12-01T09:00".into(), reason: "closed".into() },
+    ];
+    let s = replay(&events).unwrap();
+    assert!(s.attention("2026-12-02T00:00").unwrap().iter().all(|c| c.request != "susp"), "attention still waits for resume");
+    let plan: Vec<&str> = s.plannable("2026-12-02T00:00").unwrap().iter().map(|c| c.request.as_str()).collect();
+    assert_eq!(plan, ["susp", "open"]);
+    let plan: Vec<&str> = s.plannable("2026-12-03T00:00").unwrap().iter().map(|c| c.request.as_str()).collect();
+    assert_eq!(plan, ["susp", "open"], "resume time still ahead");
+    let plan: Vec<&str> = s.plannable("2026-12-03T10:00").unwrap().iter().map(|c| c.request.as_str()).collect();
+    assert_eq!(plan, ["susp", "later", "open"]);
+    assert!(s.plannable("noon").is_err());
+}
+
+#[test]
 fn attention_ranking() {
     let events = [
         observed("plain-old", "2026-12-01T08:00", None, Priority::Normal),

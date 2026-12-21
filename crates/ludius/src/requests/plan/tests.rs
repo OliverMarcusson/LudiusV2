@@ -188,3 +188,84 @@ fn persona_maps_a_request_fail_closed() {
     let read = read_first(&items[0], Some(&[m]), &ts, &[own("09:25", "x", "y")]).unwrap();
     assert_eq!((read.at.as_str(), read.params["subject"].as_str()), ("09:24", "lund accruals note"));
 }
+
+#[test]
+fn suspended_open_commitment_replans_later_with_same_identity_and_parameters() {
+    use crate::persona::{self, Event, Priority};
+
+    let (w, ts) = setup("resume-suspended");
+    let n = story();
+    let boss = n.people[0].clone();
+    let anna = &personas()[0];
+    let sent_day = thu();
+    let next = sent_day + Duration::days(1);
+    let req = |msgid: &str, subject: &str| Request {
+        to: "aberg".into(),
+        task: "notepad_write_note".into(),
+        subject: subject.into(),
+        body: BODY.into(),
+        file_name: String::new(),
+        include: vec!["totals".into()],
+        colleague: String::new(),
+        manager: "mvellinga".into(),
+        msgid: msgid.into(),
+        status: Some("sent".into()),
+    };
+    let day = Day {
+        manager: "mvellinga".into(),
+        date: "2026-10-29".into(),
+        requests: vec![req("<open@x>", "open totals note"), req("<done@x>", "done totals note"), req("<gone@x>", "gone totals note")],
+        rejects: vec![],
+    };
+    dump(&dir(&w.root).join("2026-10-29-mvellinga.yaml"), &day, true).unwrap();
+
+    let prior = PlanItem {
+        template: "notepad_write_note".into(),
+        at: "09:30".into(),
+        request: "<open@x>".into(),
+        params: [("file_name".to_string(), "lund accruals q4".to_string()), ("body".to_string(), "lund totals\n- 12 400".to_string())].into_iter().collect(),
+        context: "The manager asked for the totals.".into(),
+        ..Default::default()
+    };
+    crate::planner::dump(&w.plan_path("aberg", "2026-10-29"), &crate::planner::DayPlan { persona: "aberg".into(), date: "2026-10-29".into(), items: vec![prior.clone()] }, true).unwrap();
+
+    let at = sent_day.and_hms_opt(0, 0, 0).unwrap().and_utc().timestamp_millis();
+    let mail = |msgid: &str, subject: &str| Message {
+        sender: addr("mvellinga"), delivery_ms: at, body: BODY.into(), cls: "IPM.Note".into(),
+        subject: subject.into(), msgid: msgid.into(), ..Default::default()
+    };
+    let (m_open, m_done, m_gone) = (mail("<open@x>", "open totals note"), mail("<done@x>", "done totals note"), mail("<gone@x>", "gone totals note"));
+    let observed = |id: &str, subject: &str, task: &str| Event::Observed {
+        request: id.into(), manager: "mvellinga".into(), subject: subject.into(), task: task.into(),
+        at: "2026-10-29T09:00".into(), due: None, priority: Priority::Normal,
+    };
+    persona::record(&w.root, "aberg", observed("<open@x>", "open totals note", "notepad_write_note")).unwrap();
+    persona::record(&w.root, "aberg", Event::Started { request: "<open@x>".into(), attempt: "2026-10-29T09:30:notepad_write_note".into(), at: "2026-10-29T09:30".into() }).unwrap();
+    persona::record(&w.root, "aberg", Event::Suspended { request: "<open@x>".into(), at: "2026-10-29T09:35".into(), reason: "temporary failure".into(), until: None }).unwrap();
+    persona::record(&w.root, "aberg", observed("<done@x>", "done totals note", "notepad_write_note")).unwrap();
+    persona::record(&w.root, "aberg", Event::Fulfilled { request: "<done@x>".into(), at: "2026-10-29T09:40".into(), evidence: "file checked".into() }).unwrap();
+    persona::record(&w.root, "aberg", observed("<gone@x>", "gone totals note", "notepad_write_note")).unwrap();
+    persona::record(&w.root, "aberg", Event::Abandoned { request: "<gone@x>".into(), at: "2026-10-29T09:45".into(), reason: "rejected".into() }).unwrap();
+
+    let inbox = vec![m_open.clone(), m_done, m_gone];
+    let got = pending(&w, "aberg", &boss, Some(&inbox), &Policy::default(), next).unwrap();
+    assert_eq!(got, [m_open.clone()], "only the suspended open commitment is eligible again");
+
+    let calls = RefCell::new(0);
+    let mut llm = |_: &str| -> Result<Item> {
+        *calls.borrow_mut() += 1;
+        anyhow::bail!("suspended request must reuse its previous mapping")
+    };
+    let mut decider = |_: &Value, _: &Options| -> Result<Decision> {
+        anyhow::bail!("suspended request must reuse its previous template")
+    };
+    let book = BTreeMap::from([("aberg".to_string(), "Anna Berg".to_string())]);
+    let (items, notes) = candidates(&mut llm, &mut decider, &w, anna, &boss, &got, &ts, next, &book).unwrap();
+    assert_eq!(*calls.borrow(), 0);
+    assert!(notes.is_empty(), "{notes:?}");
+    assert_eq!(items, [prior], "identity, template and parameters stay the same");
+    assert_eq!(items[0].request, "<open@x>");
+
+    persona::record(&w.root, "aberg", Event::Fulfilled { request: "<open@x>".into(), at: "2026-10-30T09:30".into(), evidence: "file checked".into() }).unwrap();
+    assert!(pending(&w, "aberg", &boss, Some(&[m_open]), &Policy::default(), next).unwrap().is_empty());
+}

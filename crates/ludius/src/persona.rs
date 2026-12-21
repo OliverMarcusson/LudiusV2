@@ -223,12 +223,27 @@ impl State {
     /// (no due date last), then oldest observed, then request id. Deterministic for a given state and `now`.
     pub fn attention(&self, now: &str) -> Result<Vec<&Commitment>> {
         let now = time(now)?;
-        let mut out: Vec<&Commitment> = self.commitments.values().filter(|c| c.actionable(now)).collect();
+        Ok(self.ranked(now, self.commitments.values().filter(|c| c.actionable(now))))
+    }
+
+    /// Commitments eligible when planning a new day at `now`: actionable work plus suspended work that
+    /// may be attempted again (no resume time, or one that has passed). Fulfilled and abandoned stay out.
+    pub fn plannable(&self, now: &str) -> Result<Vec<&Commitment>> {
+        let now = time(now)?;
+        Ok(self.ranked(now, self.commitments.values().filter(|c| match c.status {
+            Status::Open | Status::InProgress => true,
+            Status::Suspended => c.until.as_deref().is_none_or(|u| time(u).is_ok_and(|u| u <= now)),
+            Status::Fulfilled | Status::Abandoned => false,
+        })))
+    }
+
+    fn ranked<'a>(&'a self, now: NaiveDateTime, items: impl Iterator<Item = &'a Commitment>) -> Vec<&'a Commitment> {
+        let mut out: Vec<&Commitment> = items.collect();
         out.sort_by_cached_key(|c| {
             let due = c.due.as_deref().and_then(|d| time(d).ok());
             (!c.overdue(now), std::cmp::Reverse(c.priority), due.is_none(), due, time(&c.observed_at).ok(), c.request.clone())
         });
-        Ok(out)
+        out
     }
 
     fn effect(&self, e: &Event) -> Result<Effect> {

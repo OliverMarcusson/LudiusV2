@@ -235,6 +235,55 @@ pub(crate) fn sent_check(done: Option<&Done>) -> Option<(String, String, String,
     d.response.as_ref().map(|r| (r.mailbox.clone(), "inbox".into(), r.subject.clone(), "sent"))
 }
 
+/// After a restart, prove an irreversible task's effect from external state alone: every commit
+/// check must read the effect after `since_ms` against an empty baseline. Unreadable or
+/// baseline-dependent checks are unknown (`None`), never success.
+pub(crate) fn effect_after(task: &mut Task, since_ms: i64) -> Option<bool> {
+    if since_ms <= 0 {
+        return None;
+    }
+    task.started_ms = since_ms;
+    task.mail_before = Some(mail::Seen::new());
+    let (mut any, mut unknown, mut failed) = (false, false, false);
+    macro_rules! check {
+        ($e:expr) => {{
+            any = true;
+            match $e {
+                Ok(Some(true)) => {}
+                Ok(Some(false)) => failed = true,
+                _ => unknown = true,
+            }
+        }};
+    }
+    for d in task.template.subgoals.values().filter_map(|s| s.done.as_ref()) {
+        if let Some(c) = &d.mail {
+            check!(mail_ok(c, task));
+        }
+        if let Some(c) = &d.invite {
+            check!(invite_ok(c, task));
+        }
+        if let Some(c) = &d.response {
+            check!(response_ok(c, task));
+        }
+        if let Some(c) = &d.chat_file {
+            check!(chat_file_ok(c, task));
+        }
+        if let Some(c) = &d.chat_post {
+            check!(chat_post_ok(c, task));
+        }
+        if d.desk {
+            check!(super::desk::verify(task));
+        }
+    }
+    if !any || unknown {
+        None
+    } else if failed {
+        Some(false)
+    } else {
+        Some(true)
+    }
+}
+
 /// Every address a subgoal's sent check mails (To, more To, Cc; or the invitee or organizer).
 pub(crate) fn sent_recipients(done: Option<&Done>, task: &Task) -> Result<Vec<String>> {
     if let Some(c) = done.and_then(|d| d.mail.as_ref()) {
