@@ -14,10 +14,7 @@ channel framing, the observer's file read) is covered offline by `cargo test -p 
       clone sources); clones are created into it. Check: `ludius vm state` on a VM outside the pool is refused
       (PERMISSION_DENIED) and nothing in `/var/log/pve/tasks` names it.
 - [ ] `ss -ltnp` shows only the gRPC and monitor ports; `/run/ludius-agent` is created 0700 (screendump scratch).
-- [ ] Monitor at its public address: Tailscale on the box, `tailscale serve` to 127.0.0.1:7452 (or `:7453` behind the local Host-fixing Caddy), homelab Caddy
-      with Claustra login. Follow `infra/console/README.md` (bring-up, homelab steps, verification, teardown). Console
-      environment: `CONSOLE_ALLOWED_ORIGINS=<that address>` and `CONSOLE_ROOT`. Check: `infra/console/check.sh`
-      passes, and the monitor streams after the Claustra login.
+- [ ] Console: `ludius-console` serves `CONSOLE_ROOT` on 127.0.0.1:7452 and streams the VMs.
 
 ## 2. VM config (template)
 

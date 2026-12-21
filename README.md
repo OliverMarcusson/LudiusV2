@@ -17,7 +17,7 @@ Built on Proxmox. An LLM planner (via OpenRouter, default `deepseek/deepseek-v4.
 | `data/` | Templates (Outlook, Word, Excel, PowerPoint, Notepad, WordPad, Explorer, Edge, Mattermost chat, PowerShell), personas, intranet pages and downloads, capabilities, hand-written task instances |
 | `web/console/` | Operator console UI (React, shadcn/ui, Vite), served by `ludius-console` |
 | `fixtures/` | Recorded snapshots + console frames + expected choices for offline replay |
-| `infra/` | Packer + Ansible provisioning for Proxmox (`packer/`, `ansible/`), compose stack (`compose/`, `box/`), Tailscale/Caddy console exposure (`console/`), and the [local Hyper-V lab](infra/hyperv/local/README.md) |
+| `infra/` | Packer + Ansible provisioning for Proxmox (`packer/`, `ansible/`), compose stack (`compose/`, `box/`), and the [local Hyper-V lab](infra/hyperv/local/README.md) |
 | `guest/` | Test fixture apps (`drawnapp/`, `javaapp/`) |
 
 ## Setup
@@ -54,7 +54,7 @@ CONSOLE_ROOT=web/console/dist LUDIUS_RUNS=runs LUDIUS_DATA=data cargo run -p lud
 cd web/console && bun run dev                                       # dev server, proxies /api to 127.0.0.1:7452
 ```
 
-`ludius-console` listens on `CONSOLE_LISTEN` (default `127.0.0.1:7452`) with read-only access to the range: it cannot send input or change VM state. Only VMs whose names match `CONSOLE_INCLUDE` (default `^ludius-`) are listed or served. WebSocket streams and write routes check `Origin` against `CONSOLE_ALLOWED_ORIGINS` (semicolon- or comma-separated exact origins), and every request checks `Host` against `CONSOLE_ALLOWED_HOSTS` (default `127.0.0.1;localhost`) against DNS rebinding. It has no built-in authentication, so keep it on loopback or behind an authenticated reverse proxy ([infra/console/README.md](infra/console/README.md)).
+`ludius-console` listens on `CONSOLE_LISTEN` (default `127.0.0.1:7452`) with read-only access to the range: it cannot send input or change VM state. Only VMs whose names match `CONSOLE_INCLUDE` (default `^ludius-`) are listed or served. WebSocket streams and write routes check `Origin` against `CONSOLE_ALLOWED_ORIGINS` (semicolon- or comma-separated exact origins), and every request checks `Host` against `CONSOLE_ALLOWED_HOSTS` (default `127.0.0.1;localhost`) against DNS rebinding. It has no built-in authentication, so keep it on loopback or behind an authenticated reverse proxy.
 
 The console includes **Overview** (desktop feeds, offline personas, interaction popups and latest recorded day), **Status** (warp/ops progress and persona state), **Company** (narrative, projects, calendar and reporting relationships), **People** (persona styles, hours and pacing), and **Daybook** (planned items beside recorded outcomes, abandonment reasons and controller checks). Date/person links are shareable. Daybook uses the latest run in an append-only day log; the full record retains earlier attempts. Verified connections come from the recent interaction feed, not from planned handoffs.
 
@@ -69,7 +69,6 @@ The header also shows two OpenRouter counters, **Decision calls** (Decisions API
 ```bash
 CARGO_INCREMENTAL=0 cargo test --workspace
 cd web/console && bun install --frozen-lockfile && bun run lint && bun run build
-bash infra/console/test.sh
 ```
 
 On Windows (to verify the guest observer's Win32/UIA3/DXGI code):

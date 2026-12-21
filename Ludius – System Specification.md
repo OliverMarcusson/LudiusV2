@@ -423,7 +423,7 @@ fixtures/                  recorded observations for offline tests
 
 - Rust (Linux): `cargo test --workspace` including fixture replay.
 - Observer (Windows): `cargo test -p ludius-observer` and `cargo build -p ludius-observer --features uiaccess`.
-- Console: `bun run lint` and `bun run build` in `web/console`, plus `infra/console/test.sh`.
+- Console: `bun run lint` and `bun run build` in `web/console`.
 - Contract tests against the hypervisor on merges to main; range test runs nightly in compressed mode.
 
 ### Open questions and risks
