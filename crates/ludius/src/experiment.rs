@@ -271,7 +271,7 @@ pub fn run(root: &Path) -> Result<Report> {
 
     // The manager consumes the delivered attachment; confirmation is persisted separately from
     // the task outcome and the persona journal.
-    let confirmation = manager_confirm(root)?;
+    let _confirmation = manager_confirm(root)?;
 
     // Retrying the irreversible send in a fresh runner and desk must skip it and deliver nothing new.
     let send = day3_plan.items.iter().find(|it| it.template == "outlook_send_attachment").context("send item missing")?.clone();
