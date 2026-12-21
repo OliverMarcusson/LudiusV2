@@ -185,6 +185,107 @@ fn denied_escalation_abandons_the_task_and_the_day_goes_on() {
 }
 
 #[test]
+fn failed_attempt_suspends_and_later_work_resumes_to_in_progress_and_fulfills() -> Result<()> {
+    use crate::persona::{self, Event, Status};
+    let log = log("failed-attempt");
+    let root = log.path.with_extension(format!("memory-{}", rand::random::<u64>()));
+    let date = NaiveDate::from_ymd_opt(2026, 11, 3).unwrap();
+    let user = "aberg";
+    let mail = PlanItem { template: "outlook_send_mail".into(), at: "09:00".into(), request: "m2".into(), ..Default::default() };
+    persona::record(&root, user, Event::Observed {
+        request: mail.request.clone(), manager: "boss".into(), subject: "Report".into(),
+        task: mail.template.clone(), at: "2026-11-02T09:00".into(), due: None, priority: Default::default(),
+    })?;
+    let mut day = DayRunner::new(crate::planner::templates()?, &log, Clock::Compressed, 0);
+    day.memory = Some((root.clone(), user.into()));
+    let state = || persona::load(&root, user).unwrap().get("m2").unwrap().clone();
+    day.track(date, &mail, None)?;
+    assert_eq!(state().status, Status::InProgress);
+    let failed = Outcome { status: "failed".into(), steps: 2, reason: "request: request check failed".into(), subgoals_done: vec![], request_evidence: None };
+    day.track(date, &mail, Some(&failed))?;
+    let c = state();
+    assert_eq!(c.status, Status::Suspended);
+    assert!(!c.status.closed());
+    assert_eq!(c.attempts, 1);
+    assert_eq!(c.until, None);
+    assert!(c.reason.as_deref().unwrap().contains("failed"));
+    assert!(c.evidence.is_none() && c.closed_at.is_none());
+
+    let next = date.succ_opt().unwrap();
+    let retry = PlanItem { at: "10:00".into(), ..mail.clone() };
+    day.track(next, &retry, None)?;
+    let c = state();
+    assert_eq!(c.status, Status::InProgress);
+    assert_eq!(c.attempts, 2);
+    assert!(c.reason.is_none() && c.until.is_none());
+    let done = Outcome { status: "done".into(), steps: 3, reason: "request: matches".into(), subgoals_done: vec![], request_evidence: Some("sent mail verified".into()) };
+    day.track(next, &retry, Some(&done))?;
+    let c = state();
+    assert_eq!(c.status, Status::Fulfilled);
+    assert!(c.status.closed());
+    assert_eq!(c.attempts, 2);
+    assert_eq!(c.evidence.as_deref(), Some("outlook_send_mail: sent mail verified"));
+    assert_eq!(c.closed_at.as_deref(), Some("2026-11-04T10:00"));
+    Ok(())
+}
+
+#[test]
+fn explicit_abandonment_is_terminal_and_unreadable_outcome_never_claims_an_outcome() -> Result<()> {
+    use crate::persona::{self, Event, Status};
+    let log = log("abandon-terminal");
+    let root = log.path.with_extension(format!("memory-{}", rand::random::<u64>()));
+    let date = NaiveDate::from_ymd_opt(2026, 11, 3).unwrap();
+    let user = "aberg";
+    let mut day = DayRunner::new(crate::planner::templates()?, &log, Clock::Compressed, 0);
+    day.memory = Some((root.clone(), user.into()));
+    let state = |id: &str| persona::load(&root, user).unwrap().get(id).unwrap().clone();
+
+    let abandoned_item = PlanItem { template: "outlook_send_mail".into(), at: "09:00".into(), request: "m3".into(), ..Default::default() };
+    persona::record(&root, user, Event::Observed {
+        request: "m3".into(), manager: "boss".into(), subject: "Abandoned".into(),
+        task: abandoned_item.template.clone(), at: "2026-11-02T09:00".into(), due: None, priority: Default::default(),
+    })?;
+    day.track(date, &abandoned_item, None)?;
+    let abandoned = Outcome { status: "abandoned".into(), steps: 0, reason: "start: file baseline unreadable".into(), subgoals_done: vec![], request_evidence: None };
+    day.track(date, &abandoned_item, Some(&abandoned))?;
+    let c = state("m3");
+    assert_eq!(c.status, Status::Abandoned);
+    assert!(c.status.closed());
+    assert!(c.reason.as_deref().unwrap().contains("abandoned"));
+    assert_eq!(c.closed_at.as_deref(), Some("2026-11-03T09:00"));
+    // Later work cannot reopen a terminally abandoned commitment.
+    let later = PlanItem { at: "10:00".into(), ..abandoned_item.clone() };
+    day.track(date.succ_opt().unwrap(), &later, None)?;
+    assert_eq!(state("m3").status, Status::Abandoned);
+    assert_eq!(state("m3").attempts, 1);
+
+    let unknown_item = PlanItem { template: "outlook_send_mail".into(), at: "11:00".into(), request: "m4".into(), ..Default::default() };
+    persona::record(&root, user, Event::Observed {
+        request: "m4".into(), manager: "boss".into(), subject: "Unreadable".into(),
+        task: unknown_item.template.clone(), at: "2026-11-02T09:00".into(), due: None, priority: Default::default(),
+    })?;
+    day.track(date, &unknown_item, None)?;
+    let unknown = Outcome { status: "unknown".into(), steps: 2, reason: "send_button: outside check unreadable".into(), subgoals_done: vec![], request_evidence: None };
+    day.track(date, &unknown_item, Some(&unknown))?;
+    let c = state("m4");
+    assert_eq!(c.status, Status::Suspended);
+    assert!(!c.status.closed());
+    assert!(c.reason.as_deref().unwrap().contains("unknown"));
+    assert!(c.evidence.is_none() && c.closed_at.is_none());
+    // Done without outside evidence cannot fulfil the commitment.
+    let unproven = Outcome { status: "done".into(), steps: 2, reason: String::new(), subgoals_done: vec![], request_evidence: None };
+    day.track(date, &unknown_item, Some(&unproven))?;
+    assert_eq!(state("m4").status, Status::Suspended);
+    // A later verified outside check still closes it, even after an unreadable attempt.
+    let proven = Outcome { status: "done".into(), steps: 2, reason: "request: matches".into(), subgoals_done: vec![], request_evidence: Some("sent mail verified".into()) };
+    day.track(date, &unknown_item, Some(&proven))?;
+    let c = state("m4");
+    assert_eq!(c.status, Status::Fulfilled);
+    assert_eq!(c.evidence.as_deref(), Some("outlook_send_mail: sent mail verified"));
+    Ok(())
+}
+
+#[test]
 fn commitment_survives_restart_and_only_closes_on_verified_delivery() -> Result<()> {
     use crate::persona::{self, Event, Status};
     let log = log("commitment");

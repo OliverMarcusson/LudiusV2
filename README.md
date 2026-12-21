@@ -98,7 +98,7 @@ The [office roadmap](docs/office-plan.md) lists the ten implementation prioritie
 
 ## Persona commitments and performance
 
-Manager requests are recorded in `runs/world/personas/<user>/journal.jsonl`. Replay reconstructs commitments after restarts. A checked file save remains pending until delivery is verified. Inspect a persona at a logical range time with `ludius mind aberg 2026-12-19T09:00`. New manager requests currently start at normal priority with no due date. The optional persona setting `manager_priority_minutes` gives eligible manager messages a head start in mail selection.
+Manager requests are recorded in `runs/world/personas/<user>/journal.jsonl`. Replay reconstructs commitments after restarts. A failed or unreadable task attempt suspends a commitment without closing it; later work resumes it, and only an explicit abandonment closes it terminally. A checked file save remains pending until delivery is verified. Inspect a persona at a logical range time with `ludius mind aberg 2026-12-19T09:00`. New manager requests currently start at normal priority with no due date. The optional persona setting `manager_priority_minutes` gives eligible manager messages a head start in mail selection.
 
 Deploy `data/skills` beside `data/templates`. Outlook templates expand shared subgoals before validation and substitution. Destructive permissions stay in the calling template.
 

@@ -293,18 +293,29 @@ impl<'r> DayRunner<'r> {
             return Ok(()); // A plan made before journals existed is still playable.
         }
         let at = Self::logical(day, &item.at);
+        let describe = |o: &Outcome| {
+            let why = o.reason.trim().replace(['\r', '\n'], " ");
+            if why.is_empty() { format!("{}: {}", item.template, o.status) } else { format!("{}: {}: {why}", item.template, o.status) }
+        };
         let event = match outcome {
             None => Event::Started { request, attempt: format!("{at}:{}", item.template), at },
-            Some(o) if o.status != "done" => Event::Abandoned { request, at, reason: format!("{}: {}", item.template, o.status) },
-            Some(o) if o.request_evidence.is_none() => return Ok(()),
-            Some(_) if self.templates[&item.template].cap() == "file.write" => Event::Suspended {
+            Some(o) if o.status == "done" && o.request_evidence.is_none() => return Ok(()),
+            Some(o) if o.status == "done" && self.templates[&item.template].cap() == "file.write" => Event::Suspended {
                 request, at, until: None, reason: "File checked, awaiting verified delivery".into(),
             },
-            Some(o) => {
+            Some(o) if o.status == "done" => {
                 // Runner returns done for a request only after its task and request checks succeed.
                 let Some(proof) = o.request_evidence.as_deref().filter(|s| !s.is_empty()) else { return Ok(()) };
                 Event::Fulfilled { request, at, evidence: format!("{}: {proof}", item.template) }
             }
+            // A failed request check is temporary: keep the commitment open and resumable.
+            Some(o) if o.status == "failed" => Event::Suspended { request, at, until: None, reason: describe(o) },
+            // An unreadable outcome is neither success nor failure: suspend without closing or claiming an outcome.
+            Some(o) if o.status == "unknown" => Event::Suspended { request, at, until: None, reason: describe(o) },
+            // Only explicit abandonment closes the commitment terminally.
+            Some(o) if o.status == "abandoned" => Event::Abandoned { request, at, reason: describe(o) },
+            // Never infer terminal abandonment from an unrecognized status; keep it resumable.
+            Some(o) => Event::Suspended { request, at, until: None, reason: describe(o) },
         };
         persona::record(root, user, event)
     }

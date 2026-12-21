@@ -43,7 +43,7 @@ pub enum Event {
     },
     /// Work on the commitment started in one attempt (e.g. a plan slot id).
     Started { request: String, attempt: String, at: String },
-    /// Work was set aside; without `until` it waits for an explicit `Resumed`.
+    /// Work was set aside; without `until` it waits for an explicit `Resumed` or a later attempt.
     Suspended {
         request: String,
         at: String,
@@ -51,6 +51,7 @@ pub enum Event {
         #[serde(default)]
         until: Option<String>,
     },
+    /// Suspended work became active again; the commitment is in progress.
     Resumed { request: String, at: String },
     /// An outcome check outside the UI proved the request done; `evidence` says which check and what it saw.
     Fulfilled { request: String, at: String, evidence: String },
@@ -300,7 +301,7 @@ impl State {
             }
             Event::Resumed { .. } => {
                 c.reason = None;
-                c.status = Status::Open;
+                c.status = Status::InProgress;
                 c.until = None;
             }
             Event::Fulfilled { evidence, .. } => {

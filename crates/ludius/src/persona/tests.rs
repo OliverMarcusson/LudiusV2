@@ -106,6 +106,27 @@ fn suspend_resume_and_stale_retries() {
 }
 
 #[test]
+fn resume_transitions_suspended_work_to_in_progress() {
+    let runs = tmp("resume-state");
+    let r = "<a@x>";
+    record(&runs, "aberg", observed(r, "2026-12-01T09:00", None, Priority::Normal)).unwrap();
+    record(&runs, "aberg", Event::Started { request: r.into(), attempt: "1".into(), at: "2026-12-01T09:10".into() }).unwrap();
+    assert_eq!(load(&runs, "aberg").unwrap().get(r).unwrap().status, Status::InProgress);
+    record(&runs, "aberg", Event::Suspended { request: r.into(), at: "2026-12-01T09:20".into(), reason: "temporary failure".into(), until: Some("2026-12-01T11:00".into()) }).unwrap();
+    assert_eq!(load(&runs, "aberg").unwrap().get(r).unwrap().status, Status::Suspended);
+    record(&runs, "aberg", Event::Resumed { request: r.into(), at: "2026-12-01T09:30".into() }).unwrap();
+    let c = load(&runs, "aberg").unwrap().get(r).unwrap().clone();
+    assert_eq!((c.status, c.attempts), (Status::InProgress, 1));
+    assert!(c.until.is_none() && c.reason.is_none());
+
+    record(&runs, "aberg", Event::Suspended { request: r.into(), at: "2026-12-01T09:40".into(), reason: "temporary failure".into(), until: None }).unwrap();
+    record(&runs, "aberg", Event::Started { request: r.into(), attempt: "2".into(), at: "2026-12-01T10:00".into() }).unwrap();
+    let c = load(&runs, "aberg").unwrap().get(r).unwrap().clone();
+    assert_eq!((c.status, c.attempts), (Status::InProgress, 2));
+    assert!(c.reason.is_none() && c.until.is_none());
+}
+
+#[test]
 fn attention_ranking() {
     let events = [
         observed("plain-old", "2026-12-01T08:00", None, Priority::Normal),
