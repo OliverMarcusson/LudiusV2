@@ -1,7 +1,7 @@
 @import "tailwindcss";
 @import "tw-animate-css";
 @import "shadcn/tailwind.css";
-@import "@fontsource-variable/ibm-plex-sans/wdth.css";
+@import "@fontsource-variable/hanken-grotesk/wght.css";
 
 @custom-variant dark (&:is(.dark *));
 
@@ -9,8 +9,8 @@
   --color-live: var(--live);
   --color-stale: var(--stale);
   --color-lost: var(--lost);
-  --font-heading: "IBM Plex Sans Variable", sans-serif;
-  --font-sans: "IBM Plex Sans Variable", sans-serif;
+  --font-heading: "Hanken Grotesk Variable", sans-serif;
+  --font-sans: "Hanken Grotesk Variable", sans-serif;
   --color-ring: var(--ring);
   --color-input: var(--input);
   --color-border: var(--border);
@@ -40,82 +40,52 @@
 
 :root {
   color-scheme: light;
-  --background: #fafbfa;
-  --foreground: #15191c;
+  --background: #f4f4f6;
+  --foreground: #1d1e21;
   --card: #ffffff;
-  --card-foreground: #15191c;
+  --card-foreground: #1d1e21;
   --popover: #ffffff;
-  --popover-foreground: #15191c;
-  --primary: #1c6b5a;
+  --popover-foreground: #1d1e21;
+  --primary: #2459c4;
   --primary-foreground: #ffffff;
-  --secondary: #e6ebeb;
-  --secondary-foreground: #15191c;
-  --muted: #eaeeee;
-  --muted-foreground: #56606a;
-  --accent: #e6ebeb;
-  --accent-foreground: #15191c;
+  --secondary: #e4e5e9;
+  --secondary-foreground: #1d1e21;
+  --muted: #e9eaed;
+  --muted-foreground: #5a5c64;
+  --accent: #e4e5e9;
+  --accent-foreground: #1d1e21;
   --destructive: #b42318;
-  --border: #dadfe3;
-  --input: #c4cbd1;
-  --ring: #2b8570;
+  --border: #d9dade;
+  --input: #bfc1c8;
+  --ring: #2459c4;
   --radius: 0.5rem;
-  --live: #1663b8;
+  --live: #1c7a4b;
   --stale: #8f5400;
   --lost: #b42318;
 }
 :root.dark {
   color-scheme: dark;
-  --background: #0c1011;
-  --foreground: #eef1f3;
-  --card: #141a1b;
-  --card-foreground: #eef1f3;
-  --popover: #1a2122;
-  --popover-foreground: #eef1f3;
-  --primary: #63c7ab;
-  --primary-foreground: #06211a;
-  --secondary: #222b2c;
-  --secondary-foreground: #eef1f3;
-  --muted: #1e2627;
-  --muted-foreground: #a9b2ba;
-  --accent: #222b2c;
-  --accent-foreground: #eef1f3;
+  --background: #222326;
+  --foreground: #f4f4f5;
+  --card: #2d2f33;
+  --card-foreground: #f4f4f5;
+  --popover: #2d2f33;
+  --popover-foreground: #f4f4f5;
+  --primary: #7fb0ff;
+  --primary-foreground: #0b1a33;
+  --secondary: #393b41;
+  --secondary-foreground: #f4f4f5;
+  --muted: #303237;
+  --muted-foreground: #aeb0b6;
+  --accent: #393b41;
+  --accent-foreground: #f4f4f5;
   --destructive: #ff7b72;
-  --border: #273132;
-  --input: #3a4648;
-  --ring: #63c7ab;
-  --live: #6cb4f2;
+  --border: #3e4046;
+  --input: #53565e;
+  --ring: #7fb0ff;
+  --live: #7ed0a0;
   --stale: #e6a940;
   --lost: #ff7b72;
-}
-
-/* The masthead redefines the tokens, so every component inside it follows without variants. */
-.band {
-  --band: #0f4a3d;
-  --background: var(--band);
-  --foreground: #f1f8f5;
-  --card: #1b5548;
-  --muted: #2a6154;
-  --muted-foreground: #b3d3c9;
-  --accent: #2a6154;
-  --accent-foreground: #f1f8f5;
-  --primary: #a4ead3;
-  --primary-foreground: #06211a;
-  --border: #356b5f;
-  --input: #4a7d71;
-  --ring: #a4ead3;
-  --live: #9fd2ff;
-  --stale: #f3c26b;
-  --lost: #ffb0a8;
-  background: var(--band);
-  color: var(--foreground);
-}
-:root.dark .band {
-  --band: #0d3229;
-  --card: #163e34;
-  --muted: #214b40;
-  --accent: #214b40;
-  --border: #28544a;
-  --input: #3a675c;
 }
 
 @layer base {

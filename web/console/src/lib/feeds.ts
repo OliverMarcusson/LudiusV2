@@ -219,7 +219,6 @@ export function useStream(
   width: number,
   enabled: boolean,
   canvas: RefObject<HTMLCanvasElement | null>,
-  onFrame: () => void,
   keepAlive = false,
 ): Stream {
   const [stats, setStats] = useState<Stream>({ at: null, fps: 0, error: null })
@@ -260,7 +259,6 @@ export function useStream(
           count++
           last = Date.now()
           error = null
-          onFrame()
         } catch {
         } finally {
           drawing = false
@@ -287,7 +285,7 @@ export function useStream(
       window.clearInterval(tick)
       ws?.close()
     }
-  }, [vm, width, enabled, visible, keepAlive, canvas, onFrame])
+  }, [vm, width, enabled, visible, keepAlive, canvas])
 
   return stats
 }

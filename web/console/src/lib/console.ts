@@ -362,6 +362,13 @@ const activities: Record<string, string> = {
   wordpad_formatted_note: "Write a formatted note in WordPad"
 }
 export const activityName = (name: string) => activities[name] ?? "Other activity"
+const ing = (verb: string) => (verb.endsWith("e") ? verb.slice(0, -1) : verb) + "ing"
+/** What a running persona is on, from its "template step" detail: "Read an email" becomes "Reading an email".
+ *  "Rename and move a file" has two verbs, so a word after "and" changes too. */
+export function currentActivity(detail: string | undefined): string | null {
+  const name = activities[detail?.split(" ")[0] ?? ""]
+  return name ? name.replace(/^\w+|(?<= and )\w+/g, ing) : null
+}
 
 export function latestDay(catalog: Catalog, user: string): string | undefined {
   const recorded = catalog.latest?.find((d) => d.user === user)?.date

@@ -63,7 +63,7 @@ export function Tasks() {
             <section key={g} aria-labelledby={`tasks-${g}`} className="grid items-start gap-x-12 gap-y-3 lg:grid-cols-[14rem_1fr]">
               <h2
                 id={`tasks-${g}`}
-                className="flex items-center gap-2.5 text-xl font-semibold tracking-tight font-stretch-80% lg:sticky lg:top-18"
+                className="flex items-center gap-2.5 text-xl font-semibold tracking-tight lg:sticky lg:top-18"
               >
                 <Icon className="size-5 shrink-0 text-primary" aria-hidden />
                 {label}

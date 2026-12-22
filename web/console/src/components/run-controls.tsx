@@ -133,7 +133,7 @@ export function Group({ title, note, wide, children }: { title: string; note?: s
     <fieldset className={cn("mb-10 min-w-0", !wide && "max-w-5xl")}>
       <legend className="sr-only">{title}</legend>
       <div aria-hidden="true" className="mb-4">
-        <p className="text-2xl font-semibold tracking-tight font-stretch-80%">{title}</p>
+        <p className="text-2xl font-semibold tracking-tight">{title}</p>
         {note && <p className="mt-1 max-w-prose text-sm text-muted-foreground">{note}</p>}
       </div>
       {children}
@@ -633,7 +633,7 @@ export function RunManager({ catalog }: { catalog: Catalog | null }) {
 
             </div>
             <aside aria-label="Run summary" className="rounded-xl bg-muted p-6 lg:sticky lg:top-20">
-              <h2 className="text-2xl font-semibold tracking-tight font-stretch-80%">This run</h2>
+              <h2 className="text-2xl font-semibold tracking-tight">This run</h2>
               <dl className="mt-4 space-y-3 text-sm">
                 {(
                   [

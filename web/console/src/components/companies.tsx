@@ -377,7 +377,7 @@ function Catalogue() {
       </section>
 
       <section aria-label="New company">
-        <h2 className="pt-8 text-4xl font-semibold tracking-tight font-stretch-80%">New company</h2>
+        <h2 className="pt-8 text-4xl font-semibold tracking-tight">New company</h2>
         <div className="mt-4">
           {job === null ? null : job.enabled ? <NewCompany job={job} onStarted={setStarted} /> : <ReadOnly />}
         </div>

@@ -83,24 +83,24 @@ function Host({ s }: { s: InfraStatus }) {
       <dl className="grid grid-cols-2 gap-x-6 gap-y-3 sm:grid-cols-4">
         <div>
           <dt className="text-sm text-muted-foreground">RAM available</dt>
-          <dd className="text-3xl font-semibold tabular-nums font-stretch-80%">
+          <dd className="text-3xl font-semibold tabular-nums">
             {gb(h.mem_available_mb)} <span className="text-base font-normal text-muted-foreground">of {gb(h.mem_total_mb)}</span>
           </dd>
           <ProgressBar className="mt-1.5" value={used * 100} tone={used > 0.85 ? "bg-lost" : undefined} />
         </div>
         <div>
           <dt className="text-sm text-muted-foreground">CPU load</dt>
-          <dd className="text-3xl font-semibold tabular-nums font-stretch-80%">
+          <dd className="text-3xl font-semibold tabular-nums">
             {h.load[0].toFixed(1)} <span className="text-base font-normal text-muted-foreground">on {h.cpus} CPUs</span>
           </dd>
         </div>
         <div>
           <dt className="text-sm text-muted-foreground">Disk free</dt>
-          <dd className="text-3xl font-semibold tabular-nums font-stretch-80%">{h.disk_free_gb.toFixed(0)} GB</dd>
+          <dd className="text-3xl font-semibold tabular-nums">{h.disk_free_gb.toFixed(0)} GB</dd>
         </div>
         <div>
           <dt className="text-sm text-muted-foreground">Host agent</dt>
-          <dd className="text-3xl font-semibold font-stretch-80%">{h.agent ? "Up" : <span className="text-lost">Down</span>}</dd>
+          <dd className="text-3xl font-semibold">{h.agent ? "Up" : <span className="text-lost">Down</span>}</dd>
         </div>
       </dl>
     </Group>

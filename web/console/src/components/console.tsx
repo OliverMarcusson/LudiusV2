@@ -19,6 +19,7 @@ import { CompanyLogo, LogoButton, Portrait, PortraitButton, PortraitStatus } fro
 import { ThemeButton } from "./theme";
 import { MastheadSlot } from "@/lib/masthead";
 import { Masthead } from "./masthead";
+import { RangeActivity } from "@/components/range-activity";
 import { ProgressBar } from "./progress-bar";
 import { Tasks } from "./tasks";
 import { Companies } from "./companies";
@@ -106,7 +107,7 @@ function Section({
   return (
     <section>
       <div className="mb-5 flex items-baseline justify-between gap-4">
-        <h2 className="text-2xl font-semibold tracking-tight font-stretch-80%">{title}</h2>
+        <h2 className="text-2xl font-semibold tracking-tight">{title}</h2>
         {action}
       </div>
       {children}
@@ -168,7 +169,7 @@ export default function Console() {
           Skip to content
         </a>
         <header
-          className="sticky top-0 z-40 flex flex-wrap items-stretch gap-x-6 band border-b px-4 sm:px-6 lg:h-13 lg:flex-nowrap"
+          className="sticky top-0 z-40 flex flex-wrap items-stretch gap-x-6 bg-background px-4 sm:px-6 lg:h-14 lg:flex-nowrap"
           aria-label="Console"
         >
           <a
@@ -205,20 +206,20 @@ export default function Console() {
                 href={`#/${key}`}
                 aria-current={active === key ? "page" : undefined}
                 className={cn(
-                  "relative flex shrink-0 items-center px-2 text-sm transition-colors font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                  "relative flex shrink-0 my-1 items-center rounded-md px-2.5 text-sm transition-colors font-medium lg:my-3 outline-none focus-visible:ring-2 focus-visible:ring-ring",
                   active === key
                     ? "text-foreground"
                     : "text-muted-foreground hover:text-foreground",
                 )}
               >
-                {label}
                 {active === key && (
                   <motion.span
-                    layoutId="tab-underline"
-                    className="absolute inset-x-2 bottom-0 h-0.5 rounded-full bg-primary"
+                    layoutId="tab"
+                    className="absolute inset-0 rounded-md bg-secondary"
                     transition={{ type: "spring", stiffness: 500, damping: 40 }}
                   />
                 )}
+                <span className="relative">{label}</span>
               </a>
             ))}
           </nav>
@@ -227,16 +228,15 @@ export default function Console() {
             <ThemeButton />
           </div>
         </header>
-        <div className="band px-4 sm:px-6">
-          <div
-            ref={setSlot}
-            className={cn("mx-auto min-h-28 w-full", active !== "overview" && "max-w-7xl")}
-          />
-        </div>
+        {active !== "overview" && (
+          <div className="px-4 sm:px-6">
+            <div ref={setSlot} className="mx-auto min-h-24 w-full max-w-7xl" />
+          </div>
+        )}
         <main
           id="content"
           tabIndex={-1}
-          className="flex-1 px-4 py-8 outline-none sm:px-6 sm:py-10"
+          className={cn("flex-1 px-4 outline-none sm:px-6", active === "overview" ? "pt-2 pb-6" : "pt-4 pb-12")}
         >
           <div
             className={cn(
@@ -300,16 +300,11 @@ export default function Console() {
             </AnimatePresence>
           </div>
         </main>
-        <footer className="border-t px-4 py-3 text-xs text-muted-foreground sm:px-6">
-          <div
-            className={cn(
-              "mx-auto w-full",
-              active !== "overview" && "max-w-7xl",
-            )}
-          >
-            Ludius / {catalog?.company?.company ?? "Training range"}
-          </div>
-        </footer>
+        {active !== "overview" && (
+          <footer className="border-t px-4 py-3 text-xs text-muted-foreground sm:px-6">
+            <div className="mx-auto w-full max-w-7xl">Ludius / {catalog?.company?.company ?? "Training range"}</div>
+          </footer>
+        )}
         <Toaster position="bottom-right" />
       </div>
       </MastheadSlot>
@@ -375,6 +370,7 @@ function Status({ catalog }: { catalog: Catalog | null }) {
           or from the CLI with ludius range warp.
         </PageHeading>
         {run.ops && <Ops ops={run.ops} />}
+        <RangeActivity />
       </div>
     );
   return (
@@ -385,7 +381,7 @@ function Status({ catalog }: { catalog: Catalog | null }) {
           logical && (
           <div className="sm:text-right">
             <p className="text-sm text-muted-foreground">Range clock</p>
-            <p className="font-mono text-5xl leading-tight font-semibold tabular-nums">
+            <p className="text-4xl leading-tight font-semibold tabular-nums">
               {logical.toISOString().slice(11, 16)}
               <motion.span
                 key={logical.getUTCSeconds()}
@@ -511,6 +507,7 @@ function Status({ catalog }: { catalog: Catalog | null }) {
         </Section>
       )}
       {run.ops && <Ops ops={run.ops} />}
+      <RangeActivity />
       <p className="text-xs text-muted-foreground tabular-nums">
         Last journal entry {fmtElapsed((run.ageMs ?? 0) + Math.max(0, now - (state.at ?? now)))} ago.
       </p>
@@ -597,7 +594,7 @@ function Company({ catalog }: { catalog: Catalog | null }) {
           </div>
         </div>
         <section>
-          <h2 className="mb-3 text-2xl font-semibold tracking-tight font-stretch-80%">Projects</h2>
+          <h2 className="mb-3 text-2xl font-semibold tracking-tight">Projects</h2>
           <ul className="divide-y text-sm">
             {company.projects.map((project, i) => (
               <motion.li
@@ -754,7 +751,7 @@ function People({ catalog, user }: { catalog: Catalog | null; user?: string }) {
         <ProfileHeader person={selected} />
         <div className="grid items-start gap-x-20 gap-y-10 lg:grid-cols-[3fr_2fr]">
           <section>
-            <h2 className="mb-4 text-2xl font-semibold tracking-tight font-stretch-80%">Style & habits</h2>
+            <h2 className="mb-4 text-2xl font-semibold tracking-tight">Style & habits</h2>
             <div className="space-y-8">
               <p className="max-w-prose text-xl leading-relaxed text-pretty">
                 {selected.style || "No style recorded."}
@@ -771,7 +768,7 @@ function People({ catalog, user }: { catalog: Catalog | null; user?: string }) {
             </div>
           </section>
           <section>
-            <h2 className="mb-4 text-2xl font-semibold tracking-tight font-stretch-80%">At their desk</h2>
+            <h2 className="mb-4 text-2xl font-semibold tracking-tight">At their desk</h2>
             <div>
               <dl className="divide-y border-y text-sm">
                 <Fact term="Account">{selected.user}</Fact>
@@ -847,7 +844,7 @@ function People({ catalog, user }: { catalog: Catalog | null; user?: string }) {
               >
                 <Portrait person={person} className="size-16" />
                 <div className="grid min-w-0 flex-1 items-baseline gap-x-8 md:grid-cols-[1.4fr_1.4fr_1fr_auto]">
-                  <h2 className="truncate text-2xl font-semibold tracking-tight font-stretch-80% group-hover:text-primary">
+                  <h2 className="truncate text-2xl font-semibold tracking-tight group-hover:text-primary">
                     {person.name}
                   </h2>
                   <p className="truncate">{person.role}</p>
@@ -1144,7 +1141,7 @@ function DaybookView({
       </div>
       <DayEvidence day={day} />
       <div className="mt-10 mb-5 flex items-center justify-between gap-4">
-        <h2 className="text-2xl font-semibold tracking-tight font-stretch-80%">Intent & outcome</h2>
+        <h2 className="text-2xl font-semibold tracking-tight">Intent & outcome</h2>
         <Button
           variant="outline"
           size="sm"
@@ -1275,7 +1272,7 @@ function DaybookView({
           </p>
         )}
       <section className="mt-8">
-        <h2 className="mb-3 text-2xl font-semibold tracking-tight font-stretch-80%">Verified connections</h2>
+        <h2 className="mb-3 text-2xl font-semibold tracking-tight">Verified connections</h2>
         <div className="text-sm">
           <SourceNote state={interactions} />
           {connections?.length ? (
