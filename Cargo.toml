@@ -1,6 +1,17 @@
 [workspace]
 resolver = "3"
 members = ["crates/*"]
+# All but ludius-host-agent, which needs Linux (vsock, QEMU sockets): build it with -p or --workspace.
+default-members = [
+    "crates/ludius",
+    "crates/ludius-chat",
+    "crates/ludius-console",
+    "crates/ludius-intranet",
+    "crates/ludius-mail",
+    "crates/ludius-observer",
+    "crates/ludius-proto",
+    "crates/ludius-share",
+]
 exclude = ["crates/.dsh"]
 
 [workspace.package]
