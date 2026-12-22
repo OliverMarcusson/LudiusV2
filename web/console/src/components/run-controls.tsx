@@ -130,13 +130,13 @@ function parseOptionalInt(raw: string): number | null {
 /** A titled section; `wide` puts the title above the content instead of beside it (for tables). */
 export function Group({ title, note, wide, children }: { title: string; note?: string; wide?: boolean; children: ReactNode }) {
   return (
-    <fieldset className={cn("grid gap-x-8 gap-y-4 border-t py-5", !wide && "lg:grid-cols-[14rem_1fr]")}>
+    <fieldset className={cn("mb-10 min-w-0", !wide && "max-w-5xl")}>
       <legend className="sr-only">{title}</legend>
-      <div aria-hidden="true">
-        <p className="text-sm font-medium">{title}</p>
-        {note && <p className="mt-1 text-xs leading-snug text-muted-foreground">{note}</p>}
+      <div aria-hidden="true" className="mb-4">
+        <p className="text-2xl font-semibold tracking-tight font-stretch-80%">{title}</p>
+        {note && <p className="mt-1 max-w-prose text-sm text-muted-foreground">{note}</p>}
       </div>
-      <div className="min-w-0">{children}</div>
+      {children}
     </fieldset>
   );
 }
@@ -166,12 +166,12 @@ function SwitchRow({
   onChange: (v: boolean) => void;
 }) {
   return (
-    <div className="flex items-start justify-between gap-3 rounded-md border bg-background/60 p-3">
+    <div className="flex items-start justify-between gap-6 py-3">
       <div>
-        <label htmlFor={id} className="block text-xs font-medium text-foreground">
+        <label htmlFor={id} className="block text-sm font-medium text-foreground">
           {label}
         </label>
-        <p className="mt-0.5 text-[11px] leading-snug text-muted-foreground">{note}</p>
+        <p className="mt-0.5 text-sm leading-snug text-muted-foreground">{note}</p>
       </div>
       <Switch id={id} checked={checked} onCheckedChange={onChange} />
     </div>
@@ -180,7 +180,7 @@ function SwitchRow({
 
 function ActiveRun({ ctrl, pending, onStop }: { ctrl: RunControl; pending: boolean; onStop: () => void }) {
   return (
-    <div className="flex flex-wrap items-center justify-between gap-4 border-y py-4">
+    <div className="flex flex-wrap items-center justify-between gap-4 border-y py-5">
       <div className="flex min-w-0 items-center gap-3">
         <span className="size-2 shrink-0 rounded-full bg-live" aria-hidden="true" />
         <div className="min-w-0">
@@ -353,23 +353,13 @@ export function RunManager({ catalog }: { catalog: Catalog | null }) {
 
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="text-2xl font-semibold tracking-tight">Runs</h1>
-        <p className="mt-1 text-sm text-muted-foreground">
-          Start one run at a time. Follow planning and progress on{" "}
-          <a className="link" href="#/status">
-            Status
-          </a>
-          .
-        </p>
-      </div>
-
       <section aria-label="Run manager">
         {ctrl.active ? (
           <ActiveRun ctrl={ctrl} pending={pending === "stop"} onStop={onStop} />
         ) : (
-          <form onSubmit={onStart}>
-            <div className="pb-5">
+          <form onSubmit={onStart} className="grid items-start gap-x-16 gap-y-8 lg:grid-cols-[minmax(0,1fr)_19rem]">
+            <div className="min-w-0">
+            <div className="mb-10">
               <Label>Run type</Label>
               <ToggleGroup
                 type="single"
@@ -506,7 +496,7 @@ export function RunManager({ catalog }: { catalog: Catalog | null }) {
             </Group>
 
             <Group title="Personas" note={`${effectiveUsers.length} of ${people.length} selected`}>
-              <div className="mb-2 flex gap-2">
+              <div className="mb-2 -ml-2.5 flex gap-1">
                 <Button type="button" variant="ghost" size="sm" onClick={() => setSelected(null)}>
                   All
                 </Button>
@@ -526,11 +516,11 @@ export function RunManager({ catalog }: { catalog: Catalog | null }) {
                       className={cn(
                         "inline-flex h-9 items-center gap-2 rounded-md border px-2.5 text-sm transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring",
                         on
-                          ? "border-foreground/40 bg-accent text-foreground"
-                          : "border-border bg-background text-muted-foreground opacity-65 hover:opacity-100",
+                          ? "border-primary/50 bg-primary/10 text-foreground"
+                          : "border-border bg-background text-muted-foreground hover:text-foreground",
                       )}
                     >
-                      <Portrait person={p} className="size-5" />
+                      <Portrait person={p} className="size-6" />
                       <span>{p.name}</span>
                     </button>
                   );
@@ -539,7 +529,7 @@ export function RunManager({ catalog }: { catalog: Catalog | null }) {
             </Group>
 
             <Group title="Behaviour" note="How much the personas talk to each other, and which helpers they get.">
-              <div className="grid gap-4 lg:grid-cols-2">
+              <div className="grid gap-6">
                 <div>
                   <div className="mb-2 flex items-baseline justify-between gap-2">
                     <label htmlFor="gossip-slider" className="text-xs font-medium text-muted-foreground">
@@ -568,7 +558,7 @@ export function RunManager({ catalog }: { catalog: Catalog | null }) {
                     <span>High (3×)</span>
                   </div>
                 </div>
-                <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-1 xl:grid-cols-2">
+                <div className="divide-y border-y">
                   <SwitchRow
                     id="opt-assist"
                     label="LLM assist"
@@ -641,8 +631,27 @@ export function RunManager({ catalog }: { catalog: Catalog | null }) {
               </div>
             </Group>
 
+            </div>
+            <aside aria-label="Run summary" className="rounded-xl bg-muted p-6 lg:sticky lg:top-20">
+              <h2 className="text-2xl font-semibold tracking-tight font-stretch-80%">This run</h2>
+              <dl className="mt-4 space-y-3 text-sm">
+                {(
+                  [
+                    ["When", warp ? `${effectiveStartDate || "No date"}, ${days} ${days === 1 ? "weekday" : "weekdays"}` : production ? `Every day, ${dayAt} ${timezone}` : `Today, ${ctrl.today}`],
+                    ["Pacing", pacing],
+                    ["Who", effectiveUsers.length ? people.filter((p) => effectiveUsers.includes(p.user)).map((p) => p.name).join(", ") : "Nobody selected"],
+                    ["Social", `${socialLabel(social)}, ${formatMultiplier(social)}`],
+                    ["Helpers", [assist && "LLM assist", visual && "visual fallback", adaptive && "adaptive planning", escalate && "auto-escalation"].filter(Boolean).join(", ") || "None"],
+                  ] as const
+                ).map(([term, value]) => (
+                  <div key={term}>
+                    <dt className="text-muted-foreground">{term}</dt>
+                    <dd className="font-medium tabular-nums first-letter:uppercase">{value}</dd>
+                  </div>
+                ))}
+              </dl>
             {(phaseActive || armed) && (
-              <div className="space-y-2 border-t py-3">
+              <div className="mt-5 space-y-2">
                 {phaseActive && (
                   <p className="text-xs text-muted-foreground">
                     A run started outside this console is active. Wait for it to finish before starting a new one.
@@ -658,7 +667,7 @@ export function RunManager({ catalog }: { catalog: Catalog | null }) {
               </div>
             )}
 
-            <div className="flex flex-wrap items-center justify-between gap-3 border-t pt-4">
+            <div className="mt-5 flex flex-col gap-2">
               {!ctrl?.hyperv && <Button
                 type="button"
                 variant="outline"
@@ -670,7 +679,7 @@ export function RunManager({ catalog }: { catalog: Catalog | null }) {
                 <RotateCcw className="size-3.5" aria-hidden="true" />
                 Reset clocks
               </Button>}
-              <Button type="submit" size="sm" disabled={!canStart} variant={armed ? "destructive" : "default"}>
+              <Button type="submit" size="lg" className="h-11 text-base" disabled={!canStart} variant={armed ? "destructive" : "default"}>
                 <Play className="size-3.5" aria-hidden="true" />
                 {pending === "start"
                   ? "Starting…"
@@ -683,6 +692,7 @@ export function RunManager({ catalog }: { catalog: Catalog | null }) {
                       : "Start live run"}
               </Button>
             </div>
+            </aside>
           </form>
         )}
 

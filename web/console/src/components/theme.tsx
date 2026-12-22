@@ -1,4 +1,5 @@
 import { useState, type ReactNode } from "react"
+import { Moon, Sun } from "lucide-react"
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
 import { initialDark, ThemeContext, useTheme } from "@/lib/theme"
 export function ThemeProvider({ children }: { children: ReactNode }) {
@@ -28,11 +29,11 @@ export function ThemeButton() {
       aria-label="Colour theme"
       spacing={0}
     >
-      <ToggleGroupItem value="light" aria-label="Light mode">
-        Light
+      <ToggleGroupItem value="light" aria-label="Light mode" title="Light mode">
+        <Sun />
       </ToggleGroupItem>
-      <ToggleGroupItem value="dark" aria-label="Dark mode">
-        Dark
+      <ToggleGroupItem value="dark" aria-label="Dark mode" title="Dark mode">
+        <Moon />
       </ToggleGroupItem>
     </ToggleGroup>
   )

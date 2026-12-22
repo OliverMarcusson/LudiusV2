@@ -18,6 +18,7 @@ import {
   useInfraJob,
   vmPower,
 } from "@/lib/infra";
+import { ProgressBar } from "./progress-bar";
 import { Group, Label } from "./run-controls";
 
 const FEATURE_LABEL: Record<string, string> = { mail: "Mail", chat: "Chat", intranet: "Intranet", share: "File share" };
@@ -47,7 +48,7 @@ function JobPanel({ job }: { job: InfraJob }) {
   }, [job.logs.length]);
   const failed = !job.active && (job.error !== null || job.exitCode !== 0);
   return (
-    <section aria-label="Infra job" className="border-y py-4">
+    <section aria-label="Infra job" className="border-y py-5">
       <div className="flex items-center gap-3">
         <span
           className={`size-2 shrink-0 rounded-full ${job.active ? "bg-live" : failed ? "bg-lost" : "bg-muted-foreground"}`}
@@ -78,30 +79,28 @@ function Host({ s }: { s: InfraStatus }) {
   const h = s.host;
   const used = 1 - h.mem_available_mb / h.mem_total_mb;
   return (
-    <Group title="Host" note="This machine. Every desktop takes its RAM from here.">
-      <dl className="grid grid-cols-2 gap-x-6 gap-y-3 text-sm sm:grid-cols-4">
+    <Group wide title="Host" note="This machine. Every desktop takes its RAM from here.">
+      <dl className="grid grid-cols-2 gap-x-6 gap-y-3 sm:grid-cols-4">
         <div>
-          <dt className="text-xs text-muted-foreground">RAM available</dt>
-          <dd className="tabular-nums">
-            {gb(h.mem_available_mb)} <span className="text-muted-foreground">of {gb(h.mem_total_mb)}</span>
+          <dt className="text-sm text-muted-foreground">RAM available</dt>
+          <dd className="text-3xl font-semibold tabular-nums font-stretch-80%">
+            {gb(h.mem_available_mb)} <span className="text-base font-normal text-muted-foreground">of {gb(h.mem_total_mb)}</span>
           </dd>
-          <div className="mt-1.5 h-1 rounded-full bg-muted" aria-hidden="true">
-            <div className={`h-1 rounded-full ${used > 0.85 ? "bg-lost" : "bg-foreground/60"}`} style={{ width: `${Math.round(used * 100)}%` }} />
-          </div>
+          <ProgressBar className="mt-1.5" value={used * 100} tone={used > 0.85 ? "bg-lost" : undefined} />
         </div>
         <div>
-          <dt className="text-xs text-muted-foreground">CPU load</dt>
-          <dd className="tabular-nums">
-            {h.load[0].toFixed(1)} <span className="text-muted-foreground">on {h.cpus} CPUs</span>
+          <dt className="text-sm text-muted-foreground">CPU load</dt>
+          <dd className="text-3xl font-semibold tabular-nums font-stretch-80%">
+            {h.load[0].toFixed(1)} <span className="text-base font-normal text-muted-foreground">on {h.cpus} CPUs</span>
           </dd>
         </div>
         <div>
-          <dt className="text-xs text-muted-foreground">Disk free</dt>
-          <dd className="tabular-nums">{h.disk_free_gb.toFixed(0)} GB</dd>
+          <dt className="text-sm text-muted-foreground">Disk free</dt>
+          <dd className="text-3xl font-semibold tabular-nums font-stretch-80%">{h.disk_free_gb.toFixed(0)} GB</dd>
         </div>
         <div>
-          <dt className="text-xs text-muted-foreground">Host agent</dt>
-          <dd>{h.agent ? "Up" : <span className="text-lost">Down</span>}</dd>
+          <dt className="text-sm text-muted-foreground">Host agent</dt>
+          <dd className="text-3xl font-semibold font-stretch-80%">{h.agent ? "Up" : <span className="text-lost">Down</span>}</dd>
         </div>
       </dl>
     </Group>
@@ -190,7 +189,7 @@ function Machines({ s, locked, onStarted }: { s: InfraStatus; locked: boolean; o
   }
   const target = armed && s.vms.find((v) => v.vmid === armed.vmid);
   return (
-    <Group title="Machines" note={s.hyperv ? "Remove shuts down and parks the VM with its disk and checkpoints intact. Adding a desktop reuses an available slot." : "Shut down asks Windows first, then forces it off after three minutes. Remove keeps the disk under removed/ and the mailbox (as shared)."}>
+    <Group wide title="Machines" note={s.hyperv ? "Remove shuts down and parks the VM with its disk and checkpoints intact. Adding a desktop reuses an available slot." : "Shut down asks Windows first, then forces it off after three minutes. Remove keeps the disk under removed/ and the mailbox (as shared)."}>
       {armed && target && armed.op !== "start" && (
         <p role="alert" className="mb-3 flex items-start gap-2 text-sm">
           <TriangleAlert className="mt-0.5 size-4 shrink-0 text-stale" aria-hidden="true" />
@@ -269,7 +268,7 @@ function AddDesktop({ s, locked, onStarted }: { s: InfraStatus; locked: boolean;
                 </SelectContent>
               </Select>
             </div>
-            <Button type="button" size="sm" disabled={locked || pending || !user || problem !== null} onClick={onAdd}>
+            <Button type="button" disabled={locked || pending || !user || problem !== null} onClick={onAdd}>
               <Plus className="size-3.5" aria-hidden="true" />
               {pending ? "Starting…" : "Add desktop"}
             </Button>
@@ -344,7 +343,7 @@ export function Infra() {
   const busy = s?.busy ?? [];
   const locked = !data.enabled || Boolean(job?.active) || busy.length > 0;
   return (
-    <div className="space-y-0">
+    <div>
       {!data.enabled && (
         <p className="mb-4 rounded-md border px-4 py-3 text-sm text-muted-foreground">
           This console is read only. Start it with CONSOLE_RUN_CONTROL=1 or CONSOLE_RUN_SCRIPT to change the lab.

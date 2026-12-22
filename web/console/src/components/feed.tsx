@@ -1,7 +1,8 @@
-import { PictureInPicture2 } from "lucide-react"
+import { Monitor, MonitorOff, PictureInPicture2, Unplug } from "lucide-react"
 import { useCallback, useEffect, useRef, useState } from "react"
 
 import { Button } from "@/components/ui/button"
+import { ProgressBar } from "@/components/progress-bar"
 import { cn } from "@/lib/utils"
 import { STALE_MS, age, frameWidth, useStream, type Vm } from "@/lib/feeds"
 import { personaStatus, type RunPersona } from "@/lib/console"
@@ -94,6 +95,7 @@ export function Feed({
   const frame = useStream(vm.name, width, running && !paused, canvas, onFrame, pip)
   const h = health(vm, frame.at, frame.error, now)
   const shown = running && frame.at !== null
+  const Empty = !running ? MonitorOff : h === "lost" ? Unplug : Monitor
   const ratio = vm.width && vm.height ? `${vm.width} / ${vm.height}` : "16 / 9"
 
   return (
@@ -101,7 +103,8 @@ export function Feed({
       <div
         ref={box}
         className={cn(
-          "desktop-screen relative overflow-hidden rounded-md bg-black ring-1 ring-border group-hover:ring-foreground/45",
+          "desktop-screen relative overflow-hidden rounded-md ring-1 ring-border transition-shadow group-hover:ring-primary",
+          shown ? "bg-black" : "bg-muted/60",
         )}
         style={{ aspectRatio: ratio }}
       >
@@ -122,11 +125,14 @@ export function Feed({
         )}
         {(!shown || h === "lost") && (
           <div className="absolute inset-0 grid place-items-center p-4 text-center text-sm text-muted-foreground">
+            <div className={cn("flex flex-col items-center gap-2", h === "lost" && "rounded-md bg-card/90 px-4 py-3")}>
+            <Empty className="size-6 opacity-70" strokeWidth={1.5} aria-hidden />
             {!running
               ? `${STATE_LABEL[vm.state]}: no desktop to show`
               : h === "lost"
                 ? `Feed lost${frame.error ? `: ${frame.error}` : ""}`
                 : "Waiting for the first frame"}
+            </div>
           </div>
         )}
       </div>
@@ -142,8 +148,8 @@ export function Feed({
           )}
         />
       </div>
-      <figcaption className={cn("flex items-baseline justify-between gap-3", large ? "text-base" : "text-sm")}>
-        <span className="truncate font-medium">{vm.name}</span>
+      <figcaption className={cn("flex items-baseline justify-between gap-3", large ? "text-base" : "text-xs")}>
+        <span className={cn("truncate", large ? "font-medium" : "text-xs text-muted-foreground")}>{vm.name}</span>
         <span className="flex shrink-0 items-baseline gap-3 text-muted-foreground tabular-nums">
           {running && vm.width > 0 && (
             <span>
@@ -173,11 +179,22 @@ export function Feed({
         </span>
       </figcaption>
       {persona && (
-        <p className="break-words text-xs text-muted-foreground">
-          <span className="font-medium text-foreground">{personaStatus(persona)}</span>
-          {persona.items > 0 && ` · ${persona.done} / ${persona.items}`}
-          {persona.detail && !["done", "stopped"].includes(persona.status) && ` · ${persona.detail}`}
-        </p>
+        <div className="text-xs text-muted-foreground">
+          <p className="flex justify-between gap-3 text-sm">
+            <span className="font-medium text-foreground">{personaStatus(persona)}</span>
+            {persona.items > 0 && <span className="tabular-nums">{persona.done} / {persona.items}</span>}
+          </p>
+          {persona.items > 0 && (
+            <ProgressBar
+              className="mt-1.5"
+              value={(persona.done / persona.items) * 100}
+              tone={["failed", "blocked", "unplanned"].includes(persona.status) ? "bg-lost" : undefined}
+            />
+          )}
+          {persona.detail && !["done", "stopped"].includes(persona.status) && (
+            <p className="mt-1.5 break-words">{persona.detail}</p>
+          )}
+        </div>
       )}
     </figure>
   )

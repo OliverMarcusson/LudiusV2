@@ -1,7 +1,7 @@
 @import "tailwindcss";
 @import "tw-animate-css";
 @import "shadcn/tailwind.css";
-@import "@fontsource-variable/ibm-plex-sans";
+@import "@fontsource-variable/ibm-plex-sans/wdth.css";
 
 @custom-variant dark (&:is(.dark *));
 
@@ -40,52 +40,82 @@
 
 :root {
   color-scheme: light;
-  --background: #ffffff;
+  --background: #fafbfa;
   --foreground: #15191c;
   --card: #ffffff;
   --card-foreground: #15191c;
   --popover: #ffffff;
   --popover-foreground: #15191c;
-  --primary: #1d2327;
+  --primary: #1c6b5a;
   --primary-foreground: #ffffff;
-  --secondary: #eceff1;
+  --secondary: #e6ebeb;
   --secondary-foreground: #15191c;
-  --muted: #f1f3f4;
+  --muted: #eaeeee;
   --muted-foreground: #56606a;
-  --accent: #eceff1;
+  --accent: #e6ebeb;
   --accent-foreground: #15191c;
   --destructive: #b42318;
   --border: #dadfe3;
   --input: #c4cbd1;
-  --ring: #56606a;
-  --radius: 0.375rem;
+  --ring: #2b8570;
+  --radius: 0.5rem;
   --live: #1663b8;
   --stale: #8f5400;
   --lost: #b42318;
 }
 :root.dark {
   color-scheme: dark;
-  --background: #0d1012;
+  --background: #0c1011;
   --foreground: #eef1f3;
-  --card: #15191c;
+  --card: #141a1b;
   --card-foreground: #eef1f3;
-  --popover: #1a1f23;
+  --popover: #1a2122;
   --popover-foreground: #eef1f3;
-  --primary: #eef1f3;
-  --primary-foreground: #0d1012;
-  --secondary: #242a2f;
+  --primary: #63c7ab;
+  --primary-foreground: #06211a;
+  --secondary: #222b2c;
   --secondary-foreground: #eef1f3;
-  --muted: #1c2125;
+  --muted: #1e2627;
   --muted-foreground: #a9b2ba;
-  --accent: #242a2f;
+  --accent: #222b2c;
   --accent-foreground: #eef1f3;
   --destructive: #ff7b72;
-  --border: #2e353b;
-  --input: #3d464e;
-  --ring: #8b96a0;
+  --border: #273132;
+  --input: #3a4648;
+  --ring: #63c7ab;
   --live: #6cb4f2;
   --stale: #e6a940;
   --lost: #ff7b72;
+}
+
+/* The masthead redefines the tokens, so every component inside it follows without variants. */
+.band {
+  --band: #0f4a3d;
+  --background: var(--band);
+  --foreground: #f1f8f5;
+  --card: #1b5548;
+  --muted: #2a6154;
+  --muted-foreground: #b3d3c9;
+  --accent: #2a6154;
+  --accent-foreground: #f1f8f5;
+  --primary: #a4ead3;
+  --primary-foreground: #06211a;
+  --border: #356b5f;
+  --input: #4a7d71;
+  --ring: #a4ead3;
+  --live: #9fd2ff;
+  --stale: #f3c26b;
+  --lost: #ffb0a8;
+  background: var(--band);
+  color: var(--foreground);
+}
+:root.dark .band {
+  --band: #0d3229;
+  --card: #163e34;
+  --muted: #214b40;
+  --accent: #214b40;
+  --border: #28544a;
+  --input: #3a675c;
 }
 
 @layer base {

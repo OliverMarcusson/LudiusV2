@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { AnimatePresence, MotionConfig, motion } from "motion/react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -12,10 +12,14 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
 import LiveMonitor from "@/App";
 import { CompanyLogo, LogoButton, Portrait, PortraitButton, PortraitStatus } from "./portraits";
 import { ThemeButton } from "./theme";
+import { MastheadSlot } from "@/lib/masthead";
+import { Masthead } from "./masthead";
+import { ProgressBar } from "./progress-bar";
 import { Tasks } from "./tasks";
 import { Companies } from "./companies";
 import { Infra } from "./infra";
@@ -58,19 +62,24 @@ function useRoute() {
 
 export function SourceNote({ state }: { state: Polled<unknown> }) {
   if (state.status === "ok") return null;
+  // Loading runs along the top edge, so nothing moves when the data arrives.
+  if (state.status === "loading")
+    return (
+      <div role="status" className="pointer-events-none fixed inset-x-0 top-0 z-50 h-0.5 overflow-hidden">
+        <span className="sr-only">Reading range records…</span>
+        <motion.div
+          className="h-full w-1/3 rounded-full bg-primary"
+          animate={{ x: ["-100%", "300%"] }}
+          transition={{ duration: 1.3, repeat: Infinity, ease: "easeInOut" }}
+        />
+      </div>
+    );
   return (
     <p
       role="status"
-      className={cn(
-        "mb-4 rounded-md border px-3 py-2 text-sm",
-        state.status === "loading"
-          ? "border-border text-muted-foreground"
-          : "border-stale/40 bg-stale/10 text-foreground",
-      )}
+      className="mb-4 rounded-md border border-stale/40 bg-stale/10 px-3 py-2 text-sm text-foreground"
     >
-      {state.status === "loading"
-        ? "Reading range records…"
-        : `${state.status === "stale" ? `Showing records from ${new Date(state.at!).toLocaleTimeString()}. ` : "Records unavailable. "}${state.error}. Retrying automatically.`}
+      {`${state.status === "stale" ? `Showing records from ${new Date(state.at!).toLocaleTimeString()}. ` : "Records unavailable. "}${state.error}. Retrying automatically.`}
     </p>
   );
 }
@@ -82,14 +91,7 @@ export function PageHeading({
   title: ReactNode;
   children?: ReactNode;
 }) {
-  return (
-    <div className="mb-8">
-      <h1 className="text-2xl font-semibold tracking-tight">{title}</h1>
-      {children && (
-        <p className="mt-1 text-sm text-muted-foreground">{children}</p>
-      )}
-    </div>
-  );
+  return <Masthead title={title}>{children}</Masthead>;
 }
 
 function Section({
@@ -103,8 +105,8 @@ function Section({
 }) {
   return (
     <section>
-      <div className="mb-4 flex items-baseline justify-between gap-4 border-b pb-2">
-        <h2 className="text-base font-semibold">{title}</h2>
+      <div className="mb-5 flex items-baseline justify-between gap-4">
+        <h2 className="text-2xl font-semibold tracking-tight font-stretch-80%">{title}</h2>
         {action}
       </div>
       {children}
@@ -143,8 +145,17 @@ export default function Console() {
   const view = route[0] || "overview";
   const active = view === "vm" ? "overview" : view;
   const pageKey = active === "people" || active === "companies" ? `${active}/${route[1] ?? ""}` : active;
+  const [slot, setSlot] = useState<HTMLElement | null>(null);
+  const nav = useRef<HTMLElement>(null);
+  useEffect(() => {
+    // On narrow screens the tabs scroll sideways: keep the open one in sight.
+    const tab = nav.current?.querySelector<HTMLElement>("[aria-current=page]");
+    if (nav.current && tab)
+      nav.current.scrollLeft = tab.offsetLeft - (nav.current.clientWidth - tab.offsetWidth) / 2;
+  }, [active]);
   return (
     <MotionConfig reducedMotion="user">
+      <MastheadSlot value={slot}>
       <div className="flex min-h-svh flex-col">
         <a
           href="#content"
@@ -157,15 +168,15 @@ export default function Console() {
           Skip to content
         </a>
         <header
-          className="sticky top-0 z-40 flex h-12 items-stretch gap-6 border-b bg-background px-4 sm:px-6"
+          className="sticky top-0 z-40 flex flex-wrap items-stretch gap-x-6 band border-b px-4 sm:px-6 lg:h-13 lg:flex-nowrap"
           aria-label="Console"
         >
           <a
-            className="flex items-center gap-2 font-semibold"
+            className="flex h-12 items-center gap-2 font-semibold lg:h-auto"
             href="#/overview"
           >
             <svg
-              className="size-5"
+              className="size-5 text-primary"
               viewBox="0 0 40 40"
               fill="none"
               aria-hidden="true"
@@ -184,8 +195,9 @@ export default function Console() {
             <span>Ludius</span>
           </a>
           <nav
+            ref={nav}
             aria-label="Main navigation"
-            className="flex items-stretch gap-1 overflow-x-auto overflow-y-hidden [scrollbar-width:none]"
+            className="relative -mx-2 flex h-10 items-stretch gap-1 overflow-x-auto max-lg:order-last max-lg:w-[calc(100%+1rem)] lg:mx-0 lg:h-auto overflow-y-hidden [scrollbar-width:none]"
           >
             {TABS.map(({ key, label }) => (
               <a
@@ -193,7 +205,7 @@ export default function Console() {
                 href={`#/${key}`}
                 aria-current={active === key ? "page" : undefined}
                 className={cn(
-                  "relative flex items-center px-2 text-sm font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                  "relative flex shrink-0 items-center px-2 text-sm transition-colors font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring",
                   active === key
                     ? "text-foreground"
                     : "text-muted-foreground hover:text-foreground",
@@ -203,7 +215,7 @@ export default function Console() {
                 {active === key && (
                   <motion.span
                     layoutId="tab-underline"
-                    className="absolute inset-x-0 bottom-0 h-0.5 bg-foreground"
+                    className="absolute inset-x-2 bottom-0 h-0.5 rounded-full bg-primary"
                     transition={{ type: "spring", stiffness: 500, damping: 40 }}
                   />
                 )}
@@ -215,10 +227,16 @@ export default function Console() {
             <ThemeButton />
           </div>
         </header>
+        <div className="band px-4 sm:px-6">
+          <div
+            ref={setSlot}
+            className={cn("mx-auto min-h-28 w-full", active !== "overview" && "max-w-7xl")}
+          />
+        </div>
         <main
           id="content"
           tabIndex={-1}
-          className="flex-1 px-4 py-6 outline-none sm:px-6 sm:py-8"
+          className="flex-1 px-4 py-8 outline-none sm:px-6 sm:py-10"
         >
           <div
             className={cn(
@@ -240,7 +258,16 @@ export default function Console() {
                 ) : view === "status" ? (
                   <Status catalog={catalog} />
                 ) : view === "runs" ? (
-                  <RunManager catalog={catalog} />
+                  <>
+                    <Masthead title="Runs">
+                      Start one run at a time. Follow planning and progress on{" "}
+                      <a className="link" href="#/status">
+                        Status
+                      </a>
+                      .
+                    </Masthead>
+                    <RunManager catalog={catalog} />
+                  </>
                 ) : view === "companies" ? (
                   <Companies catalog={catalog} slug={route[1]} />
                 ) : view === "company" ? (
@@ -250,7 +277,10 @@ export default function Console() {
                 ) : view === "tasks" ? (
                   <Tasks />
                 ) : view === "infra" ? (
-                  <Infra />
+                  <>
+                    <Masthead title="Infra">The host, its desktops and the range's add-ons.</Masthead>
+                    <Infra />
+                  </>
                 ) : view === "daybook" ? (
                   <DaybookPicker
                     catalog={catalog}
@@ -282,6 +312,7 @@ export default function Console() {
         </footer>
         <Toaster position="bottom-right" />
       </div>
+      </MastheadSlot>
     </MotionConfig>
   );
 }
@@ -348,20 +379,13 @@ function Status({ catalog }: { catalog: Catalog | null }) {
     );
   return (
     <div className="space-y-10">
-      <header className="flex flex-wrap items-end justify-between gap-8">
-        <div>
-          <p className="text-sm text-muted-foreground tabular-nums">
-            Simulated day {run.day}
-            {run.date && ` / ${run.date}`}
-          </p>
-          <h1 className="mt-1 text-3xl font-semibold tracking-tight first-letter:uppercase">
-            {step >= 0 ? STEPS[step].label : humanize(run.phase)}
-          </h1>
-        </div>
-        {logical && (
-          <div className="text-right">
+      <Masthead
+        title={step >= 0 ? STEPS[step].label : <span className="inline-block first-letter:uppercase">{humanize(run.phase)}</span>}
+        actions={
+          logical && (
+          <div className="sm:text-right">
             <p className="text-sm text-muted-foreground">Range clock</p>
-            <p className="font-mono text-4xl font-semibold tabular-nums">
+            <p className="font-mono text-5xl leading-tight font-semibold tabular-nums">
               {logical.toISOString().slice(11, 16)}
               <motion.span
                 key={logical.getUTCSeconds()}
@@ -376,62 +400,56 @@ function Status({ catalog }: { catalog: Catalog | null }) {
               {logical.toISOString().slice(0, 10)}
             </p>
           </div>
-        )}
-      </header>
-      {step >= 0 ? (
-        <ol className="grid gap-3 sm:grid-cols-3">
-          {STEPS.map((s, i) => (
-            <li
-              key={s.key}
-              aria-current={i === step ? "step" : undefined}
-              className={cn(
-                "relative overflow-hidden rounded-lg border p-4",
-                i > step && "text-muted-foreground",
-              )}
-            >
-              {i === step && (
-                <motion.div
-                  layoutId="run-step"
-                  className="absolute inset-0 bg-accent"
-                  transition={{ type: "spring", stiffness: 300, damping: 35 }}
-                />
-              )}
-              <div className="relative flex items-center gap-2 font-medium">
-                <span className="relative flex size-2.5">
-                  {i === step && (
+        )
+        }
+        below={
+          step >= 0 && (
+            <ol className="mt-8 grid gap-y-4 sm:grid-cols-3">
+              {STEPS.map((s, i) => (
+                <li key={s.key} aria-current={i === step ? "step" : undefined} className="relative pr-6 max-sm:pl-6 sm:pt-6">
+                  <span aria-hidden="true" className="absolute bg-border max-sm:top-2 max-sm:-bottom-6 max-sm:left-1.5 max-sm:w-px sm:inset-x-0 sm:top-1.5 sm:h-px" />
+                  {i < step && (
                     <motion.span
-                      className="absolute inset-0 rounded-full bg-foreground"
-                      animate={{ scale: [1, 2.2], opacity: [0.6, 0] }}
-                      transition={{ duration: 1.4, repeat: Infinity }}
+                      aria-hidden="true"
+                      className="absolute inset-x-0 top-1.5 h-px origin-left bg-primary max-sm:hidden"
+                      initial={{ scaleX: 0 }}
+                      animate={{ scaleX: 1 }}
+                      transition={{ delay: i * 0.15, duration: 0.4, ease: "easeOut" }}
                     />
                   )}
-                  <span
-                    className={cn(
-                      "relative size-2.5 rounded-full",
-                      i <= step
-                        ? "bg-foreground"
-                        : "border border-muted-foreground",
+                  <span className="absolute left-0 flex size-3 max-sm:top-1 sm:top-0" aria-hidden="true">
+                    {i === step && (
+                      <motion.span
+                        className="absolute inset-0 rounded-full bg-primary"
+                        animate={{ scale: [1, 2.4], opacity: [0.6, 0] }}
+                        transition={{ duration: 1.6, repeat: Infinity }}
+                      />
                     )}
-                  />
-                </span>
-                {s.label}
-              </div>
-              <p className="relative mt-1 text-sm text-muted-foreground">
-                {s.key === "planning" && run.phase === "planning"
+                    <span className={cn("relative size-3 rounded-full border", i <= step ? "border-primary bg-primary" : "border-input bg-background")} />
+                  </span>
+                  <p className={cn("text-sm font-semibold", i > step && "text-muted-foreground")}>{s.label}</p>
+                  <p className="mt-0.5 text-sm text-muted-foreground tabular-nums">
+                    {s.key === "planning" && run.phase === "planning"
                   ? `${run.plans ?? 0} of ${names.size || "?"} plans written${run.phaseAgeMs ? ` · ${fmtElapsed(run.phaseAgeMs + Math.max(0, now - (state.at ?? now)))}` : ""}`
                   : s.key === "preparing" && run.phase === "preparing"
                     ? `${run.personas?.find((p) => p.detail)?.detail || s.note}${run.phaseAgeMs ? ` · ${fmtElapsed(run.phaseAgeMs + Math.max(0, now - (state.at ?? now)))}` : ""}`
                     : s.note}
-              </p>
-            </li>
-          ))}
-        </ol>
-      ) : (
+                  </p>
+                </li>
+              ))}
+            </ol>
+          )
+        }
+      >
+        Simulated day {run.day}
+        {run.date && ` · ${run.date}`}
+      </Masthead>
+      {step < 0 && (
         <p
           role="status"
           className={cn(
-            "rounded-md border px-3 py-2 text-sm",
-            run.phase === "failed" && "border-lost/40 bg-lost/10",
+            "text-lg",
+            run.phase === "failed" && "rounded-md border border-lost/40 bg-lost/10 px-4 py-3 text-base",
           )}
         >
           {run.phase === "finished" && run.plans
@@ -452,47 +470,40 @@ function Status({ catalog }: { catalog: Catalog | null }) {
       )}
       {!!run.personas?.length && (
         <Section title="Personas">
-          <ul className="grid gap-x-12 gap-y-4 md:grid-cols-2">
+          <ul className="divide-y border-y">
             {run.personas.map((p, i) => (
               <motion.li
                 key={p.user}
                 {...rise(i)}
-                className="flex items-center gap-3"
+                className="flex items-center gap-4 py-4"
               >
                 <Portrait
                   person={names.get(p.user) ?? { user: p.user, name: p.user }}
-                  className="size-9"
+                  className="size-12"
                 />
-                <div className="min-w-0 flex-1">
-                  <div className="flex justify-between gap-3 text-sm">
-                    <span className="truncate font-medium">
-                      {names.get(p.user)?.name ?? p.user}
-                    </span>
-                    <span className="text-muted-foreground tabular-nums">
-                      {personaStatus(p, run.phase)}{p.items > 0 && ` · ${p.done} / ${p.items}`}
-                    </span>
+                <div className="grid min-w-0 flex-1 items-center gap-x-8 gap-y-2 md:grid-cols-[14rem_1fr_9rem]">
+                  <div className="min-w-0">
+                    <p className="truncate font-medium">{names.get(p.user)?.name ?? p.user}</p>
+                    <p className="truncate text-sm text-muted-foreground">{names.get(p.user)?.role}</p>
                   </div>
-                  <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-muted">
-                    <motion.div
-                      className={cn(
-                        "h-full rounded-full",
-                        ["failed", "blocked", "unplanned"].includes(p.status) ? "bg-lost" : "bg-foreground",
-                      )}
-                      initial={false}
-                      animate={{
-                        width: `${p.items ? Math.min(100, (p.done / p.items) * 100) : (p.stage ? (STAGE_PROGRESS[p.stage] ?? 15) : 0)}%`,
-                      }}
-                      transition={{ duration: 0.6, ease: "easeOut" }}
+                  <div className="min-w-0">
+                    <ProgressBar
+                      value={p.items ? (p.done / p.items) * 100 : p.stage ? (STAGE_PROGRESS[p.stage] ?? 15) : 0}
+                      tone={["failed", "blocked", "unplanned"].includes(p.status) ? "bg-lost" : undefined}
                     />
+                    {p.detail && p.detail !== personaStatus(p, run.phase) && (
+                      <p className="mt-1.5 text-xs break-words text-muted-foreground tabular-nums">
+                        {p.detail}
+                        {p.stageAgeMs !== undefined && p.stage !== "planned" && p.stage !== "ready" && (
+                          <span> · {fmtElapsed(p.stageAgeMs + Math.max(0, now - (state.at ?? now)))}</span>
+                        )}
+                      </p>
+                    )}
                   </div>
-                  {p.detail && p.detail !== personaStatus(p, run.phase) && (
-                    <p className="mt-1 break-words text-xs text-muted-foreground tabular-nums">
-                      {p.detail}
-                      {p.stageAgeMs !== undefined && p.stage !== "planned" && p.stage !== "ready" && (
-                        <span> · {fmtElapsed(p.stageAgeMs + Math.max(0, now - (state.at ?? now)))}</span>
-                      )}
-                    </p>
-                  )}
+                  <p className="flex items-baseline gap-3 text-sm md:justify-end">
+                    <span className="text-muted-foreground">{personaStatus(p, run.phase)}</span>
+                    {p.items > 0 && <span className="font-semibold tabular-nums">{p.done} / {p.items}</span>}
+                  </p>
                 </div>
               </motion.li>
             ))}
@@ -523,16 +534,16 @@ function Ops({ ops }: { ops: RangeOps }) {
         {at && ` Started ${at}`}
         {ops.summary && ` for ${ops.summary}`}.
       </p>
-      <ol className="divide-y rounded-lg border text-sm">
+      <ol className="divide-y border-y text-sm">
         {ops.steps.map((s) => (
-          <li key={s.step} className="grid grid-cols-[1.25rem_10rem_1fr] items-baseline gap-3 px-4 py-2.5">
+          <li key={s.step} className="grid grid-cols-[1.25rem_10rem_1fr] items-baseline gap-3 py-2.5">
             <span
               aria-label={s.status}
               className={cn(
                 "size-2.5 self-center rounded-full",
-                s.status === "ok" && "bg-foreground",
+                s.status === "ok" && "bg-primary",
                 s.status === "failed" && "bg-lost",
-                s.status === "running" && "animate-pulse border border-foreground motion-reduce:animate-none",
+                s.status === "running" && "animate-pulse border border-primary motion-reduce:animate-none",
               )}
             />
             <span className="truncate font-medium">{s.step}</span>
@@ -574,28 +585,19 @@ function Company({ catalog }: { catalog: Catalog | null }) {
     );
   return (
     <div className="space-y-12">
-      <header className="grid gap-x-16 gap-y-8 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)] lg:items-start">
+      <Masthead title={company.company} media={<CompanyLogo className="size-16 shrink-0 object-contain" />} actions={<LogoButton />}>
+        {company.city}
+        {company.revised && ` · Story revised ${company.revised}`}
+      </Masthead>
+      <div className="grid gap-x-20 gap-y-10 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)] lg:items-start">
         <div>
-          <p className="text-sm text-muted-foreground">
-            {company.city}
-            {company.revised && ` / Story revised ${company.revised}`}
-          </p>
-          <div className="mt-1 flex items-center gap-4">
-            <CompanyLogo className="size-16 shrink-0 object-contain" />
-            <h1 className="text-3xl font-semibold tracking-tight">
-              {company.company}
-            </h1>
-          </div>
-          <p className="mt-5 max-w-prose text-base leading-relaxed text-foreground/90">
-            {company.summary}
-          </p>
-          <div className="mt-5 flex flex-wrap items-center gap-3">
-            <LogoButton />
+          <p className="max-w-prose text-xl leading-relaxed text-pretty">{company.summary}</p>
+          <div className="mt-4 empty:hidden">
             <PortraitStatus />
           </div>
         </div>
-        <section className="rounded-lg border bg-card p-5">
-          <h2 className="mb-3 text-sm font-semibold">Projects</h2>
+        <section>
+          <h2 className="mb-3 text-2xl font-semibold tracking-tight font-stretch-80%">Projects</h2>
           <ul className="divide-y text-sm">
             {company.projects.map((project, i) => (
               <motion.li
@@ -608,7 +610,7 @@ function Company({ catalog }: { catalog: Catalog | null }) {
             ))}
           </ul>
         </section>
-      </header>
+      </div>
       <Section title="Company calendar">
         <Timeline entries={company.events} />
       </Section>
@@ -681,30 +683,31 @@ function ProfileHeader({
   person: Pick<Person, "user" | "name" | "role" | "department">;
 }) {
   return (
-    <header className="mb-6 flex flex-wrap items-center gap-4">
-      <Portrait person={person} className="size-16 text-lg" />
-      <div className="min-w-0">
-        <h1 className="text-xl font-semibold">{person.name}</h1>
-        <p className="text-sm text-muted-foreground">
-          {person.role} / {person.department}
-        </p>
-      </div>
-      <div className="flex gap-2 sm:ml-auto">
-        <Button asChild variant="outline" size="sm">
-          <a href="#/people">All people</a>
-        </Button>
-        <PortraitButton person={person} />
-      </div>
-      <div className="basis-full empty:hidden">
+    <>
+      <Masthead
+        title={person.name}
+        media={<Portrait person={person} className="size-20" />}
+        actions={
+          <div className="flex gap-2">
+            <Button asChild variant="outline" size="sm">
+              <a href="#/people">All people</a>
+            </Button>
+            <PortraitButton person={person} />
+          </div>
+        }
+      >
+        {person.role} · {person.department}
+      </Masthead>
+      <div className="mb-6 empty:hidden">
         <PortraitStatus />
       </div>
-    </header>
+    </>
   );
 }
 
 function Fact({ term, children }: { term: string; children: ReactNode }) {
   return (
-    <div className="grid grid-cols-[8rem_1fr] gap-3 py-2 first:pt-0 last:pb-0">
+    <div className="grid grid-cols-[8rem_1fr] gap-3 py-2.5">
       <dt className="text-muted-foreground">{term}</dt>
       <dd className="tabular-nums">{children}</dd>
     </div>
@@ -749,15 +752,11 @@ function People({ catalog, user }: { catalog: Catalog | null; user?: string }) {
     return (
       <section>
         <ProfileHeader person={selected} />
-        <div className="grid items-start gap-4 lg:grid-cols-[3fr_2fr]">
-          <Card>
-            <CardHeader>
-              <CardTitle>
-                <h2>Style & habits</h2>
-              </CardTitle>
-            </CardHeader>
-            <CardContent className="space-y-5">
-              <p className="max-w-prose leading-relaxed">
+        <div className="grid items-start gap-x-20 gap-y-10 lg:grid-cols-[3fr_2fr]">
+          <section>
+            <h2 className="mb-4 text-2xl font-semibold tracking-tight font-stretch-80%">Style & habits</h2>
+            <div className="space-y-8">
+              <p className="max-w-prose text-xl leading-relaxed text-pretty">
                 {selected.style || "No style recorded."}
               </p>
               <div>
@@ -769,16 +768,12 @@ function People({ catalog, user }: { catalog: Catalog | null; user?: string }) {
                     "No signal-like activities configured."}
                 </p>
               </div>
-            </CardContent>
-          </Card>
-          <Card>
-            <CardHeader>
-              <CardTitle>
-                <h2>At their desk</h2>
-              </CardTitle>
-            </CardHeader>
-            <CardContent>
-              <dl className="divide-y text-sm">
+            </div>
+          </section>
+          <section>
+            <h2 className="mb-4 text-2xl font-semibold tracking-tight font-stretch-80%">At their desk</h2>
+            <div>
+              <dl className="divide-y border-y text-sm">
                 <Fact term="Account">{selected.user}</Fact>
                 <Fact term="Usual hours">
                   {selected.hours?.join("–") ?? "Not recorded"}
@@ -811,60 +806,54 @@ function People({ catalog, user }: { catalog: Catalog | null; user?: string }) {
                   </a>
                 </Button>
               )}
-            </CardContent>
-          </Card>
+            </div>
+          </section>
         </div>
       </section>
     );
   }
   return (
     <section>
-      <PageHeading title="People" />
-      <label className="mb-5 flex max-w-sm flex-col gap-1.5 text-sm font-medium">
-        Find a person
-        <Input
-          type="search"
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-          placeholder="Name, role or department"
-        />
-      </label>
+      <Masthead
+        title="People"
+        actions={
+          <label className="w-full max-w-xs">
+            <span className="sr-only">Find a person</span>
+            <Input
+              type="search"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Find by name, role or department"
+              className="h-9"
+            />
+          </label>
+        }
+      >
+        {people && `${people.length} active personas`}
+      </Masthead>
       {!people ? (
         <p className="text-sm">Persona profiles are unavailable.</p>
       ) : (
-        <div className="grid grid-cols-2 gap-3 md:grid-cols-3 lg:grid-cols-4">
+        <div className="divide-y border-y">
           <AnimatePresence mode="popLayout" initial={false}>
             {people.filter(matches).map((person, i) => (
               <motion.a
                 key={person.user}
                 layout
                 {...rise(i)}
-                exit={{
-                  opacity: 0,
-                  scale: 0.97,
-                  transition: { duration: 0.12 },
-                }}
+                exit={{ opacity: 0, transition: { duration: 0.12 } }}
                 href={personLink(person.user)}
-                className="group rounded-lg outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                className="group flex items-center gap-5 py-4 outline-none focus-visible:ring-2 focus-visible:ring-ring"
               >
-                <Card
-                  size="sm"
-                  className="h-full transition-colors group-hover:ring-foreground/40"
-                >
-                  <CardContent className="text-sm">
-                    <Portrait
-                      person={person}
-                      className="aspect-square size-auto w-full text-3xl"
-                    />
-                    <h2 className="mt-3 truncate font-semibold">
-                      {person.name}
-                    </h2>
-                    <p className="truncate">{person.role}</p>
-                    <p className="truncate text-muted-foreground tabular-nums">
-                      {person.department} / {person.hours?.join("–")}
-                    </p>
-                  </CardContent>
-                </Card>
+                <Portrait person={person} className="size-16" />
+                <div className="grid min-w-0 flex-1 items-baseline gap-x-8 md:grid-cols-[1.4fr_1.4fr_1fr_auto]">
+                  <h2 className="truncate text-2xl font-semibold tracking-tight font-stretch-80% group-hover:text-primary">
+                    {person.name}
+                  </h2>
+                  <p className="truncate">{person.role}</p>
+                  <p className="truncate text-muted-foreground">{person.department}</p>
+                  <p className="text-muted-foreground tabular-nums">{person.hours?.join("–")}</p>
+                </div>
               </motion.a>
             ))}
           </AnimatePresence>
@@ -900,9 +889,10 @@ function DaybookPicker({
   const selectedUser = user ?? users[0];
   return (
     <div>
-      <PageHeading title="Daybook" />
-      {dates.length > 0 && (
-        <div className="mb-5 flex flex-wrap items-end gap-4 text-sm">
+      <Masthead
+        title="Daybook"
+        actions={dates.length > 0 && (
+        <div className="flex flex-wrap items-end gap-4 text-sm">
           <div className="flex flex-col gap-1.5">
             <span id="daybook-date" className="font-medium">
               Date
@@ -961,7 +951,10 @@ function DaybookPicker({
             </a>
           )}
         </div>
-      )}
+        )}
+      >
+        What each persona planned, and what the recording shows.
+      </Masthead>
       {selectedDate && selectedUser ? (
         <DaybookView
           key={`${selectedDate}/${selectedUser}`}
@@ -1009,10 +1002,10 @@ function DayEvidence({ day }: { day: Daybook }) {
     value == null ? "Unknown" : value.toLocaleString() + " ms";
   const channels = Object.entries(memory?.channels ?? {});
   return (
-    <section className="mt-4 rounded-lg border bg-card text-sm">
-      <div className="grid gap-5 p-4 md:grid-cols-2">
+    <section className="mt-6 text-sm">
+      <div className="grid gap-x-20 gap-y-8 pb-5 md:grid-cols-2">
         <div>
-          <h2 className="font-semibold">Behavior & communication</h2>
+          <h2 className="text-lg font-semibold">Behavior & communication</h2>
           <dl className="mt-2 grid grid-cols-[1fr_auto] gap-x-3 gap-y-1 tabular-nums">
             <dt>Tasks of a familiar type</dt><dd>{ratio(data.repeats)}</dd>
             <dt>DMs with the same first two words</dt><dd>{ratio(data.openings)}</dd>
@@ -1026,7 +1019,7 @@ function DayEvidence({ day }: { day: Daybook }) {
           </p>
         </div>
         <div className="min-w-0">
-          <h2 className="font-semibold">Memory & planning{memory?.at && ` at ${memory.at}`}</h2>
+          <h2 className="text-lg font-semibold">Memory & planning{memory?.at && ` at ${memory.at}`}</h2>
           {memory ? (
             <>
               <dl className="mt-2 grid grid-cols-[1fr_auto] gap-x-3 gap-y-1 tabular-nums">
@@ -1043,7 +1036,7 @@ function DayEvidence({ day }: { day: Daybook }) {
           ) : <p className="mt-2 text-muted-foreground">No memory snapshot recorded</p>}
         </div>
       </div>
-      <div className="space-y-1 border-t px-4 py-3 wrap-anywhere">
+      <div className="space-y-1 border-t py-3 wrap-anywhere">
         {Object.entries(objectives).map(([goal, count]) => (
           <p key={goal}><strong>{ratio(count)} outcomes verified</strong> · {goal}</p>
         ))}
@@ -1053,7 +1046,7 @@ function DayEvidence({ day }: { day: Daybook }) {
         {reasons.map((why, i) => <p key={i} className="text-muted-foreground">{why}</p>)}
       </div>
       {data.forensic && (
-        <div className="flex flex-wrap gap-x-5 gap-y-1 border-t px-4 py-3 text-xs tabular-nums">
+        <div className="flex flex-wrap gap-x-5 gap-y-1 border-t py-3 text-xs tabular-nums">
           <strong>Forensic evidence</strong>
           <span>Events per hour · {data.forensic.rate ?? "unknown"}</span>
           <span>Scenario survival · {data.forensic.survival == null ? "unknown" : data.forensic.survival ? "passed" : "failed"}</span>
@@ -1064,7 +1057,7 @@ function DayEvidence({ day }: { day: Daybook }) {
         </div>
       )}
       {benchmark && (
-        <div className="flex flex-wrap gap-x-5 gap-y-1 border-t px-4 py-3 text-xs tabular-nums">
+        <div className="flex flex-wrap gap-x-5 gap-y-1 border-t py-3 text-xs tabular-nums">
           <strong>Roster medians</strong>
           <span>Task {ms(benchmark.task)}</span>
           <span>Observation {ms(benchmark.observe)} including settling</span>
@@ -1091,7 +1084,19 @@ function DaybookView({
   const interactions = useInteractions(undefined, date);
   const day = state.data;
   const [onlyProblems, setOnlyProblems] = useState(false);
-  if (!day) return <SourceNote state={state} />;
+  if (!day)
+    return (
+      <>
+        <SourceNote state={state} />
+        {state.status === "loading" && (
+          <div className="space-y-4" aria-hidden="true">
+            <Skeleton className="h-11 rounded-xl" />
+            <Skeleton className="h-56 rounded-xl" />
+            <Skeleton className="h-80 rounded-xl" />
+          </div>
+        )}
+      </>
+    );
   const events = currentRun(day.events);
   const ended = events?.some((e) => e.event === "day_end");
   const aborted = events?.some((e) => e.event === "day_aborted");
@@ -1104,7 +1109,7 @@ function DaybookView({
   return (
     <>
       <SourceNote state={state} />
-      <div className="flex flex-wrap items-center gap-x-5 gap-y-2 rounded-lg border bg-card px-4 py-2.5 text-sm tabular-nums">
+      <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-sm tabular-nums">
         <strong className="font-semibold">
           {date} / {user}
         </strong>
@@ -1138,8 +1143,8 @@ function DaybookView({
         </span>
       </div>
       <DayEvidence day={day} />
-      <div className="mt-6 mb-3 flex items-center justify-between gap-4">
-        <h2 className="text-base font-semibold">Intent & outcome</h2>
+      <div className="mt-10 mb-5 flex items-center justify-between gap-4">
+        <h2 className="text-2xl font-semibold tracking-tight font-stretch-80%">Intent & outcome</h2>
         <Button
           variant="outline"
           size="sm"
@@ -1149,19 +1154,12 @@ function DaybookView({
           {onlyProblems ? "Show every item" : "Show unresolved items"}
         </Button>
       </div>
-      <div
-        className="hidden grid-cols-2 gap-6 px-4 pb-2 text-xs font-medium text-muted-foreground md:grid"
-        aria-hidden="true"
-      >
-        <span>Planned activity</span>
-        <span>Recorded result</span>
-      </div>
       {day.plan === null ? (
         <p className="rounded-md border border-stale/40 bg-stale/10 px-3 py-2 text-sm">
           Plan unavailable. Any available recording is listed below.
         </p>
       ) : (
-        <div className="divide-y rounded-lg border bg-card">
+        <div>
           {day.plan
             .filter(
               (item) =>
@@ -1180,15 +1178,32 @@ function DaybookView({
               return (
                 <motion.article
                   {...rise(i)}
-                  className="grid gap-3 px-4 py-3 text-sm md:grid-cols-2 md:gap-6"
+                  className="group/item relative grid gap-3 pb-7 pl-6 text-sm md:grid-cols-[3fr_2fr] md:gap-10 md:pl-0"
                   key={`${item.at}/${item.template}/${i}`}
                 >
-                  <div className="grid grid-cols-[3.5rem_1fr] gap-3">
-                    <time className="text-muted-foreground tabular-nums">
+                  <span
+                    aria-hidden="true"
+                    className="absolute top-2 -bottom-2 left-[5px] w-px bg-border group-last/item:hidden md:left-[4.5rem]"
+                  />
+                  <span
+                    aria-hidden="true"
+                    className={cn(
+                      "absolute top-1.5 left-0 size-[11px] rounded-full border-2 md:left-[calc(4.5rem-5px)]",
+                      record.status === "done"
+                        ? "border-primary bg-primary"
+                        : record.status === "abandoned" || record.status === "failed"
+                          ? "border-lost bg-lost"
+                          : record.status === "unfinished"
+                            ? "border-stale bg-stale"
+                            : "border-input bg-background",
+                    )}
+                  />
+                  <div className="grid gap-x-10 md:grid-cols-[3.5rem_1fr]">
+                    <time className="font-semibold tabular-nums">
                       {item.at}
                     </time>
                     <div className="min-w-0">
-                      <h3 className="font-semibold">
+                      <h3 className="text-base font-semibold">
                         {activityName(item.template)}
                       </h3>
                       <p className="text-muted-foreground">
@@ -1211,7 +1226,7 @@ function DaybookView({
                       )}
                     </div>
                   </div>
-                  <div className="min-w-0 space-y-1.5 max-md:pl-[4.25rem]">
+                  <div className="min-w-0 space-y-1.5">
                     <Badge variant={outcomeVariant(record.status)}>
                       {record.status === "done"
                         ? "Recorded done"
@@ -1259,13 +1274,9 @@ function DaybookView({
             Every planned item has a recorded outcome of done.
           </p>
         )}
-      <Card className="mt-6">
-        <CardHeader>
-          <CardTitle>
-            <h2>Verified connections</h2>
-          </CardTitle>
-        </CardHeader>
-        <CardContent className="text-sm">
+      <section className="mt-8">
+        <h2 className="mb-3 text-2xl font-semibold tracking-tight font-stretch-80%">Verified connections</h2>
+        <div className="text-sm">
           <SourceNote state={interactions} />
           {connections?.length ? (
             <ul className="divide-y">
@@ -1285,13 +1296,13 @@ function DaybookView({
           ) : (
             <p>No matching connections in the available recent feed.</p>
           )}
-        </CardContent>
-      </Card>
-      <details className="mt-4 rounded-lg border bg-card text-sm">
-        <summary className="cursor-pointer px-4 py-3 font-semibold">
+        </div>
+      </section>
+      <details className="mt-8 border-t text-sm">
+        <summary className="cursor-pointer py-3 font-semibold">
           Controller record / {day.events?.length ?? "unknown"} events
         </summary>
-        <div className="border-t px-4 py-3">
+        <div className="pb-3">
           <p className="mb-3 text-muted-foreground">
             Host timestamps are separate from the logical timeline. Records omit
             screen text and message bodies. Repeated attempts and items missing

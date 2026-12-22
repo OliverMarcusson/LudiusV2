@@ -26,6 +26,7 @@ import {
   useRun,
   useRunControl,
 } from "@/lib/console";
+import { Masthead } from "./masthead";
 import { Group, Label } from "./run-controls";
 
 const JOB_TITLE: Record<CompanyJobKind, string> = {
@@ -84,7 +85,7 @@ function JobPanel({ job }: { job: CompanyJob }) {
   }, [job.logs.length]);
   const failed = !job.active && (job.error !== null || job.exitCode !== 0);
   return (
-    <section aria-label="Company job" className="border-y py-4">
+    <section aria-label="Company job" className="border-y py-5">
       <div className="flex items-center gap-3">
         <span
           className={`size-2 shrink-0 rounded-full ${job.active ? "bg-live" : failed ? "bg-lost" : "bg-muted-foreground"}`}
@@ -201,7 +202,7 @@ function NewCompany({ job, onStarted }: { job: CompanyJob; onStarted: (startedAt
   return (
     <form onSubmit={onSubmit}>
       <div className="flex items-start gap-3 pb-5">
-        <Sparkles className="mt-0.5 size-4 shrink-0 text-live" aria-hidden="true" />
+        <Sparkles className="mt-0.5 size-4 shrink-0 text-primary" aria-hidden="true" />
         <p className="max-w-prose text-sm">
           <span className="font-medium">Every field is optional.</span> Leave everything blank and Ludius invents the
           whole company: name, industry, city, departments, projects and a full staff. Fill in only what you want to
@@ -282,7 +283,7 @@ function NewCompany({ job, onStarted }: { job: CompanyJob; onStarted: (startedAt
               rows={4}
               placeholder="For example: family-run, two offices, a recent merger, slightly chaotic IT."
               onChange={set("notes")}
-              className="w-full min-w-0 rounded-lg border border-input bg-transparent px-2.5 py-2 text-sm outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 dark:bg-input/30"
+              className="w-full min-w-0 rounded-lg border border-input bg-card px-2.5 py-2 text-sm outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 dark:bg-input/30"
             />
           </div>
           <div>
@@ -299,8 +300,8 @@ function NewCompany({ job, onStarted }: { job: CompanyJob; onStarted: (startedAt
           </div>
         </div>
       </Group>
-      <div className="flex justify-end border-t pt-4">
-        <Button type="submit" size="sm" disabled={busy}>
+      <div className="flex">
+        <Button type="submit" size="lg" className="px-4" disabled={busy}>
           <Sparkles className="size-3.5" aria-hidden="true" />
           {pending ? "Starting…" : blank ? "Let Ludius invent a company" : "Generate company"}
         </Button>
@@ -319,16 +320,13 @@ function Catalogue() {
 
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="text-2xl font-semibold tracking-tight">Companies</h1>
-        <p className="mt-1 text-sm text-muted-foreground">
-          Generated companies, each with its own staff. Activate one to make it the company on the range; the{" "}
-          <a className="link" href="#/company">
-            Company
-          </a>{" "}
-          tab shows the one active now.
-        </p>
-      </div>
+      <Masthead title="Companies">
+        Generated companies, each with its own staff. Activate one to make it the company on the range; the{" "}
+        <a className="link" href="#/company">
+          Company
+        </a>{" "}
+        tab shows the one active now.
+      </Masthead>
 
       {job && (job.active || (started !== null && job.startedAt === started)) && <JobPanel job={job} />}
 
@@ -338,46 +336,48 @@ function Catalogue() {
             {list.status === "loading" ? "Reading the catalogue…" : `Catalogue unavailable: ${list.error}`}
           </p>
         ) : companies.length === 0 ? (
-          <p className="border-t py-5 text-sm text-muted-foreground">No companies yet. Generate the first one below.</p>
+          <p className="rounded-xl border border-dashed p-5 text-sm text-muted-foreground">No companies yet. Generate the first one below.</p>
         ) : (
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead>Company</TableHead>
-                <TableHead>Industry</TableHead>
-                <TableHead>City</TableHead>
-                <TableHead className="text-right">Staff</TableHead>
-                <TableHead>Created</TableHead>
-                <TableHead>
-                  <span className="sr-only">Status</span>
-                </TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {companies.map((c) => (
-                <TableRow key={c.slug}>
-                  <TableCell>
-                    <div className="flex items-center gap-3">
-                      <CompanyMark src={c.logo} name={c.company} className="size-8" />
-                      <a className="link font-medium" href={companyLink(c.slug)}>
-                        {c.company}
-                      </a>
-                    </div>
-                  </TableCell>
-                  <TableCell>{c.industry}</TableCell>
-                  <TableCell>{c.city}</TableCell>
-                  <TableCell className="text-right tabular-nums">{c.staff}</TableCell>
-                  <TableCell className="tabular-nums">{formatDate(c.created)}</TableCell>
-                  <TableCell>{c.active && <Badge variant="live">Active on range</Badge>}</TableCell>
+          <div className="border-y">
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Company</TableHead>
+                  <TableHead>Industry</TableHead>
+                  <TableHead>City</TableHead>
+                  <TableHead className="text-right">Staff</TableHead>
+                  <TableHead>Created</TableHead>
+                  <TableHead>
+                    <span className="sr-only">Status</span>
+                  </TableHead>
                 </TableRow>
-              ))}
-            </TableBody>
-          </Table>
+              </TableHeader>
+              <TableBody>
+                {companies.map((c) => (
+                  <TableRow key={c.slug}>
+                    <TableCell>
+                      <div className="flex items-center gap-3">
+                        <CompanyMark src={c.logo} name={c.company} className="size-8" />
+                        <a className="link font-medium" href={companyLink(c.slug)}>
+                          {c.company}
+                        </a>
+                      </div>
+                    </TableCell>
+                    <TableCell>{c.industry}</TableCell>
+                    <TableCell>{c.city}</TableCell>
+                    <TableCell className="text-right tabular-nums">{c.staff}</TableCell>
+                    <TableCell className="tabular-nums">{formatDate(c.created)}</TableCell>
+                    <TableCell>{c.active && <Badge variant="live">Active on range</Badge>}</TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          </div>
         )}
       </section>
 
       <section aria-label="New company">
-        <h2 className="border-t pt-5 text-base font-semibold">New company</h2>
+        <h2 className="pt-8 text-4xl font-semibold tracking-tight font-stretch-80%">New company</h2>
         <div className="mt-4">
           {job === null ? null : job.enabled ? <NewCompany job={job} onStarted={setStarted} /> : <ReadOnly />}
         </div>
@@ -677,25 +677,26 @@ function CompanyPage({ slug, catalog }: { slug: string; catalog: Catalog | null 
 
   return (
     <div className="space-y-6">
-      <div>
-        <a className="link text-sm" href="#/companies">
-          All companies
-        </a>
-        <div className="mt-2 flex flex-wrap items-center gap-3">
-          <CompanyMark src={detail.images.logo} name={narrative.company} className="size-12" />
-          <h1 className="text-2xl font-semibold tracking-tight">{narrative.company}</h1>
-          {detail.active && <Badge variant="live">Active on range</Badge>}
-        </div>
-        <p className="mt-1 text-sm text-muted-foreground">
-          {[narrative.city, industry, `${staff.length} staff`, `created ${formatDate(detail.meta.created)}`].filter(Boolean).join(" · ")}
-        </p>
-        {narrative.summary && <p className="mt-4 max-w-prose text-sm leading-relaxed">{narrative.summary}</p>}
-      </div>
+      <Masthead
+        title={narrative.company}
+        media={<CompanyMark src={detail.images.logo} name={narrative.company} className="size-16" />}
+        actions={
+          <div className="flex items-center gap-3">
+            {detail.active && <Badge variant="live">Active on range</Badge>}
+            <Button asChild variant="outline" size="sm">
+              <a href="#/companies">All companies</a>
+            </Button>
+          </div>
+        }
+      >
+        {[narrative.city, industry, `${staff.length} staff`, `created ${formatDate(detail.meta.created)}`].filter(Boolean).join(" · ")}
+      </Masthead>
+      {narrative.summary && <p className="mb-10 max-w-prose text-xl leading-relaxed text-pretty">{narrative.summary}</p>}
 
       {job && (job.active || (started !== null && job.startedAt === started)) && <JobPanel job={job} />}
 
       {(narrative.projects.length > 0 || narrative.events.length > 0) && (
-        <div className="border-t">
+        <div>
           {narrative.projects.length > 0 && (
             <Group title="Projects">
               <ul className="divide-y text-sm">

@@ -6,6 +6,7 @@ import { toast } from "sonner"
 import { Button } from "@/components/ui/button"
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
 import { Feed } from "@/components/feed"
+import { Masthead } from "@/components/masthead"
 import { Portrait } from "@/components/portraits"
 import {
   type Admission,
@@ -60,17 +61,17 @@ function CallCounters({ state, now }: { state: Polled<Calls>; now: number }) {
           : "Loading counters"
   return (
     <dl
-      className="flex items-baseline gap-3 text-sm text-muted-foreground tabular-nums"
+      className="flex items-end gap-6 text-sm text-muted-foreground tabular-nums"
       title={title || undefined}
       aria-busy={status === "loading"}
     >
-      <div className="flex gap-1.5">
+      <div className="flex flex-col-reverse">
         <dt>Decision calls</dt>
-        <dd className={cn("font-medium", status === "ok" && "text-foreground")}>{value(calls?.decision)}</dd>
+        <dd className={cn("text-3xl leading-tight font-semibold font-stretch-80%", status === "ok" && "text-foreground")}>{value(calls?.decision)}</dd>
       </div>
-      <div className="flex gap-1.5">
+      <div className="flex flex-col-reverse">
         <dt>LLM calls</dt>
-        <dd className={cn("font-medium", status === "ok" && "text-foreground")}>{value(calls?.llm)}</dd>
+        <dd className={cn("text-3xl leading-tight font-semibold font-stretch-80%", status === "ok" && "text-foreground")}>{value(calls?.llm)}</dd>
       </div>
       {status === "stale" && at !== null && (
         <div className="text-stale">stale, {Math.max(0, Math.round((now - at) / 1000))} s old</div>
@@ -244,21 +245,13 @@ export default function LiveMonitor({ catalog }: { catalog: Catalog | null }) {
 
   return (
     <div className="flex flex-col gap-6">
-      <header className="flex flex-wrap items-end justify-between gap-x-6 gap-y-3">
-        <div>
-          <h1 className="text-xl font-semibold">Overview</h1>
-          <p className="mt-1 flex items-center gap-2 text-sm text-muted-foreground tabular-nums">
-            <span
-              aria-hidden
-              className={cn("size-2 rounded-full bg-muted-foreground/50", loaded && running > 0 && "bg-live")}
-            />
-            {loaded ? `${running} of ${vms.length} workstations running` : "Connecting to workstations"}
-          </p>
-        </div>
-        <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
+      <Masthead
+        title="Overview"
+        actions={
+        <div className="flex flex-wrap items-end gap-x-6 gap-y-4">
           <CallCounters state={calls} now={now} />
           {!focusVm && (
-            <div className="flex items-center gap-2">
+            <div className="hidden items-center md:flex gap-2">
               <span className="text-sm text-muted-foreground" id="columns-label">
                 Columns
               </span>
@@ -290,7 +283,16 @@ export default function LiveMonitor({ catalog }: { catalog: Catalog | null }) {
             {paused ? "Resume feeds" : "Pause feeds"}
           </Button>
         </div>
-      </header>
+        }
+      >
+        <span className="flex items-center gap-2">
+            <span
+              aria-hidden
+              className={cn("size-2 rounded-full bg-muted-foreground/50", loaded && running > 0 && "bg-live")}
+            />
+            {loaded ? `${running} of ${vms.length} workstations running` : "Connecting to workstations"}
+        </span>
+      </Masthead>
 
       <AdmissionProgress state={admission} now={now} />
 
@@ -311,7 +313,7 @@ export default function LiveMonitor({ catalog }: { catalog: Catalog | null }) {
           {focusVm ? (
             <motion.div
               layoutId={`feed-${focusVm.name}`}
-              className="mx-auto w-full max-w-[min(100%,calc((100svh-12rem)*16/9))]"
+              className="mx-auto w-full max-w-[min(100%,calc((100svh-24rem)*16/9))]"
             >
               <Feed
                 vm={focusVm}
@@ -333,18 +335,25 @@ export default function LiveMonitor({ catalog }: { catalog: Catalog | null }) {
           {loaded && runningVms.length === 0 && !error && (
             <p className="mb-4 text-sm text-muted-foreground">No running virtual machines.</p>
           )}
-          <ul className={cn("grid gap-x-5 gap-y-8", GRID[columns] ?? GRID["3"])}>
-            {roster.map((vm) => {
+          <ul className={cn("grid items-start gap-x-6 gap-y-10", GRID[columns] ?? GRID["3"])}>
+            {roster.map((vm, i) => {
               const person = catalog?.people?.find((p) => vmOf(p.user) === vm.name)
               const day = person && catalog?.latest?.find((d) => d.user === person.user)
               return (
-                <motion.li key={vm.name} layout="position" className="flex min-w-0 flex-col gap-2.5">
+                <motion.li
+                  key={vm.name}
+                  layout="position"
+                  initial={{ opacity: 0, y: 8 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  transition={{ delay: Math.min(i, 8) * 0.04, duration: 0.25, ease: "easeOut" }}
+                  className="flex min-w-0 flex-col gap-3"
+                >
                   <div className="flex min-w-0 items-center gap-2.5">
                     {person ? (
-                      <Portrait person={person} className="size-8 text-xs" />
+                      <Portrait person={person} className="size-11" />
                     ) : (
                       <span
-                        className="grid size-8 shrink-0 place-items-center rounded-md bg-muted text-xs font-medium"
+                        className="grid size-9 shrink-0 place-items-center rounded-md bg-muted text-xs font-medium"
                         aria-hidden
                       >
                         VM
@@ -352,13 +361,13 @@ export default function LiveMonitor({ catalog }: { catalog: Catalog | null }) {
                     )}
                     <div className="flex min-w-0 flex-1 flex-col leading-tight">
                       {person ? (
-                        <a href={personLink(person.user)} className="truncate text-sm font-medium hover:underline">
+                        <a href={personLink(person.user)} className="truncate text-xl leading-tight font-semibold tracking-tight font-stretch-80% hover:underline">
                           {person.name}
                         </a>
                       ) : (
                         <strong className="truncate text-sm font-medium">{vm.name}</strong>
                       )}
-                      <span className="truncate text-xs text-muted-foreground">
+                      <span className="truncate text-sm text-muted-foreground">
                         {person?.role ?? "Range workstation"}
                       </span>
                     </div>
@@ -382,7 +391,7 @@ export default function LiveMonitor({ catalog }: { catalog: Catalog | null }) {
                     />
                   </motion.a>
                   {person && (
-                    <div className="border-t pt-2 text-xs text-muted-foreground tabular-nums">
+                    <div className="text-xs text-muted-foreground tabular-nums">
                       {day?.date ? (
                         <>
                           <p className="flex items-baseline justify-between gap-3">

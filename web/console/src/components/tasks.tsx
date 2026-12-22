@@ -56,32 +56,34 @@ export function Tasks() {
           : "Activities a persona can be planned to do on its workstation."}
       </PageHeading>
       <SourceNote state={state} />
-      <div className="flex flex-col gap-10">
+      <div className="flex flex-col gap-12">
         {groups.map(([g, list]) => {
           const { label, icon: Icon } = GROUPS[g] ?? { label: humanize(g), icon: FileText };
           return (
-            <section key={g} aria-labelledby={`tasks-${g}`}>
+            <section key={g} aria-labelledby={`tasks-${g}`} className="grid items-start gap-x-12 gap-y-3 lg:grid-cols-[14rem_1fr]">
               <h2
                 id={`tasks-${g}`}
-                className="mb-4 flex items-center gap-2 border-b pb-2 text-base font-semibold"
+                className="flex items-center gap-2.5 text-xl font-semibold tracking-tight font-stretch-80% lg:sticky lg:top-18"
               >
-                <Icon className="size-4 text-muted-foreground" aria-hidden />
+                <Icon className="size-5 shrink-0 text-primary" aria-hidden />
                 {label}
                 <span className="font-normal text-muted-foreground tabular-nums">{list.length}</span>
               </h2>
-              <ul className="grid gap-x-8 gap-y-5 md:grid-cols-2">
+              <ul className="divide-y border-y">
                 {list.map((t) => (
-                  <li key={t.task} className="flex flex-col gap-1">
-                    <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
+                  <li key={t.task} className="grid gap-x-8 gap-y-1 py-3.5 md:grid-cols-[15rem_1fr]">
+                    <div className="flex flex-col items-start gap-1.5">
                       <h3 className="font-medium">{activityName(t.task)}</h3>
                       {t.capability && <Badge variant="outline">{t.capability}</Badge>}
                     </div>
-                    <p className="text-sm text-muted-foreground">{summary(t)}</p>
-                    <p className="text-xs text-muted-foreground tabular-nums">
+                    <div className="min-w-0 space-y-1">
+                    <p className="max-w-prose text-sm">{summary(t)}</p>
+                    <p className="text-xs break-words text-muted-foreground tabular-nums">
                       <code>{t.task}</code>
                       {t.budget_minutes && ` · up to ${t.budget_minutes} min`}
                       {t.params.length > 0 && ` · ${t.params.map(humanize).join(", ")}`}
                     </p>
+                    </div>
                   </li>
                 ))}
               </ul>

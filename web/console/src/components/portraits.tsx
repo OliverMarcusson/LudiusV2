@@ -73,6 +73,16 @@ export function PortraitProvider({ children }: { children: ReactNode }) {
     </PortraitContext.Provider>
   )
 }
+/** A steady hue per account, so people stay recognisable before they have a portrait. */
+function tint(user: string) {
+  let h = 0
+  for (const c of user) h = (h * 31 + c.charCodeAt(0)) % 9973
+  h = (h * 137.5) % 360
+  return {
+    backgroundColor: `color-mix(in oklab, oklch(0.62 0.14 ${h}) 30%, var(--card))`,
+    color: `color-mix(in oklab, oklch(0.62 0.14 ${h}) 40%, var(--foreground))`
+  }
+}
 export function Portrait({
   person,
   className
@@ -85,7 +95,7 @@ export function Portrait({
   return (
     <Avatar className={className} aria-hidden="true">
       {src && <AvatarImage src={src} alt="" />}
-      <AvatarFallback className="font-medium text-foreground">
+      <AvatarFallback className="text-[length:38cqw] font-semibold" style={tint(person.user)}>
         {person.name
           .split(" ")
           .map((n) => n[0])
