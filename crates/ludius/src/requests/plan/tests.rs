@@ -162,7 +162,7 @@ fn persona_maps_a_request_fail_closed() {
     let calls = RefCell::new(0);
     let mut llm = |_: &str| -> Result<Item> {
         *calls.borrow_mut() += 1;
-        Ok(serde_json::from_value(json!({"at": "09:30", "params": {"file_name": "lund accruals q4", "body": "lund totals\n- 12 400"}, "context": "c"}))?)
+        Ok(serde_json::from_value(json!({"at": "09:30", "params": {"file_name": "lund accruals q4", "body": "lund totals\n12 400 booked"}, "context": "c"}))?)
     };
     let decider = |choice: &'static str, p: f64| {
         move |_: &Value, o: &Options| -> Result<Decision> {
@@ -312,7 +312,7 @@ fn a_mapped_mail_gets_its_address_and_name_and_one_correction() {
     let mut go = |bodies: [&str; 2]| {
         let mut prompts: Vec<String> = vec![];
         let mut llm = |p: &str| -> Result<Item> {
-            let body = bodies[prompts.len()];
+            let body = bodies[prompts.len().min(1)];
             prompts.push(p.into());
             Ok(serde_json::from_value(json!({"at": "09:30", "params": {"to": format!("Priya Nanda <{}>", addr("pnanda")), "subject": "lund", "body": body}, "context": "c"}))?)
         };
@@ -323,8 +323,9 @@ fn a_mapped_mail_gets_its_address_and_name_and_one_correction() {
     assert!(notes.is_empty(), "{notes:?}");
     assert_eq!((items[0].params["to"].as_str(), items[0].params["to_name"].as_str(), items[0].params["body"].as_str()), (addr("pnanda").as_str(), "Priya Nanda", "the lund totals"));
     assert!(prompts.len() == 2 && prompts[1].contains("content lacks"), "{prompts:?}");
-    // Two bad drafts plan nothing, but do not close the request.
-    let ((items, notes), _) = go(["the lund figures", "still no figures"]);
+    // Bad drafts plan nothing, but do not close the request.
+    let ((items, notes), prompts) = go(["the lund figures", "still no figures"]);
+    assert_eq!(prompts.len(), 3);
     assert!(items.is_empty() && notes[0].contains("content lacks"), "{notes:?}");
     assert!(seen(&w.root, "aberg").unwrap().is_empty());
 

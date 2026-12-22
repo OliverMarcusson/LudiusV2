@@ -241,13 +241,19 @@ pub fn candidates(llm: &mut dyn FnMut(&str) -> Result<Item>, decide: Decide, wor
             let mut it = PlanItem { template: t.task.clone(), at: x.at, params: x.params, context: x.context, request: m.msgid.clone(), ..Default::default() };
             it.normalize()?;
             fill_recipient_names(std::slice::from_mut(&mut it), people);
-            if let Some(why) = planned(&it, templates, &world.root).or_else(|| crate::reply::missing_attachment(&it, templates)) {
+            // The form too, while it can still be corrected (a cell too long, a meeting outside office hours).
+            let form = crate::planner::item_problem(&it, templates, &Policy::default(), &persona.user, &[], &[])?;
+            if let Some(why) = form.or_else(|| planned(&it, templates, &world.root)).or_else(|| crate::reply::missing_attachment(&it, templates)) {
                 anyhow::bail!(why);
             }
             Ok(it)
         };
-        // One correction, as the manager's drafts get. A request that still fails stays open for the next night.
-        let item = fill(&user).or_else(|e| fill(&format!("{user}\n\nYour previous answer was rejected: {e:#}. Return the corrected JSON object.")));
+        // Two corrections, as the manager's drafts get. A request that still fails stays open for the next night.
+        let mut item = fill(&user);
+        for _ in 0..2 {
+            let Err(e) = &item else { break };
+            item = fill(&format!("{user}\n\nYour previous answer was rejected: {e:#}. Return the corrected JSON object."));
+        }
         match item {
             Ok(it) => items.push(it),
             Err(e) => notes.push(format!("request {}: parameters: {e:#}", py_repr(&m.subject))),

@@ -103,7 +103,7 @@ pub fn remember(root: &Path, user: &str, msgid: &str, why: &str) -> Result<()> {
     Ok(())
 }
 
-fn delivery(t: &Template) -> bool {
+pub(crate) fn delivery(t: &Template) -> bool {
     t.cap() == "mail.send" && !t.attaches().is_empty() && t.writes.is_empty()
 }
 

@@ -145,6 +145,10 @@ fn check_item(it: &PlanItem, c: &Context, seen: &[String]) -> Result<Option<Stri
     if let Some(why) = crate::reply::missing_attachment(it, &c.templates) {
         return Ok(Some(why));
     }
+    // Mailing a requested file back is written by code, and names the request and the file on purpose.
+    if !it.request.is_empty() && c.templates.get(&it.template).is_some_and(crate::requests::delivery) {
+        return Ok(None);
+    }
     Ok(content_values(it, &c.templates).iter().find_map(|v| near_duplicate(v, seen)).map(|dup| format!("too similar to earlier content {:?}", dup.chars().take(60).collect::<String>())))
 }
 

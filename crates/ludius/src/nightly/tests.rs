@@ -160,6 +160,25 @@ fn a_resumed_item_is_not_rejected_for_repeating_its_own_earlier_plan() {
 }
 
 #[test]
+fn a_requested_file_is_mailed_back_under_the_name_of_its_request() {
+    let (_w, src) = setup("mail-back");
+    let title = "Short summary of close steps before year-end";
+    let item = |template: &str, at: &str, request: &str, params: &[(&str, &str)]| PlanItem {
+        template: template.into(), at: at.into(), request: request.into(), context: "c".into(), params: params.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(), ..Default::default()
+    };
+    let write = item("word_short_document", "15:40", "<r@x>", &[("file_name", "close steps"), ("title", title), ("body", "Reconcile the bank accounts first")]);
+    let to = format!("mvellinga@{}", crate::mail::domain());
+    let back = |request: &str| item("outlook_send_attachment", "15:55", request, &[("to", &to), ("to_name", "Marcus Vellinga"), ("subject", &format!("RE: {title}")), ("body", "hi Marcus\nhere it is"), ("file_name", "close steps.docx")]);
+    let c = Context {
+        templates: src.templates.clone(), day: "2026-12-28".into(), colleagues: ["mvellinga".to_string()].into(),
+        people: [("mvellinga".to_string(), "Marcus Vellinga".to_string())].into(), ..Default::default()
+    };
+    let why = |request: &str| rejected(&[write.clone(), back(request)], 1, &c).unwrap().unwrap_or_default();
+    assert!(!why("<r@x>").contains("too similar"), "{}", why("<r@x>"));
+    assert!(why("").contains("too similar"), "other mail still may not repeat: {}", why(""));
+}
+
+#[test]
 fn the_inbox_is_read_until_a_sent_request_has_arrived() {
     let reads = std::cell::Cell::new(0);
     let inbox = |at: usize| {
