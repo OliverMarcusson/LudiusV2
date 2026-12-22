@@ -18,6 +18,16 @@ fn main() -> Result<()> {
     let n = world.narrative()?;
     let (people, all) = (n.people_names(), templates()?);
     let personas = ludius::nightly::worker::personas()?;
+    // `--ask DATE...`: first have the managers write fresh requests for these days, as the nightly planner does.
+    let dates: Vec<chrono::NaiveDate> = std::env::args().skip_while(|a| a != "--ask").skip(1).map(|d| d.parse()).collect::<std::result::Result<_, _>>()?;
+    let boss = requests::manager_of(&n, &personas[0].user).map_err(anyhow::Error::msg)?;
+    for d in &dates {
+        let day = requests::ensure(
+            &mut |u| llm.json::<requests::Asks>(requests::SYSTEM, u, 0.8, 1), &mut |s, o| decider.decide(s, o, false, None), &|_, _, _, _, _, _, _| true,
+            &world, &n, &Default::default(), &personas, &all, &ludius::policy::Policy::default(), *d, &boss, &personas.iter().map(|p| (p.user.clone(), Some(vec![]))).collect(),
+        )?;
+        println!("{d}: {} sent; {}", day.requests.len(), day.rejects.join(" | "));
+    }
     let (mut ok, mut total) = (0, 0);
     for day in requests::days(&root)? {
         for r in day.requests.iter().filter(|r| r.status.as_deref() == Some("sent")) {
@@ -25,6 +35,9 @@ fn main() -> Result<()> {
             let boss = requests::manager_of(&n, &r.to).map_err(anyhow::Error::msg)?;
             let role = role_templates(&all, persona);
             let mail = Message { sender: format!("{}@{}", r.manager, ludius::mail::domain()), subject: r.subject.clone(), body: r.body.clone(), msgid: r.msgid.clone(), cls: "IPM.Note".into(), ..Default::default() };
+            ludius::persona::record(&root, &r.to, ludius::persona::Event::Observed {
+                request: r.msgid.clone(), manager: r.manager.clone(), subject: r.subject.clone(), task: r.task.clone(), at: format!("{}T00:00", day.date), due: None, priority: Default::default(),
+            })?;
             let (mut items, notes) = requests::candidates(&mut |u| llm.json::<Item>(MAP_SYSTEM, u, 0.7, 1), &mut |s, o| decider.decide(s, o, false, None), &world, persona, &boss, &[mail], &role, day.date.parse()?, &people)?;
             total += 1;
             let raw = items.first().and_then(|i| i.params.get("to").cloned()).unwrap_or_default();

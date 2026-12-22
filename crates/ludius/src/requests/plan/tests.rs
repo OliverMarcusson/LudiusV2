@@ -35,6 +35,11 @@ fn asks(xs: Vec<Value>) -> Asks {
     serde_json::from_value(json!({ "requests": xs })).unwrap()
 }
 
+/// No Decider: a valid request stands as the manager wrote it.
+fn silent(_: &Value, _: &Options) -> Result<Decision> {
+    anyhow::bail!("no Decider in this test")
+}
+
 fn thu() -> NaiveDate {
     NaiveDate::from_ymd_opt(2026, 10, 29).unwrap()
 }
@@ -58,7 +63,7 @@ fn run(world: &World, templates: &BTreeMap<String, Template>, answer: Option<Ask
     let boss = n.people[0].clone();
     let briefs = BTreeMap::from([("aberg".to_string(), "- nothing".to_string())]);
     let inbox = BTreeMap::from([("aberg".to_string(), Some(inbox))]);
-    ensure(&mut |_| answer.take().ok_or_else(|| anyhow::anyhow!("no answer left")), &send, world, &n, &briefs, &personas(), templates, policy, date, &boss, &inbox).unwrap()
+    ensure(&mut |_| answer.take().ok_or_else(|| anyhow::anyhow!("no answer left")), &mut silent, &send, world, &n, &briefs, &personas(), templates, policy, date, &boss, &inbox).unwrap()
 }
 
 #[test]
@@ -74,7 +79,7 @@ fn manager_can_correct_a_rejected_request_once() {
         assert!(prompt.contains("subject: one ASCII line"));
         Ok(asks(vec![bad, ask(), ask()]))
     };
-    let day = plan(&mut llm, &w, &n, &BTreeMap::new(), &personas(), &ts, &Policy::default(), thu(), &n.people[0],
+    let day = plan(&mut llm, &mut silent, &w, &n, &BTreeMap::new(), &personas(), &ts, &Policy::default(), thu(), &n.people[0],
         &BTreeMap::from([("aberg".into(), Some(vec![]))])).unwrap();
     assert_eq!(calls, 2);
     assert_eq!(day.requests.len(), 1);
@@ -127,7 +132,7 @@ fn requests_are_validated_sent_once_and_capped() {
 fn a_recorded_request_is_checked_against_todays_policy() {
     let (w, ts) = setup("policy");
     let n = story();
-    let planned = plan(&mut |_| Ok(asks(vec![ask()])), &w, &n, &BTreeMap::new(), &personas(), &ts, &Policy::default(), thu(), &n.people[0], &BTreeMap::from([("aberg".into(), Some(vec![]))])).unwrap();
+    let planned = plan(&mut |_| Ok(asks(vec![ask()])), &mut silent, &w, &n, &BTreeMap::new(), &personas(), &ts, &Policy::default(), thu(), &n.people[0], &BTreeMap::from([("aberg".into(), Some(vec![]))])).unwrap();
     dump(&dir(&w.root).join("2026-10-29-mvellinga.yaml"), &planned, true).unwrap();
     let sent = Sent::default();
     let reserved = Policy { reserved_paths: vec!["aberg@".into()], ..Default::default() };
@@ -334,4 +339,34 @@ fn a_mapped_mail_gets_its_address_and_name_and_one_correction() {
     let (items, notes) = candidates(&mut never, &mut other, &w, &personas()[0], &boss, std::slice::from_ref(&m), &ts, thu(), &n.people_names()).unwrap();
     assert!(items.is_empty() && notes[0].contains("reads as notepad_write_note"), "{notes:?}");
     assert!(seen(&w.root, "aberg").unwrap().contains_key("<mail@x>"));
+}
+
+#[test]
+fn a_request_goes_out_only_when_its_mail_reads_as_its_task() {
+    let (w, mut ts) = setup("understood");
+    // A second file task that every persona has in the test environment.
+    let other = Template { task: "notepad_other_note".into(), ..ts["notepad_write_note"].clone() };
+    ts.insert(other.task.clone(), other);
+    let n = story();
+    let at = |answers: Vec<(&'static str, f64)>, drafts: usize| {
+        let (mut answers, mut asked, mut prompts) = (answers.into_iter(), 0, vec![]);
+        let mut decide = |_: &Value, _: &Options| -> Result<Decision> {
+            asked += 1;
+            let (choice, p) = answers.next().unwrap();
+            Ok(Decision { choice: choice.into(), probabilities: [(choice.to_string(), p)].into(), ..Default::default() })
+        };
+        let mut llm = |p: &str| { prompts.push(p.to_string()); Ok(asks(vec![ask()])) };
+        let day = plan(&mut llm, &mut decide, &w, &n, &BTreeMap::new(), &personas(), &ts, &Policy::default(), thu(), &n.people[0], &BTreeMap::from([("aberg".into(), Some(vec![]))])).unwrap();
+        assert_eq!((asked, prompts.len()), (drafts, drafts));
+        (day.requests.iter().map(|r| r.task.clone()).collect::<Vec<_>>(), day.rejects, prompts)
+    };
+    assert_eq!(at(vec![("notepad_write_note", 0.9)], 1).0, ["notepad_write_note"]);
+    // A clear mail filed under the wrong task gets the right one.
+    assert_eq!(at(vec![("notepad_other_note", 0.8)], 1).0, ["notepad_other_note"]);
+    // One that reads as something this request cannot be goes back once, with the reason.
+    let (tasks, rejects, prompts) = at(vec![("none", 0.8), ("notepad_write_note", 0.7)], 2);
+    assert!(tasks == ["notepad_write_note"] && rejects[0].contains("reads more like none"), "{rejects:?}");
+    assert!(prompts[1].contains("does not clearly ask for notepad_write_note"));
+    // Never understood: nothing is sent.
+    assert!(at(vec![("notepad_write_note", 0.3), ("none", 0.9)], 2).0.is_empty());
 }

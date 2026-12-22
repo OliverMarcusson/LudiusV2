@@ -7,7 +7,7 @@ use chrono::{Datelike, NaiveDate};
 use regex::Regex;
 use serde::Deserialize;
 
-use super::{Day, Request, days, dir};
+use super::{Day, Decide, Request, days, dir, reads_as};
 use crate::llm::Check;
 use crate::mail::{self, Message};
 use crate::planner::{Narrative, Person, World, dump, role_templates};
@@ -221,12 +221,12 @@ fn unsafe_now(r: &Request, boss: &Person, people: &BTreeMap<String, Person>, tem
 /// What `boss` asks today: planned once (world/requests/<date>-<boss>.yaml, never replaced), then each planned
 /// request re-checked and sent; the file records every status change.
 #[allow(clippy::too_many_arguments)]
-pub fn ensure(llm: &mut dyn FnMut(&str) -> Result<Asks>, send: Send, world: &World, n: &Narrative, briefs: &BTreeMap<String, String>, personas: &[Persona], templates: &BTreeMap<String, Template>, policy: &Policy, date: NaiveDate, boss: &Person, inbox: &BTreeMap<String, Option<Vec<Message>>>) -> Result<Day> {
+pub fn ensure(llm: &mut dyn FnMut(&str) -> Result<Asks>, decide: Decide, send: Send, world: &World, n: &Narrative, briefs: &BTreeMap<String, String>, personas: &[Persona], templates: &BTreeMap<String, Template>, policy: &Policy, date: NaiveDate, boss: &Person, inbox: &BTreeMap<String, Option<Vec<Message>>>) -> Result<Day> {
     let path = dir(&world.root).join(format!("{}-{}.yaml", iso(date), boss.user));
     let mut day: Day = if path.exists() {
         serde_yaml::from_str(&std::fs::read_to_string(&path)?)?
     } else {
-        let day = plan(llm, world, n, briefs, personas, templates, policy, date, boss, inbox)?;
+        let day = plan(llm, decide, world, n, briefs, personas, templates, policy, date, boss, inbox)?;
         dump(&path, &day, true)?;
         day
     };
@@ -252,8 +252,27 @@ pub fn ensure(llm: &mut dyn FnMut(&str) -> Result<Asks>, send: Send, world: &Wor
     Ok(day)
 }
 
+/// A valid request, as long as its mail will be read as its task. A clear mail filed under the wrong task gets the task
+/// it reads as; otherwise the reason goes back to the manager for a rewrite. Without an answer the request stands.
+fn understood(a: Ask, decide: Decide, persona: &Persona, boss: &str, allowed: &BTreeMap<String, BTreeMap<String, Template>>, check: &dyn Fn(&Ask) -> Option<String>) -> std::result::Result<Ask, (Ask, String)> {
+    let kinds = &allowed[&a.to];
+    let Ok((choice, p)) = reads_as(decide, persona, boss, &a.subject, &a.body, kinds) else { return Ok(a) };
+    if p >= DECISION_MIN && choice == a.task {
+        return Ok(a);
+    }
+    if p >= DECISION_MIN && let Some(t) = kinds.get(&choice) {
+        let colleague = if matches!(t.cap(), "mail.send" | "calendar.invite") { a.colleague.clone() } else { String::new() };
+        let b = Ask { task: choice.clone(), colleague, ..a.clone() };
+        if check(&b).is_none() {
+            return Ok(b);
+        }
+    }
+    let why = format!("the mail does not clearly ask for {}, it reads more like {choice}: rewrite the body so the one thing asked for is plain", a.task);
+    Err((a, why))
+}
+
 #[allow(clippy::too_many_arguments)]
-fn plan(llm: &mut dyn FnMut(&str) -> Result<Asks>, world: &World, n: &Narrative, briefs: &BTreeMap<String, String>, personas: &[Persona], templates: &BTreeMap<String, Template>, policy: &Policy, date: NaiveDate, boss: &Person, inbox: &BTreeMap<String, Option<Vec<Message>>>) -> Result<Day> {
+fn plan(llm: &mut dyn FnMut(&str) -> Result<Asks>, decide: Decide, world: &World, n: &Narrative, briefs: &BTreeMap<String, String>, personas: &[Persona], templates: &BTreeMap<String, Template>, policy: &Policy, date: NaiveDate, boss: &Person, inbox: &BTreeMap<String, Option<Vec<Message>>>) -> Result<Day> {
     let mut day = Day { manager: boss.user.clone(), date: iso(date), requests: vec![], rejects: vec![] };
     let reports: Vec<&Persona> = personas.iter().filter(|p| manager_of(n, &p.user).is_ok_and(|b| b.user == boss.user)).collect();
     let week = date.iso_week();
@@ -333,14 +352,27 @@ fn plan(llm: &mut dyn FnMut(&str) -> Result<Asks>, world: &World, n: &Narrative,
     for attempt in 0..2 {
         let mut corrections = BTreeMap::new();
         for a in asks.drain(..) {
-            if let Some(why) = problem(&a, &left, &allowed, &people, boss, policy, &subjects) {
+            let check = |a: &Ask| problem(a, &left, &allowed, &people, boss, policy, &subjects);
+            let settled = match check(&a) {
+                Some(why) => Err((a, why)),
+                None => {
+                    let persona = reports.iter().find(|p| p.user == a.to).expect("checked: a report");
+                    understood(a, decide, persona, &boss.name, &allowed, &check)
+                }
+            };
+            let a = match settled {
+                Ok(a) => {
+                    left.insert(a.to.clone(), 0);
+                    a
+                }
+                Err((a, why)) => {
                 if left.get(&a.to).is_some_and(|count| *count > 0) && subjects.get(&a.to).is_some_and(Option::is_some) {
                     corrections.insert(a.to.clone(), format!("{} ({}): {why}", a.to, a.task));
                 }
                 day.rejects.push(format!("to {} {}: {why}", a.to, py_repr(&a.subject)));
                 continue;
-            }
-            left.insert(a.to.clone(), 0);
+                }
+            };
             if let Some(Some(s)) = subjects.get_mut(&a.to) {
                 s.insert(crate::template::casefold(&a.subject));
             }

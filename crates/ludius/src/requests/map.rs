@@ -138,9 +138,25 @@ pub fn pending(world: &World, user: &str, boss: &Person, inbox: Option<&[Message
         .filter_map(|c| eligible.get(c.request.as_str()).copied()).take(MAPPED_MAX).cloned().collect())
 }
 
+/// The Decider: which of these options the state calls for.
+pub type Decide<'a> = &'a mut dyn FnMut(&Value, &Options) -> Result<Decision>;
+
+/// Which of `kinds` a request mail asks `persona` for, and how surely: the report's reading of it. The manager's side
+/// asks the same before sending, so a mail goes out only when it will be understood.
+pub fn reads_as(decide: Decide, persona: &Persona, boss: &str, subject: &str, body: &str, kinds: &BTreeMap<String, Template>) -> Result<(String, f64)> {
+    let shown: String = mail::above_quote(body).trim().chars().take(SHOWN).collect();
+    let state = json!({"goal": "Your manager sent you this mail. Which one task does it ask you to do? When it wants something made and then mailed to the manager, the task is making it.",
+        "you": format!("{}, {}", persona.name, persona.role), "mail": {"from": boss, "subject": subject, "body": shown}});
+    let mut options: Options = kinds.iter().map(|(k, t)| (k.clone(), format!("{k}: {}", t.about))).collect();
+    options.push(("none".into(), "none: it asks for none of these tasks, or for nothing to do".into()));
+    let d = decide(&state, &options)?;
+    let p = d.probabilities.get(&d.choice).copied().unwrap_or(0.0);
+    Ok((d.choice, p))
+}
+
 /// Each pending mail mapped to one plan item: the Decider picks the task (fail closed), the LLM fills it in.
 #[allow(clippy::too_many_arguments)]
-pub fn candidates(llm: &mut dyn FnMut(&str) -> Result<Item>, decide: &mut dyn FnMut(&Value, &Options) -> Result<Decision>, world: &World, persona: &Persona, boss: &Person, mails: &[Message], templates: &BTreeMap<String, Template>, date: NaiveDate, people: &BTreeMap<String, String>) -> Result<(Vec<PlanItem>, Vec<String>)> {
+pub fn candidates(llm: &mut dyn FnMut(&str) -> Result<Item>, decide: Decide, world: &World, persona: &Persona, boss: &Person, mails: &[Message], templates: &BTreeMap<String, Template>, date: NaiveDate, people: &BTreeMap<String, String>) -> Result<(Vec<PlanItem>, Vec<String>)> {
     let kinds = requestable(templates);
     let book: Vec<String> = people.iter().filter(|(u, _)| **u != persona.user).map(|(u, name)| format!("{} ({name})", addr(u))).collect();
     let (mut items, mut notes) = (vec![], vec![]);
@@ -167,25 +183,21 @@ pub fn candidates(llm: &mut dyn FnMut(&str) -> Result<Item>, decide: &mut dyn Fn
             }
         }
         let shown: String = mail::above_quote(&m.body).trim().chars().take(SHOWN).collect();
-        let state = json!({"goal": "Your manager sent you this mail. Which one task does it ask you to do?", "you": format!("{}, {}", persona.name, persona.role), "mail": {"from": boss.name, "subject": m.subject, "body": shown}});
-        let mut options: Options = kinds.iter().map(|(k, t)| (k.clone(), format!("{k}: {}", t.about))).collect();
-        options.push(("none".into(), "none: it asks for none of these tasks, or for nothing to do".into()));
-        let d = match decide(&state, &options) {
-            Ok(d) => d,
+        let (choice, p) = match reads_as(decide, persona, &boss.name, &m.subject, &m.body, &kinds) {
+            Ok(read) => read,
             Err(e) => {
                 // fail closed: no answer maps nothing (asked again next night)
                 notes.push(format!("request {}: Decisions failed: {e:#}", py_repr(&m.subject)));
                 continue;
             }
         };
-        let p = d.probabilities.get(&d.choice).copied().unwrap_or(0.0);
-        let Some(t) = kinds.get(&d.choice).filter(|_| p >= DECISION_MIN) else {
-            let why = format!("decision {} {p:.2}", d.choice);
+        let Some(t) = kinds.get(&choice).filter(|_| p >= DECISION_MIN) else {
+            let why = format!("decision {choice} {p:.2}");
             persona::record(&world.root, &persona.user, Event::Abandoned {
                 request: m.msgid.clone(), at: format!("{date}T00:00"), reason: why.clone(),
             })?;
             remember(&world.root, &persona.user, &m.msgid, &why)?;
-            notes.push(format!("request {}: Decisions maps it to {} ({p:.2}), not planned", py_repr(&m.subject), d.choice));
+            notes.push(format!("request {}: Decisions maps it to {choice} ({p:.2}), not planned", py_repr(&m.subject)));
             continue;
         };
         // The mail reads as another task than the manager meant. No draft of it can pass, tonight or later.

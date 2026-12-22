@@ -158,6 +158,7 @@ pub fn generate_day(llm: &LlmClient, world: &World, persona: &Persona, src: &Sou
     let mut mapped: Vec<PlanItem> = vec![];
     let boss = requests::manager_of(n, user);
     let mut cached_inbox: Option<Option<Vec<Message>>> = None;
+    let decider = src.decider.map(|d| d()).transpose()?;
     match &boss {
         Err(why) => notes.push(format!("requests: {why}")),
         // requests are mails: without a mail backend none could be delivered
@@ -176,7 +177,11 @@ pub fn generate_day(llm: &LlmClient, world: &World, persona: &Persona, src: &Sou
             };
             let send = |a: &str, b: &str, c: &str, d: &str, e: &str, f: &str, g: &str| mail::deliver(a, b, c, d, e, f, g);
             let day = shared.hold(&boss.user, || {
-                requests::ensure(&mut |u| llm.json::<Asks>(SYSTEM, u, 0.8, 1), &send, world, n, &briefs, &src.personas, &src.templates, &src.policy, date, boss, &inboxes)
+                let mut decide = |s: &_, o: &_| match &decider {
+                    Some(d) => d.decide(s, o, false, None),
+                    None => anyhow::bail!("no Decider"),
+                };
+                requests::ensure(&mut |u| llm.json::<Asks>(SYSTEM, u, 0.8, 1), &mut decide, &send, world, n, &briefs, &src.personas, &src.templates, &src.policy, date, boss, &inboxes)
             })?;
             let sent_to_me = day.requests.iter().any(|r| r.to == user && r.status.as_deref() == Some("sent"));
             if !sent_to_me {
@@ -191,7 +196,6 @@ pub fn generate_day(llm: &LlmClient, world: &World, persona: &Persona, src: &Sou
         Some(got) => got,
         None => (src.inbox)(user),
     };
-    let decider = src.decider.map(|d| d()).transpose()?;
     let role = role_templates(&src.templates, persona);
     if let (Ok(boss), Some(decider)) = (&boss, &decider) {
         let mails = shared.hold("", || requests::pending(world, user, boss, inbox_mails.as_deref(), &src.policy, date))?;
