@@ -490,6 +490,7 @@ impl<'a> Runner<'a> {
                 && !task.outside_unknown
                 && steps::guarded_key(task, &sg).is_none()
                 && name != "close_edge"
+                && !sg.only_type
                 && !sg.done.as_ref().is_some_and(|d| d.desk)
                 && !(task.template.cap() == "calendar.invite" && sg.replace)
                 && (result.2 == "step budget" || result.2.starts_with(STUCK))

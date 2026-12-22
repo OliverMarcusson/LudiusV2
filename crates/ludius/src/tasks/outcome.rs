@@ -677,7 +677,8 @@ pub(crate) fn file_ok(c: &FileCheck, task: &mut Task) -> Result<bool> {
             return Ok(!want.is_empty() && beforeset.is_subset(&gotset) && new == want);
         }
         let add = lines(&task.fmt(append)?);
-        let ok = !add.is_empty() && doc_lines(&rel, &f.data) == Some([before, add].concat());
+        // What was there before stays exact; only the typed lines may be autocorrected.
+        let ok = !add.is_empty() && doc_lines(&rel, &f.data).is_some_and(|got| got.starts_with(&before) && typed_lines_match(&got[before.len()..], &add));
         let attaches: Vec<String> = task.template.attaches().iter().map(|a| task.fmt(a)).collect::<Result<_>>()?;
         if ok && task.sources_before.contains_key(&rel) && attaches.contains(&rel) {
             task.sources_before.insert(rel, f.data);
@@ -736,7 +737,7 @@ pub(crate) fn file_ok(c: &FileCheck, task: &mut Task) -> Result<bool> {
     }
     if let Some(p) = &c.paragraphs {
         let want = lines(&task.fmt(p)?);
-        return Ok(!want.is_empty() && doc_lines(&rel, &f.data) == Some(want));
+        return Ok(!want.is_empty() && doc_lines(&rel, &f.data).is_some_and(|got| typed_lines_match(&got, &want)));
     }
     let slides = guestfile::pptx_slides(&f.data);
     let mut want = Vec::new();
@@ -746,7 +747,9 @@ pub(crate) fn file_ok(c: &FileCheck, task: &mut Task) -> Result<bool> {
             want.push(w);
         }
     }
-    Ok(!want.is_empty() && slides.is_some_and(|s| s.iter().map(|x| x.iter().map(|y| casefold(y)).collect::<Vec<_>>()).collect::<Vec<_>>() == want))
+    Ok(!want.is_empty() && slides.is_some_and(|s| {
+        s.len() == want.len() && s.iter().zip(&want).all(|(got, want)| typed_lines_match(&got.iter().map(|y| casefold(y)).collect::<Vec<_>>(), want))
+    }))
 }
 
 #[cfg(feature = "intranet")]

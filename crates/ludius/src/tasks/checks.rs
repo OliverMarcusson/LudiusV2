@@ -419,6 +419,9 @@ pub struct Subgoal {
     pub launch: bool,
     #[serde(default)]
     pub copy_text: bool,
+    /// The keyboard focus is already right: the step types its text there, once, and does nothing else.
+    #[serde(default)]
+    pub only_type: bool,
     #[serde(default)]
     pub allow_destructive: Vec<String>,
     #[serde(default)]

@@ -48,6 +48,48 @@ pub fn leaf(rel: &str) -> String {
     rel.rsplit(['\\', '/']).next().unwrap_or("").to_string()
 }
 
+/// The typed lines, allowing for what Office's autocorrect does to a word ("finalisation" becomes "finalization").
+/// Lines, words and anything with a digit must be exactly as planned.
+pub fn typed_lines_match(got: &[String], want: &[String]) -> bool {
+    let word = |g: &str, w: &str| {
+        g == w || (g.chars().next() == w.chars().next() && w.chars().count() >= 5 && !g.chars().chain(w.chars()).any(|c| c.is_ascii_digit()) && edits(g, w) <= 2)
+    };
+    got.len() == want.len()
+        && got.iter().zip(want).all(|(g, w)| {
+            let (g, w): (Vec<&str>, Vec<&str>) = (g.split_whitespace().collect(), w.split_whitespace().collect());
+            g.len() == w.len() && g.iter().zip(&w).all(|(g, w)| word(g, w))
+        })
+}
+
+/// Levenshtein distance.
+fn edits(a: &str, b: &str) -> usize {
+    let b: Vec<char> = b.chars().collect();
+    let mut row: Vec<usize> = (0..=b.len()).collect();
+    for (i, x) in a.chars().enumerate() {
+        let mut diagonal = std::mem::replace(&mut row[0], i + 1);
+        for (j, y) in b.iter().enumerate() {
+            let above = row[j + 1];
+            row[j + 1] = (diagonal + usize::from(x != *y)).min(above + 1).min(row[j] + 1);
+            diagonal = above;
+        }
+    }
+    row[b.len()]
+}
+
+#[test]
+fn autocorrect_passes_but_changed_content_does_not() {
+    let v = |xs: &[&str]| xs.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+    let want = v(&["31 dec: finalisation and year-end accruals.", "order 4821 for 12 units"]);
+    let same = |a: &str, b: &str| typed_lines_match(&v(&[a, b]), &want);
+    assert!(same("31 dec: finalisation and year-end accruals.", "order 4821 for 12 units"));
+    assert!(same("31 dec: finalization and year-end accruals.", "order 4821 for 12 units"));
+    assert!(!same("31 dec: finalization and year-end accruals.", "order 4822 for 12 units"), "a number");
+    assert!(!same("31 dec: finalization and year-end.", "order 4821 for 12 units"), "a missing word");
+    assert!(!same("31 dec: cancellation and year-end accruals.", "order 4821 for 12 units"), "another word");
+    assert!(!same("31 dec: finalization and year-end accruals.", "order 4821 from 12 units"), "a short word");
+    assert!(!typed_lines_match(&want[..1], &want) && !typed_lines_match(&v(&["31 dec: finalisation and year-end accruals.", "order 4821 for 12 units", ""]), &want));
+}
+
 pub fn doc_lines(rel: &str, data: &[u8]) -> Option<Vec<String>> {
     let l = rel.to_lowercase();
     if l.ends_with(".xlsx") {

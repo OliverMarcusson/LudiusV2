@@ -318,7 +318,7 @@ impl Runner<'_> {
             // Once a guarded editor is ready, keep unrelated navigation out of
             // the commit decision. The decider can still wait or decline.
             let commit = guarded_key(task, sg);
-            let constrained = commit.is_some() || navigation_key(sg).is_some() || name == "close_edge" || (task.template.cap() == "calendar.invite" && sg.replace);
+            let constrained = sg.only_type || commit.is_some() || navigation_key(sg).is_some() || name == "close_edge" || (task.template.cap() == "calendar.invite" && sg.replace);
             let mut all = if recovering && !constrained { recovery_options(&v) } else { build_options(&v, task, sg, &self.policy)? };
             if sg.replace {
                 let mut valid = Vec::new();
@@ -328,6 +328,10 @@ impl Runner<'_> {
                     }
                 }
                 all = valid;
+            }
+            if sg.only_type {
+                // Tab, Esc or a second typing would move the text or double it (PowerPoint slides).
+                all.retain(|o| o.kind == "rescan" || (o.kind == "type" && o.element.is_none() && !typed_ok));
             }
             if name == "close_edge" {
                 let edge = foreground(&snap).is_some_and(|w| w.process_name.eq_ignore_ascii_case("msedge.exe"));

@@ -28,6 +28,7 @@ subgoals:
     goal: "Type the presentation's title at the keyboard focus: on the new blank first slide, typing goes into its title"
     text: title
     unreadable_ok: true
+    only_type: true
     avoid: [{role: edit}, {role: combo box}, {name: '^New Slide$'}, {role: list item, name: '^Slide( |$)'}]
     done: {typed: true, element: {role: list item, name: '^Slide {title}$'}}
   new_slide_button:
@@ -43,6 +44,7 @@ subgoals:
     goal: "Type the new slide's title at the keyboard focus (typing goes into the new slide's title)"
     text: slide_title
     unreadable_ok: true
+    only_type: true
     avoid: [{role: edit}, {role: combo box}, {name: '^New Slide$'}, {role: list item, name: '^Slide( |$)'}]
     done: {typed: true, element: {role: list item, name: '^Slide {slide_title}$', selected: true, at: slide}}
   focus_bullets:
@@ -54,6 +56,7 @@ subgoals:
     goal: "The slide's text box has the focus: type the bullet points at the keyboard focus (one line per bullet)"
     text: bullets
     unreadable_ok: true
+    only_type: true
     avoid: [{role: edit}, {role: combo box}, {name: '^New Slide$'}, {role: list item, name: '^Slide( |$)'}]
     done: {ask: "On the selected PowerPoint slide titled \"{slide_title}\", are these items readable as separate bullets in the content area, without clipping or overlap: {bullets}?"}
   new_slide2_button:
@@ -71,6 +74,7 @@ subgoals:
     goal: "Type the new slide's title at the keyboard focus (typing goes into the new slide's title)"
     text: slide2_title
     unreadable_ok: true
+    only_type: true
     avoid: [{role: edit}, {role: combo box}, {name: '^New Slide$'}, {role: list item, name: '^Slide( |$)'}]
     done: {typed: true, element: {role: list item, name: '^Slide {slide2_title}$', selected: true, at: slide2}}
   focus_bullets2:
@@ -83,6 +87,7 @@ subgoals:
     goal: "The slide's text box has the focus: type the bullet points at the keyboard focus (one line per bullet)"
     text: bullets2
     unreadable_ok: true
+    only_type: true
     avoid: [{role: edit}, {role: combo box}, {name: '^New Slide$'}, {role: list item, name: '^Slide( |$)'}]
     done: {ask: "On the selected PowerPoint slide titled \"{slide2_title}\", are these items readable as separate bullets in the content area, without clipping or overlap: {bullets2}?"}
   save_button:

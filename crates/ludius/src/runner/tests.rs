@@ -239,6 +239,33 @@ fn the_attachment_reminder_is_answered_only_after_this_step_pressed_send() -> Re
 }
 
 #[test]
+fn a_slide_text_is_typed_once_with_no_other_key() -> Result<()> {
+    use ludius_proto::v1::Window;
+    struct Fidgets(RefCell<Vec<Vec<String>>>);
+    impl Decider for Fidgets {
+        fn decide(&self, _: &Value, opts: &Options, _: bool, _: Option<&[u8]>) -> Result<Decision> {
+            self.0.borrow_mut().push(opts.iter().map(|o| o.1.clone()).collect());
+            let pick = opts.iter().find(|(_, t)| t.contains("Tab")).or(opts.iter().find(|(_, t)| t.starts_with("type"))).unwrap_or(&opts[0]).0.clone();
+            Ok(Decision { probabilities: [(pick.clone(), 0.95)].into(), choice: pick, ..Default::default() })
+        }
+    }
+    let t = crate::tasks::load_template(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/templates/powerpoint_short_deck.yaml"))?;
+    let inst = crate::tasks::TaskInstance { template: t.task.clone(), params: t.example.clone(), variant: Some(0), ..Default::default() };
+    let mut task = Task::new(t, inst, &mut StdRng::seed_from_u64(0))?;
+    let sg = task.subgoal("write_title")?;
+    let (agent, log, decider) = (Fake::default(), log(), Fidgets(RefCell::default()));
+    let button = Element { id: 1, key: "b".into(), name: "Bold".into(), role: "button".into(), enabled: true, bounds: Some(Rect { width: 40, height: 24, ..Default::default() }), ..Default::default() };
+    *agent.snapshot.borrow_mut() = Some(Snapshot { settled: true, elements: vec![button], windows: vec![Window { handle: 10, title: "Presentation1 - PowerPoint".into(), process_name: "POWERPNT.EXE".into(), kind: Kind::Foreground as i32, ..Default::default() }], ..Default::default() });
+    let persona: Persona = serde_yaml::from_str("{name: t, user: t}")?;
+    let mut r = Runner::new(&agent, &decider, persona, &log, Clock::Compressed, Policy::default(), Some(1), None, None);
+    let (done, _, why) = r.subgoal_steps(&mut task, "write_title", &sg, 10, Instant::now(), false, None)?;
+    assert!(!done && why.contains("no safe action"), "{why}");
+    let asked = decider.0.borrow();
+    assert!(asked.len() == 1 && asked[0].len() == 2 && agent.chords.borrow().is_empty(), "{asked:?}");
+    Ok(())
+}
+
+#[test]
 fn edge_cleanup_can_restore_its_taskbar_button_from_outlook() -> Result<()> {
     use ludius_proto::v1::Window;
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/templates/chat_read_messages.yaml");
