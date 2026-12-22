@@ -229,7 +229,7 @@ pub fn candidates(llm: &mut dyn FnMut(&str) -> Result<Item>, decide: &mut dyn Fn
             let mut it = PlanItem { template: t.task.clone(), at: x.at, params: x.params, context: x.context, request: m.msgid.clone(), ..Default::default() };
             it.normalize()?;
             fill_recipient_names(std::slice::from_mut(&mut it), people);
-            if let Some(why) = planned(&it, templates, &world.root) {
+            if let Some(why) = planned(&it, templates, &world.root).or_else(|| crate::reply::missing_attachment(&it, templates)) {
                 anyhow::bail!(why);
             }
             Ok(it)

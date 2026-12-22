@@ -102,6 +102,7 @@ impl Runner<'_> {
         let mut unreadable_reads = 0;
         let mut routine_used = false;
         let mut restored_folder = false;
+        let mut pressed_send = false;
         let mut unavailable = 0;
         while step < budget || committed {
             step += 1;
@@ -134,6 +135,19 @@ impl Runner<'_> {
                 std::thread::sleep(BLOCKED_WAIT);
                 snap = self.observe(10000)?;
                 (step, waited, wait_why) = (step - 1, waited + w0.elapsed().as_secs_f64(), "the outside check".into());
+                continue;
+            }
+            if pressed_send && let Some(e) = send_anyway(&snap).cloned() {
+                // Outlook asks about a forgotten attachment from the wording alone. Text and recipients were checked
+                // before Send was pressed, so the answer is known; it is given once, then only the outside check counts.
+                pressed_send = false;
+                self.move_to(&e)?;
+                if !self.front_moved()? {
+                    self.agent.click(1)?;
+                    self.log.write(json!({"event": "send_anyway", "host_ms": now_ms(), "task": t, "subgoal": name, "element": describe(&e)}))?;
+                    committed = true;
+                }
+                snap = self.observe(5000)?;
                 continue;
             }
             if committed {
@@ -448,6 +462,8 @@ impl Runner<'_> {
             seen.insert(after);
             // An inline post leaves the window open. Never repeat it while
             // waiting for the server to confirm delivery.
+            pressed_send |= refused.is_none() && sg.done.as_ref().is_some_and(|d| d.mail.is_some())
+                && (commits(&chosen, sg) || (chosen.kind == "key" && sg.keys.contains(&chosen.keys)));
             committed = refused.is_none() && ((chosen.kind == "key" && commit == Some(chosen.keys.as_str()))
                 || (sg.done.as_ref().is_some_and(|d| d.desk) && chosen.kind == "click")
                 || (outside && changed && commits(&chosen, sg) && closed(front, &snap)));
@@ -579,6 +595,15 @@ fn popup_over(sg: &Subgoal, snap: &Snapshot, task: &Task) -> Result<Option<Strin
     }
     let p = fg.process_name.to_lowercase();
     Ok(task.template.processes.iter().any(|x| x.to_lowercase() == p).then(|| fg.title.clone()))
+}
+
+/// The "Send Anyway" button of Outlook's attachment reminder, when that dialog is in front.
+fn send_anyway(snap: &Snapshot) -> Option<&Element> {
+    let front = snap.windows.iter().position(|w| w.kind() == ludius_proto::v1::window::Kind::Foreground)?;
+    if !snap.windows[front].process_name.eq_ignore_ascii_case("outlook.exe") || snap.windows[front].title != "Attachment Reminder" {
+        return None;
+    }
+    snap.elements.iter().find(|e| e.window as usize == front && e.role == "button" && e.enabled && e.name.replace('&', "") == "Send Anyway")
 }
 
 fn outlook_compose_foreground(snap: &Snapshot) -> bool {

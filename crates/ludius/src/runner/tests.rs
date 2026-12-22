@@ -53,6 +53,7 @@ struct Fake {
     offset: Cell<i32>,
     chords: RefCell<Vec<Vec<u32>>>,
     clicks: Cell<usize>,
+    after_click: RefCell<Option<Snapshot>>,
 }
 
 impl Agent for Fake {
@@ -65,6 +66,9 @@ impl Agent for Fake {
     }
     fn click(&self, _: u32) -> Result<i64> {
         self.clicks.set(self.clicks.get() + 1);
+        if let Some(next) = self.after_click.borrow_mut().take() {
+            *self.snapshot.borrow_mut() = Some(next);
+        }
         if let Some(s) = self.snapshot.borrow_mut().as_mut()
             && s.windows.iter().any(|w| w.no_tree && !w.elevated_unreadable)
         {
@@ -188,6 +192,49 @@ fn a_mail_without_its_text_is_not_sent() -> Result<()> {
         assert_eq!(r.act(&press, &task, Some(&shortcut))?.is_none(), sent, "key at {yes}");
         assert_eq!((agent.clicks.get(), agent.chords.borrow().len()), if sent { (1, 1) } else { (0, 0) });
     }
+    Ok(())
+}
+
+#[test]
+fn the_attachment_reminder_is_answered_only_after_this_step_pressed_send() -> Result<()> {
+    use ludius_proto::v1::Window;
+    struct Sends;
+    impl Decider for Sends {
+        fn decide(&self, _: &Value, opts: &Options, _: bool, _: Option<&[u8]>) -> Result<Decision> {
+            let pick = opts.iter().find(|(k, t)| k == "yes" || t.contains("'Send'")).or(opts.last()).unwrap().0.clone();
+            Ok(Decision { probabilities: [(pick.clone(), 0.95)].into(), choice: pick, confidence: 0.95, ..Default::default() })
+        }
+    }
+    let t = crate::tasks::load_template(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/templates/outlook_send_mail.yaml"))?;
+    let inst = crate::tasks::TaskInstance { template: t.task.clone(), params: t.example.clone(), ..Default::default() };
+    let window = |handle, title: &str| Window { handle, title: title.into(), process_name: "OUTLOOK.EXE".into(), kind: Kind::Foreground as i32, ..Default::default() };
+    let button = |id, name: &str| Element { id, key: name.into(), name: name.into(), role: "button".into(), enabled: true, actions: vec!["invoke".into()], bounds: Some(Rect { x: 10, y: 10, width: 40, height: 24 }), ..Default::default() };
+    let field = |id, name: &str, value: &str| Element { id, key: name.into(), name: name.into(), role: "edit".into(), value: value.into(), enabled: true, actions: vec!["value".into()], bounds: Some(Rect { x: 10, y: 60, width: 40, height: 24 }), ..Default::default() };
+    let reminder = Snapshot { screen_width: 800, screen_height: 600, settled: true, windows: vec![window(11, "Attachment Reminder")], elements: vec![button(4, "Don't Send"), button(5, "Send Anyway")], ..Default::default() };
+    let run = |first: Snapshot, after_click: bool| -> Result<(usize, String)> {
+        let (agent, log) = (Fake::default(), log());
+        let from = std::fs::metadata(&log.path).map_or(0, |m| m.len() as usize);
+        agent.shot.replace(b"png".to_vec());
+        *agent.snapshot.borrow_mut() = Some(first);
+        if after_click {
+            *agent.after_click.borrow_mut() = Some(reminder.clone());
+        }
+        let mut task = Task::new(t.clone(), inst.clone(), &mut StdRng::seed_from_u64(0))?;
+        let sg = task.subgoal("send_button")?;
+        let persona: Persona = serde_yaml::from_str("{name: t, user: t}")?;
+        let mut r = Runner::new(&agent, &Sends, persona, &log, Clock::Compressed, Policy::default(), Some(1), None, None);
+        // The time budget ends the wait for a mail server this test does not have.
+        let began = Instant::now() - Duration::from_secs_f64(task.template.budget_minutes * 60.0 - 6.0);
+        let _ = r.subgoal_steps(&mut task, "send_button", &sg, 2, began, false, None)?;
+        Ok((agent.clicks.get(), std::fs::read_to_string(&log.path)?[from..].to_string()))
+    };
+    let compose = Snapshot { screen_width: 800, screen_height: 600, settled: true, windows: vec![window(10, "Totals - Message (HTML)")],
+        elements: vec![field(1, "To", &inst.params["to_name"]), field(2, "Cc", ""), button(3, "Send")], ..Default::default() };
+    let (clicks, text) = run(compose, true)?;
+    assert!(clicks == 2 && text.contains("send_anyway"), "{clicks} clicks\n{text}");
+    // A reminder left by something else is not answered: this step has checked nothing yet.
+    let (clicks, text) = run(reminder.clone(), false)?;
+    assert!(clicks == 0 && !text.contains("send_anyway"), "{clicks} clicks\n{text}");
     Ok(())
 }
 

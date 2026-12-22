@@ -466,6 +466,12 @@ fn compact_reply(body: &str) -> String {
     }
 }
 
+/// Why a planned mail's text does not fit its task: it speaks of an attached file, but the task attaches none.
+pub(crate) fn missing_attachment(it: &crate::planner::PlanItem, templates: &BTreeMap<String, crate::tasks::Template>) -> Option<String> {
+    let t = templates.get(&it.template).filter(|t| t.cap() == "mail.send" && t.attaches().is_empty())?;
+    it.value("body").is_some_and(|b| claims_attachment(b)).then(|| format!("body: speaks of an attached file, but {} attaches none; write it without one", t.task))
+}
+
 fn claims_attachment(text: &str) -> bool {
     search(r"\b(?:attached (?:is|are|please)|(?:find|see) (?:the )?attached|i(?:'ve| have| am|'m)? (?:attached|attaching|enclosed|enclosing)|(?:is|are) attached|please see (?:the )?attachment)\b", &text.split_whitespace().collect::<Vec<_>>().join(" "), true)
 }
@@ -618,6 +624,16 @@ pub fn py_repr(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_planned_mail_without_a_file_does_not_speak_of_one() {
+        crate::day::tests::log("attachment-claim"); // sets the shared test environment
+        let ts = crate::planner::templates().unwrap();
+        let why = |template: &str, body: &str| missing_attachment(&crate::planner::PlanItem { template: template.into(), params: [("body".to_string(), body.to_string())].into_iter().collect(), ..Default::default() }, &ts);
+        assert!(why("outlook_send_mail", "Hi Karin,\n- Parts list: see attached draft, please check").is_some());
+        assert!(why("outlook_send_mail", "Hi Karin,\nplease check the parts list").is_none());
+        assert!(why("outlook_send_attachment", "see attached draft").is_none(), "this task attaches a file");
+    }
 
     #[test]
     fn an_overlong_draft_is_sent_back_to_be_shortened() {

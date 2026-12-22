@@ -142,6 +142,9 @@ fn check_item(it: &PlanItem, c: &Context, seen: &[String]) -> Result<Option<Stri
     if let Some(why) = item_problem(it, &c.templates, &c.policy, &c.user, &c.teams, &c.shares)? {
         return Ok(Some(why));
     }
+    if let Some(why) = crate::reply::missing_attachment(it, &c.templates) {
+        return Ok(Some(why));
+    }
     Ok(content_values(it, &c.templates).iter().find_map(|v| near_duplicate(v, seen)).map(|dup| format!("too similar to earlier content {:?}", dup.chars().take(60).collect::<String>())))
 }
 
