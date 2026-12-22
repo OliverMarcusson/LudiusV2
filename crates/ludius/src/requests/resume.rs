@@ -131,6 +131,9 @@ pub(crate) fn resume(world: &World, user: &str, msgid: &str, planning: NaiveDate
             }
         }
     }
+    if crate::reply::missing_attachment(&main, templates).is_some() {
+        return Ok(None); // Its old text cannot be planned again, and nothing was sent: write it anew.
+    }
     // Prerequisites and interrupts belong to the earlier day.
     (main.requires, main.interrupt) = (None, false);
     if ready && templates.get(&main.template).is_some_and(|t| t.cap() == "file.write") {

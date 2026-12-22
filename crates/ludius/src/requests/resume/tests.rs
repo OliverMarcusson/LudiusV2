@@ -116,6 +116,25 @@ fn an_unwritten_file_is_written_again_and_an_unclear_one_waits() {
 }
 
 #[test]
+fn a_mail_that_speaks_of_a_missing_file_is_written_anew() {
+    let c = case("resume-attachment");
+    let mail = |body: &str| PlanItem {
+        template: "outlook_send_mail".into(), at: "08:20".into(), request: ID.into(),
+        params: [("to".to_string(), "sdekker@x".to_string()), ("body".to_string(), body.to_string())].into_iter().collect(), ..Default::default()
+    };
+    let plan = |body: &str| dump(&c.world.plan_path("aberg", DAY), &DayPlan { persona: "aberg".into(), date: DAY.into(), items: vec![mail(body)] }, false).unwrap();
+    let next = |outcome: Option<bool>| {
+        let prove = move |_: &Path, _: &PlanItem, _: &Template| (outcome, String::new());
+        resume(&c.world, "aberg", ID, "2026-10-31".parse().unwrap(), &c.boss, std::slice::from_ref(&c.mail), &c.templates, &prove).unwrap()
+    };
+    plan("see attached draft");
+    assert_eq!(next(Some(false)), None);
+    assert!(matches!(next(None), Some(Next::Wait(_))), "an unclear send still waits");
+    plan("please check the totals");
+    assert_eq!(next(Some(false)), Some(Next::Plan(Box::new(mail("please check the totals")))));
+}
+
+#[test]
 fn file_attempts_are_judged_by_the_file() {
     let c = case("resume-file");
     let file = |ms: i64, body: &str| Some(GuestFile { exists: true, written_ms: ms, data: body.into() });
