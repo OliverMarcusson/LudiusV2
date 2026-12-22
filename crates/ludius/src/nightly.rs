@@ -462,6 +462,11 @@ pub fn ensure_day(generate: Generate, world: &World, persona: &Persona, src: &So
     };
     world.save_plan(&g.plan, &src.templates, true)?;
     crate::progress::write(&world.root, &persona.user, "planning", "planned", &format!("Plan ready ({} items)", g.plan.items.len()), &day);
+    // Why a request or item is not in the plan: nothing else keeps it. Losing the note never costs the plan.
+    let note = serde_json::json!({"date": day, "persona": persona.user, "rejects": g.rejects});
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(world.root.join("world").join("planning.jsonl")) {
+        let _ = std::io::Write::write_all(&mut f, format!("{note}\n").as_bytes());
+    }
     Ok(planned(&g.plan.date, true, g.plan.items.len(), g.rejects, g.note))
 }
 

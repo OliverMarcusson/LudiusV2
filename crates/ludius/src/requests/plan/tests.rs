@@ -368,5 +368,5 @@ fn a_request_goes_out_only_when_its_mail_reads_as_its_task() {
     assert!(tasks == ["notepad_write_note"] && rejects[0].contains("reads more like none"), "{rejects:?}");
     assert!(prompts[1].contains("does not clearly ask for notepad_write_note"));
     // Never understood: nothing is sent.
-    assert!(at(vec![("notepad_write_note", 0.3), ("none", 0.9)], 2).0.is_empty());
+    assert!(at(vec![("notepad_write_note", 0.3), ("none", 0.9), ("none", 0.9)], 3).0.is_empty());
 }

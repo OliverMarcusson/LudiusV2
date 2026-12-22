@@ -266,7 +266,9 @@ pub fn build_options(v: &StepView, task: &Task, sg: &Subgoal, policy: &Policy) -
     let sg_text = sg.text.clone().unwrap_or_default();
     let literal = if sg_text.is_empty() { sg.search.clone() } else { String::new() };
     for e in &v.allowed {
-        let mut avoided = off_range_result(e, snap);
+        // Windows' own Mail app sits beside Outlook in the taskbar and Start, and has no account here.
+        let mail_app = sg.launch && task.template.app == "outlook" && search(r"^mail(\W|$)", &e.name, true);
+        let mut avoided = mail_app || off_range_result(e, snap);
         for c in &sg.avoid {
             avoided = avoided || element_matches(e, c, task)?;
         }

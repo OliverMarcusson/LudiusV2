@@ -21,6 +21,8 @@ pub const MAPPED_MAX: usize = 2;
 /// More likely than all other tasks together. A wrong pick is caught by `planned`, which checks the sent request.
 pub const DECISION_MIN: f64 = 0.5;
 pub const READ_LEAD: i64 = 5;
+/// The manager's first drafts and how often the rejected ones may be rewritten.
+const ROUNDS: usize = 3;
 pub(super) const SHOWN: usize = 2000;
 pub(super) const DERIVED: [&str; 1] = ["to_name"];
 
@@ -350,7 +352,7 @@ fn plan(llm: &mut dyn FnMut(&str) -> Result<Asks>, decide: Decide, world: &World
     let people: BTreeMap<String, Person> = n.people.iter().filter(|p| mates.contains(&p.user)).map(|p| (p.user.clone(), p.clone())).collect();
     let mut subjects: BTreeMap<String, Option<BTreeSet<String>>> =
         inbox.iter().map(|(u, m)| (u.clone(), m.as_ref().map(|m| m.iter().map(|x| crate::template::casefold(&x.subject)).collect()))).collect();
-    for attempt in 0..2 {
+    for attempt in 0..ROUNDS {
         let mut corrections = BTreeMap::new();
         for a in asks.drain(..) {
             let check = |a: &Ask| problem(a, &left, &allowed, &people, boss, policy, &subjects);
@@ -383,9 +385,9 @@ fn plan(llm: &mut dyn FnMut(&str) -> Result<Asks>, decide: Decide, world: &World
             day.requests.push(Request { to, task, subject, body, file_name: String::new(), include, colleague, manager: boss.user.clone(), msgid, status: Some("planned".into()) });
         }
         // A bad draft should not silence a whole team. Retry only rejected reports,
-        // once, before persisting or sending anything. The same validation applies.
+        // twice, before persisting or sending anything. The same validation applies.
         left.retain(|u, count| *count > 0 && corrections.contains_key(u));
-        if attempt != 0 || left.is_empty() { break; }
+        if attempt + 1 == ROUNDS || left.is_empty() { break; }
         let errors = left.keys().map(|u| corrections[u].as_str()).collect::<Vec<_>>().join("\n");
         let prompt = format!("{user}\n\nCorrect only these rejected drafts. Omit anyone else. Keep the same work context.\n{errors}");
         match llm(&prompt) {

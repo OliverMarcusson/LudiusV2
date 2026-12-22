@@ -197,6 +197,37 @@ pub fn letters(s: &str) -> String {
     casefold(&s).chars().filter(|c| c.is_ascii_digit() || c.is_ascii_lowercase()).collect()
 }
 
+/// A word as typed, or as Office's autocorrect leaves it ("finalised" becomes "finalized"). Never one with a digit.
+pub fn same_word(got: &str, typed: &str) -> bool {
+    got == typed
+        || (typed.chars().count() >= 5 && got.chars().next() == typed.chars().next() && !got.chars().chain(typed.chars()).any(|c| c.is_ascii_digit()) && edits(got, typed) <= 2)
+}
+
+/// Levenshtein distance.
+fn edits(a: &str, b: &str) -> usize {
+    let b: Vec<char> = b.chars().collect();
+    let mut row: Vec<usize> = (0..=b.len()).collect();
+    for (i, x) in a.chars().enumerate() {
+        let mut diagonal = std::mem::replace(&mut row[0], i + 1);
+        for (j, y) in b.iter().enumerate() {
+            let above = row[j + 1];
+            row[j + 1] = (diagonal + usize::from(x != *y)).min(above + 1).min(row[j] + 1);
+            diagonal = above;
+        }
+    }
+    row[b.len()]
+}
+
+/// Whether `text` holds what was typed: the same letters and digits, or the same words in a row, autocorrect allowed.
+fn holds(text: &str, typed: &str) -> bool {
+    if letters(text).contains(&letters(typed)) {
+        return true;
+    }
+    let words = |s: &str| -> Vec<String> { casefold(s).split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(String::from).collect() };
+    let (text, typed) = (words(text), words(typed));
+    !typed.is_empty() && text.windows(typed.len()).any(|w| w.iter().zip(&typed).all(|(g, t)| same_word(g, t)))
+}
+
 pub fn above_quote(body: &str) -> &str {
     let re = regex::Regex::new(r"(?m)^From:[^\n]*\r?\nSent:").unwrap();
     re.find(body).map(|m| &body[..m.start()]).unwrap_or(body)
@@ -278,7 +309,7 @@ pub fn delivered(e: &Expect, before: Option<&Seen>) -> Option<bool> {
         !seen.contains(&(u.to_string(), f.to_string(), m.id))
             && m.sender == sender
             && recent(m, e.since_ms)
-            && letters(text).contains(&want)
+            && holds(text, e.body)
             && threaded
             && attached
     };
@@ -318,7 +349,7 @@ pub fn invited(address: &str, subject: &str, body: &str, organizer: &str, since_
             && organizer == m.sender
             && m.sender == m.organizer
             && recent(m, since_ms)
-            && letters(&m.body).contains(&want)
+            && holds(&m.body, body)
     });
     if !request {
         return Some(false);
@@ -366,6 +397,15 @@ mod tests {
         let m = Message { submit_ms: 1_793_860_519_000, delivery_ms: 1_793_859_468_000, ..Default::default() };
         assert!(recent(&m, m.submit_ms - 60_000));
         assert!(!recent(&m, m.submit_ms + 1));
+    }
+
+    #[test]
+    fn a_mail_text_survives_autocorrect_only() {
+        let typed = "Quick check of accruals before the close is finalised.\nOrder 4821, 12 units.\nMikael";
+        assert!(holds("Quick check of accruals before the close is finalized.\n\nOrder 4821, 12 units.\n\nMikael\n", typed));
+        assert!(!holds("Quick check of accruals before the close is finalized.\nOrder 4822, 12 units.\nMikael", typed));
+        assert!(!holds("Quick check of accruals before the close is cancelled.\nOrder 4821, 12 units.\nMikael", typed));
+        assert!(!holds("Order 4821, 12 units.\nMikael", typed) && !holds("", typed));
     }
 
     #[test]

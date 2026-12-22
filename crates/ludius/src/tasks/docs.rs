@@ -51,29 +51,11 @@ pub fn leaf(rel: &str) -> String {
 /// The typed lines, allowing for what Office's autocorrect does to a word ("finalisation" becomes "finalization").
 /// Lines, words and anything with a digit must be exactly as planned.
 pub fn typed_lines_match(got: &[String], want: &[String]) -> bool {
-    let word = |g: &str, w: &str| {
-        g == w || (g.chars().next() == w.chars().next() && w.chars().count() >= 5 && !g.chars().chain(w.chars()).any(|c| c.is_ascii_digit()) && edits(g, w) <= 2)
-    };
     got.len() == want.len()
         && got.iter().zip(want).all(|(g, w)| {
             let (g, w): (Vec<&str>, Vec<&str>) = (g.split_whitespace().collect(), w.split_whitespace().collect());
-            g.len() == w.len() && g.iter().zip(&w).all(|(g, w)| word(g, w))
+            g.len() == w.len() && g.iter().zip(&w).all(|(g, w)| crate::mail::same_word(g, w))
         })
-}
-
-/// Levenshtein distance.
-fn edits(a: &str, b: &str) -> usize {
-    let b: Vec<char> = b.chars().collect();
-    let mut row: Vec<usize> = (0..=b.len()).collect();
-    for (i, x) in a.chars().enumerate() {
-        let mut diagonal = std::mem::replace(&mut row[0], i + 1);
-        for (j, y) in b.iter().enumerate() {
-            let above = row[j + 1];
-            row[j + 1] = (diagonal + usize::from(x != *y)).min(above + 1).min(row[j] + 1);
-            diagonal = above;
-        }
-    }
-    row[b.len()]
 }
 
 #[test]

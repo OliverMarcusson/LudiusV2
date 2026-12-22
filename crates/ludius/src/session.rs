@@ -73,6 +73,30 @@ fn button<'s>(snap: &'s Snapshot, pattern: &str) -> Option<&'s Element> {
     snap.elements.iter().find(|e| e.role == "button" && fullmatch(pattern, e.name.replace('&', "").trim(), true))
 }
 
+/// The taskbar button of `app` (lowercase): "Mail" or "Mail - 1 running window", not "Mailbox".
+fn taskbar_button<'s>(snap: &'s Snapshot, app: &str) -> Option<&'s Element> {
+    snap.elements.iter().find(|e| {
+        let name = e.name.replace('\u{200b}', "").to_lowercase();
+        e.role == "button"
+            && !app.is_empty()
+            && name.strip_prefix(app).is_some_and(|rest| !rest.starts_with(char::is_alphanumeric))
+            && snap.windows.get(e.window as usize).is_some_and(|w| w.class_name == "Shell_TrayWnd")
+    })
+}
+
+#[test]
+fn a_stray_app_is_brought_up_by_its_own_taskbar_button() {
+    let window = |class: &str| Window { class_name: class.into(), ..Default::default() };
+    let button = |id, window, name: &str| Element { id, window, role: "button".into(), name: name.into(), ..Default::default() };
+    let snap = Snapshot {
+        windows: vec![window("rctrl_renwnd32"), window("Shell_TrayWnd")],
+        elements: vec![button(1, 0, "New Email"), button(2, 0, "Mail"), button(3, 1, "Mailbox"), button(4, 1, "Mail - 1 running window"), button(5, 1, "Outlook (classic) – 1 running window")],
+        ..Default::default()
+    };
+    let id = |app: &str| taskbar_button(&snap, app).map(|e| e.id);
+    assert_eq!((id("mail"), id("outlook"), id("word"), id("")), (Some(4), Some(5), None, None));
+}
+
 impl<'a> Session<'a> {
     pub fn new(agent: &'a dyn Agent, log: &'a GroundTruth, password: String, lifecycle: Option<Lifecycle<'a>>) -> Self {
         Self { agent, log, password, lifecycle }
@@ -177,7 +201,8 @@ impl<'a> Session<'a> {
                 self.agent.chord(chord("Alt+F4")?)?;
             } else if let Some(stray) = strays.first() {
                 let app = stray.title.rsplit(" - ").next().unwrap_or("").replace('\u{200b}', "").to_lowercase();
-                let btn = snap.elements.iter().find(|e| e.role == "button" && !app.is_empty() && e.name.replace('\u{200b}', "").to_lowercase().contains(&app));
+                // Its taskbar button, which names the window. "mail" is also in Outlook's own "New Email".
+                let btn = taskbar_button(&snap, &app);
                 let (x, y) = (snap.screen_width * 3 / 4, snap.screen_height / 3);
                 let clear = || {
                     snap.windows.iter().chain(&snap.apps).all(|w| {
