@@ -180,7 +180,8 @@ pub fn problem(a: &Ask, left: &BTreeMap<String, i64>, templates: &BTreeMap<Strin
         "mail.send" | "calendar.invite" => {
             let c = people.get(&a.colleague);
             let Some(c) = c.filter(|_| a.colleague != a.to && !policy.reserved(&addr(&a.colleague))) else {
-                return Some(format!("colleague {} is not a colleague's account", py_repr(&a.colleague)));
+                let can: Vec<&str> = people.keys().filter(|u| **u != a.to && !policy.reserved(&addr(u))).map(String::as_str).collect();
+                return Some(format!("colleague {} is not a colleague's account here: use one of {}, or ask for a task without a colleague", py_repr(&a.colleague), can.join(", ")));
             };
             let first = c.name.split_whitespace().next().unwrap_or_default();
             if !body.contains(&crate::template::casefold(first)) {
@@ -320,7 +321,7 @@ fn plan(llm: &mut dyn FnMut(&str) -> Result<Asks>, decide: Decide, world: &World
     story.as_object_mut().map(|o| o.remove("history"));
     let user = format!(
         "Company story:\n{story}\n\nYou are {}, {} ({}). Today is {} {}.\n\nYour reports and their recent work:\n{}\n\n\
-         Colleagues with mailboxes: {}.\n\nWhat a request may ask for (exactly one per mail):\n{}\n\n\
+         Colleagues a request can involve (nobody else in the story can be written to): {}.\n\nWhat a request may ask for (exactly one per mail):\n{}\n\n\
          Return JSON {{\"requests\": [...]}}: zero or more requests, at most one per report today, only when there is \
          a concrete reason now (a project, a deadline, an event in the story). Each: to (the report's account), \
          task (one name above), subject (one line, under 70 characters, new, casual), body (the mail: 1-4 short, \
@@ -328,7 +329,7 @@ fn plan(llm: &mut dyn FnMut(&str) -> Result<Asks>, decide: Decide, world: &World
          Marcus\": what you need and roughly when; no file names, folders, formats or step-by-step instructions), \
          include (1-3 short words or phrases naming what the result must cover, each written verbatim in the body); \
          for a task that saves a file, the body asks them to mail it to you; \
-         for every mail.send or calendar.invite task, colleague is required. Use a valid colleague account other than the report and include their first name in the body. When you want the answer yourself, choose a mail.reply task. A reply \
+         for every mail.send or calendar.invite task, colleague is required. It is one of the accounts under Colleagues a request can involve, never the report, and the body has their first name. When you want the answer yourself, choose a mail.reply task. A reply \
          task asks the report to answer this mail itself; give it no colleague and no file_name.",
         boss.name,
         boss.role,

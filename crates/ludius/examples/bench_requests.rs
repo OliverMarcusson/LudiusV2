@@ -23,7 +23,7 @@ fn main() -> Result<()> {
     let boss = requests::manager_of(&n, &personas[0].user).map_err(anyhow::Error::msg)?;
     for d in &dates {
         let day = requests::ensure(
-            &mut |u| llm.json::<requests::Asks>(requests::SYSTEM, u, 0.8, 1), &mut |s, o| decider.decide(s, o, false, None), &|_, _, _, _, _, _, _| true,
+            &mut |u| llm.json::<requests::Asks>(requests::SYSTEM, u, 0.8, 2), &mut |s, o| decider.decide(s, o, false, None), &|_, _, _, _, _, _, _| true,
             &world, &n, &Default::default(), &personas, &all, &ludius::policy::Policy::default(), *d, &boss, &personas.iter().map(|p| (p.user.clone(), Some(vec![]))).collect(),
         )?;
         println!("{d}: {} sent; {}", day.requests.len(), day.rejects.join(" | "));

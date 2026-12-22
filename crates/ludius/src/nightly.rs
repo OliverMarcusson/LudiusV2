@@ -196,7 +196,7 @@ pub fn generate_day(llm: &LlmClient, world: &World, persona: &Persona, src: &Sou
                     Some(d) => d.decide(s, o, false, None),
                     None => anyhow::bail!("no Decider"),
                 };
-                requests::ensure(&mut |u| llm.json::<Asks>(SYSTEM, u, 0.8, 1), &mut decide, &send, world, n, &briefs, &src.personas, &src.templates, &src.policy, date, boss, &inboxes)
+                requests::ensure(&mut |u| llm.json::<Asks>(SYSTEM, u, 0.8, 2), &mut decide, &send, world, n, &briefs, &src.personas, &src.templates, &src.policy, date, boss, &inboxes)
             })?;
             expected = day.requests.iter().filter(|r| r.to == user && r.status.as_deref() == Some("sent")).map(|r| r.msgid.clone()).collect();
             if expected.is_empty() {
