@@ -106,6 +106,20 @@ fn member(groups: &indexmap::IndexMap<String, Vec<String>>, user: &str) -> Vec<S
     groups.iter().filter(|(_, m)| m.iter().any(|x| x == user)).map(|(c, _)| c.clone()).collect()
 }
 
+/// The inbox once it holds the `expected` mails: the server accepts a mail some moments before it delivers it. After
+/// ten tries, or when it cannot be read, the inbox as it is.
+fn arrived(read: &dyn Fn() -> Option<Vec<Message>>, expected: &[String], pause: std::time::Duration) -> Option<Vec<Message>> {
+    let mut got = read();
+    for _ in 1..10 {
+        if got.as_ref().is_none_or(|v| expected.iter().all(|id| v.iter().any(|m| m.msgid == *id))) {
+            break;
+        }
+        std::thread::sleep(pause);
+        got = read();
+    }
+    got
+}
+
 /// Why validate rejects item `i` of `items`, if it does.
 fn rejected(items: &[PlanItem], i: usize, c: &Context) -> Result<Option<String>> {
     Ok(planner::validate(items, c)?.into_iter().find(|(k, _)| *k == i).map(|(_, why)| why))
@@ -158,6 +172,7 @@ pub fn generate_day(llm: &LlmClient, world: &World, persona: &Persona, src: &Sou
     let mut mapped: Vec<PlanItem> = vec![];
     let boss = requests::manager_of(n, user);
     let mut cached_inbox: Option<Option<Vec<Message>>> = None;
+    let mut expected: Vec<String> = vec![];
     let decider = src.decider.map(|d| d()).transpose()?;
     match &boss {
         Err(why) => notes.push(format!("requests: {why}")),
@@ -183,8 +198,8 @@ pub fn generate_day(llm: &LlmClient, world: &World, persona: &Persona, src: &Sou
                 };
                 requests::ensure(&mut |u| llm.json::<Asks>(SYSTEM, u, 0.8, 1), &mut decide, &send, world, n, &briefs, &src.personas, &src.templates, &src.policy, date, boss, &inboxes)
             })?;
-            let sent_to_me = day.requests.iter().any(|r| r.to == user && r.status.as_deref() == Some("sent"));
-            if !sent_to_me {
+            expected = day.requests.iter().filter(|r| r.to == user && r.status.as_deref() == Some("sent")).map(|r| r.msgid.clone()).collect();
+            if expected.is_empty() {
                 cached_inbox = inboxes.get(user).cloned();
             }
             notes.extend(day.rejects.iter().map(|r| format!("requests by {}: {r}", boss.user)));
@@ -194,8 +209,11 @@ pub fn generate_day(llm: &LlmClient, world: &World, persona: &Persona, src: &Sou
     stage("inbox", "Reading inbox & mapping requests");
     let inbox_mails = match cached_inbox {
         Some(got) => got,
-        None => (src.inbox)(user),
+        None => arrived(&|| (src.inbox)(user), &expected, std::time::Duration::from_secs(1)),
     };
+    if let Some(got) = &inbox_mails && let Some(late) = expected.iter().find(|id| !got.iter().any(|m| m.msgid == **id)) {
+        notes.push(format!("request mail {late} has not arrived, it is mapped another night"));
+    }
     let role = role_templates(&src.templates, persona);
     if let (Ok(boss), Some(decider)) = (&boss, &decider) {
         let mails = shared.hold("", || requests::pending(world, user, boss, inbox_mails.as_deref(), &src.policy, date))?;

@@ -158,3 +158,22 @@ fn a_resumed_item_is_not_rejected_for_repeating_its_own_earlier_plan() {
     assert_eq!(rejected(&items, 0, &c).unwrap(), None);
     assert_eq!(c.existing, ["other.txt"], "other work keeps its names");
 }
+
+#[test]
+fn the_inbox_is_read_until_a_sent_request_has_arrived() {
+    let reads = std::cell::Cell::new(0);
+    let inbox = |at: usize| {
+        let reads = &reads;
+        reads.set(0);
+        move || {
+            reads.set(reads.get() + 1);
+            Some(if reads.get() >= at { vec![Message { msgid: "<r@x>".into(), ..Default::default() }] } else { vec![] })
+        }
+    };
+    let go = |read: &dyn Fn() -> Option<Vec<Message>>, ids: &[String]| arrived(read, ids, std::time::Duration::ZERO).map(|v| v.len());
+    let wanted = ["<r@x>".to_string()];
+    assert_eq!((go(&inbox(3), &wanted), reads.get()), (Some(1), 3));
+    assert_eq!((go(&inbox(3), &[]), reads.get()), (Some(0), 1), "nothing to wait for");
+    assert_eq!((go(&inbox(99), &wanted), reads.get()), (Some(0), 10), "a lost mail does not stop the planning");
+    assert_eq!(go(&|| None, &wanted), None, "unreadable stays unknown");
+}
